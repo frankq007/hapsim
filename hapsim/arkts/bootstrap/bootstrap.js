@@ -112,11 +112,17 @@
 
     var registry = {};
 
-    /* Caller-supplied method names reach log and event lines, so strip C0/C1
-     * control characters (including CR/LF) before building any message. */
+    /* Caller-supplied ids/names/method names reach log and event lines, so strip
+     * C0/C1 control characters (including CR/LF) and U+2028/U+2029, then cap the
+     * result so a huge name cannot flood a line.  A capped token ends in "...". */
+    var TOKEN_MAX = 64;
     function sanitizeToken(value) {
-        return String(value === undefined || value === null ? "" : value)
-            .replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
+        var text = String(value === undefined || value === null ? "" : value)
+            .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "");
+        if (text.length > TOKEN_MAX) {
+            text = text.slice(0, TOKEN_MAX) + "...";
+        }
+        return text;
     }
 
     /* Uniform "not implemented" result.  code -1 is the only UNIMPL marker;
@@ -137,14 +143,17 @@
          */
         register: function (id, name, impl, stub) {
             if (typeof stub !== "boolean") {
-                throw new Error("SA " + id + " (" + name + ") must declare stub:true|false");
+                throw new Error("SA " + sanitizeToken(id) + " (" +
+                    sanitizeToken(name) + ") must declare stub:true|false");
             }
             if (registry[id]) {
-                throw new Error("SA " + id + " (" + name + ") registered twice");
+                throw new Error("SA " + sanitizeToken(id) + " (" +
+                    sanitizeToken(name) + ") registered twice");
             }
             if (!impl || typeof impl.call !== "function" ||
                 typeof impl.queryInterface !== "function") {
-                throw new Error("SA " + id + " (" + name + ") has no usable impl");
+                throw new Error("SA " + sanitizeToken(id) + " (" +
+                    sanitizeToken(name) + ") has no usable impl");
             }
             registry[id] = {
                 id: id,
@@ -320,7 +329,8 @@
         } else if (id === 401) {
             impl = RealSAs.bundleManager();
         } else {
-            throw new Error("SA " + id + " (" + name + ") is real but has no implementation");
+            throw new Error("SA " + sanitizeToken(id) + " (" +
+                sanitizeToken(name) + ") is real but has no implementation");
         }
         samgr.register(id, name, impl, isStub);
     }

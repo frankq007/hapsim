@@ -13,8 +13,9 @@
  *   - caller-supplied method names cannot inject control characters.
  *
  * Usage: node arkts/bootstrap/selftest.js
- * Header override: HAPSIM_SA_DEFINITION=<path> (a missing path exercises the
- * checked-in fallback list).
+ * Header override: HAPSIM_SA_DEFINITION=<path>.  When it is set the header must
+ * be readable and its id set must match the checked-in fallback table; when it
+ * is unset the fallback table is used and the run states that.
  */
 "use strict";
 
@@ -25,8 +26,10 @@ const vm = require("vm");
 
 const HERE = __dirname;
 const BOOTSTRAP = path.join(HERE, "bootstrap.js");
-const HEADER_PATH = process.env.HAPSIM_SA_DEFINITION ||
-    "/home/frankq/openharmony/foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include/system_ability_definition.h";
+/* Only an explicitly configured header is read.  Without one the checked-in
+ * fallback table below is authoritative, and the run says so.  An explicitly
+ * configured but unreadable header is an error, never a silent fallback. */
+const HEADER_PATH = process.env.HAPSIM_SA_DEFINITION || "";
 
 const PLACEHOLDER_MIN = 9000;
 const PLACEHOLDER_MAX = 9099;
@@ -150,19 +153,61 @@ function realIdsFromHeader(file) {
     return ids;
 }
 
-function realIdSet() {
-    try {
-        const ids = realIdsFromHeader(HEADER_PATH);
-        if (!ids.has(180) || !ids.has(401)) {
-            throw new Error("header did not yield 180/401");
+function fail(message) {
+    console.error("HAPSIM-BOOTSTRAP-SELFTEST-FAIL " + message);
+    process.exit(1);
+}
+
+/* Both directions, so a drifted fallback reports exactly what changed. */
+function idDiff(expected, actual) {
+    const missing = [];
+    const extra = [];
+    expected.forEach(function (id) {
+        if (!actual.has(id)) {
+            missing.push(id);
         }
-        return { ids: ids, source: HEADER_PATH };
-    } catch (err) {
+    });
+    actual.forEach(function (id) {
+        if (!expected.has(id)) {
+            extra.push(id);
+        }
+    });
+    return {
+        missing: missing.sort(function (a, b) { return a - b; }),
+        extra: extra.sort(function (a, b) { return a - b; })
+    };
+}
+
+function realIdSet() {
+    if (HEADER_PATH === "") {
         return {
             ids: new Set(FALLBACK_REAL_IDS),
-            source: "checked-in fallback (header path: " + HEADER_PATH + ")"
+            source: "checked-in fallback id table " +
+                "(HAPSIM_SA_DEFINITION is not set)"
         };
     }
+
+    let ids;
+    try {
+        ids = realIdsFromHeader(HEADER_PATH);
+    } catch (err) {
+        fail("cannot read HAPSIM_SA_DEFINITION=" + HEADER_PATH + ": " +
+            String(err && err.message ? err.message : err));
+    }
+    if (!ids.has(180) || !ids.has(401)) {
+        fail("HAPSIM_SA_DEFINITION=" + HEADER_PATH +
+            " parsed but does not contain both 180 and 401");
+    }
+
+    /* The fallback must be a faithful copy: if the header is readable, a
+     * drifted fallback is a test bug, not a fallback opportunity. */
+    const diff = idDiff(new Set(FALLBACK_REAL_IDS), ids);
+    if (diff.missing.length !== 0 || diff.extra.length !== 0) {
+        fail("checked-in fallback id table disagrees with " + HEADER_PATH +
+            " (in fallback but not in header: [" + diff.missing.join(",") +
+            "]; in header but not in fallback: [" + diff.extra.join(",") + "])");
+    }
+    return { ids: ids, source: HEADER_PATH };
 }
 
 /* validateTable is used on the live table and on a mutated copy below. */
@@ -239,12 +284,23 @@ function main() {
     assert.throws(function () { validateTable(mutated); }, /window_manager/,
         "validateTable must reject a mutated stub flag");
 
-    /* The reserved-id assertion must also fail if a placeholder collides. */
-    const collided = rows.map(function (row) { return row.slice(); });
-    collided[wmIndex][0] = 10; /* RENDER_SERVICE, a real constant */
-    assert.throws(function () { checkPlaceholderIds(collided, real.ids); },
-        /reserved|collides/,
-        "checkPlaceholderIds must reject a real id in the placeholder range");
+    /* The reserved-range check comes first: an id outside 9000..9099 is
+     * rejected by the range assertion, independently of collisions. */
+    const outOfRange = rows.map(function (row) { return row.slice(); });
+    outOfRange[wmIndex][0] = 10; /* RENDER_SERVICE, a real id outside the range */
+    assert.throws(function () { checkPlaceholderIds(outOfRange, real.ids); },
+        /outside the reserved/,
+        "checkPlaceholderIds must reject an id outside the reserved range");
+
+    /* M2d: exercise the collision branch itself.  window_manager keeps its
+     * reserved id (9000), so the range check passes and only a synthetic real
+     * id 9000 in the header set can reject it.  Deleting the collision check
+     * makes this assertion fail (no throw). */
+    const collidedReal = new Set(real.ids);
+    collidedReal.add(9000);
+    assert.throws(function () { checkPlaceholderIds(rows, collidedReal); },
+        /collides/,
+        "checkPlaceholderIds must reject a placeholder id that collides");
 
     /* M5: a stub is findable by both name and descriptor. */
     const wm = context.samgr.query(9000);
@@ -267,6 +323,69 @@ function main() {
         "UNIMPL message strips CR/LF/C0/C1");
     assert.strictEqual(wm.impl.call(undefined).message, "UNIMPL window_manager.",
         "missing method name stays single-line");
+
+    /* M10 residue: samgr.register errors also interpolate caller-supplied names
+     * (and ids).  They must be sanitized like UNIMPL messages, including
+     * U+2028/U+2029, and capped so a 100k-character name cannot flood a log or
+     * an event line. */
+    const longDirty = "evil\nname\r\u2028\u2029\u0000\u0007\u009f" +
+        "A".repeat(100000);
+
+    function capturedMessage(fn) {
+        try {
+            fn();
+        } catch (err) {
+            return String(err && err.message ? err.message : err);
+        }
+        return null;
+    }
+
+    function assertSafeLine(line, label) {
+        assert.ok(line !== null, label + " must throw");
+        assert.ok(!/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(line),
+            label + " contains control or line-separator characters");
+        assert.ok(line.indexOf("\u2028") === -1 && line.indexOf("\u2029") === -1,
+            label + " contains a Unicode line separator");
+        assert.ok(line.length <= 128,
+            label + " is not length-capped (" + line.length + " chars)");
+        assert.ok(line.indexOf("evilname") !== -1,
+            label + " lost the sanitized name prefix");
+        assert.ok(line.indexOf("...") !== -1,
+            label + " did not ellipsize the capped name");
+    }
+
+    const badFlag = capturedMessage(function () {
+        context.samgr.register(9999, longDirty, wm.impl, "yes");
+    });
+    assertSafeLine(badFlag, "register(stub flag)");
+    assert.ok(badFlag.indexOf("must declare stub") !== -1,
+        "register(stub flag) keeps its diagnostic");
+
+    const duplicate = capturedMessage(function () {
+        context.samgr.register(9000, longDirty, wm.impl, true);
+    });
+    assertSafeLine(duplicate, "register(duplicate id)");
+    assert.ok(duplicate.indexOf("registered twice") !== -1,
+        "register(duplicate id) keeps its diagnostic");
+
+    const noImpl = capturedMessage(function () {
+        context.samgr.register(9998, longDirty, null, true);
+    });
+    assertSafeLine(noImpl, "register(missing impl)");
+    assert.ok(noImpl.indexOf("has no usable impl") !== -1,
+        "register(missing impl) keeps its diagnostic");
+
+    /* The UNIMPL message is the other caller-controlled line; exercise the cap
+     * there too.  Its prefix is "UNIMPL window_manager." (22 chars) + 64 + "...". */
+    const longMethod = wm.impl.call("x".repeat(100000) + "\n\u2028\u2029z");
+    assert.strictEqual(longMethod.code, -1, "long method name reports UNIMPL");
+    assert.ok(!/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(longMethod.message),
+        "long UNIMPL message contains no control or line-separator characters");
+    assert.ok(longMethod.message.length <= 22 + 67,
+        "long UNIMPL message was not length-capped (" +
+        longMethod.message.length + " chars)");
+    assert.ok(longMethod.message.indexOf("...") !== -1,
+        "long UNIMPL message was not ellipsized");
 
     /* Emitted events: renamed, registry-scoped, explicitly non-wire. */
     const handwritten = printed.filter(function (line) {

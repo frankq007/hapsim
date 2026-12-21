@@ -126,8 +126,10 @@ grep -q 'HAPSIM-SA-HANDWRITTEN-OK id=180 name=ability_manager' "$tmp/engine.txt"
     || fail "ability_manager (180) was not registered as a hand-written SA"
 grep -q 'HAPSIM-SA-HANDWRITTEN-OK id=401 name=bundle_manager' "$tmp/engine.txt" \
     || fail "bundle_manager (401) was not registered as a hand-written SA"
-grep -q 'HAPSIM-SA-STUB-OK .*name=window_manager' "$tmp/engine.txt" \
-    || fail "window_manager was not reported as a stub"
+# window_manager must stay the reserved placeholder 9000, not drift to the real
+# OHOS id: assert the id and the name together.
+grep -q 'HAPSIM-SA-STUB-OK id=9000 name=window_manager' "$tmp/engine.txt" \
+    || fail "window_manager was not reported as the 9000 placeholder stub"
 grep -q 'HAPSIM-SA-CAPS .*methods="semantic hand-written, not wire-compatible"' \
     "$tmp/engine.txt" || fail "SA capabilities do not mark the method names as non-wire"
 queried=$(sed -n 's/.*HAPSIM-SA-QUERY-OK count=\([0-9][0-9]*\).*/\1/p' "$tmp/engine.txt" | head -n 1)

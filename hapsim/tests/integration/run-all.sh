@@ -31,6 +31,16 @@ echo "== cargo test"
 echo "== engine selftest"
 "$root/native/engine/selftest.sh" | tail -1
 
+echo "== bootstrap selftest"
+if command -v node >/dev/null 2>&1; then
+    node "$root/arkts/bootstrap/selftest.js"
+elif [ -x "$toolchain/node/bin/node" ]; then
+    "$toolchain/node/bin/node" "$root/arkts/bootstrap/selftest.js"
+else
+    echo "run-all: node not found (required for arkts/bootstrap/selftest.js)" >&2
+    exit 2
+fi
+
 echo "== P1/P2 integration"
 "$root/tests/integration/p1.sh" | tail -1
 
