@@ -1,6 +1,7 @@
 #!/bin/sh
 # P3 acceptance: engine creates the instance, seeds params, dlopens the image
-# ArkVM and executes arkts/bootstrap (53 fake SAs, every query answered).
+# ArkVM and executes arkts/bootstrap (53 SAs: 2 hand-written, 51 stubs; every
+# query answered and every stub reported as a stub).
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -72,6 +73,15 @@ code=$?
 set -e
 [ "$code" -eq 0 ] || { tail -30 "$tmp/engine.txt"; fail "engine exited $code"; }
 grep -q 'HAPSIM-BOOTSTRAP-OK sas=53' "$tmp/engine.txt" || fail "bootstrap did not register 53 SAs"
+# Real SAs are found by their OpenHarmony id and name; the rest stay stubs.
+grep -q 'HAPSIM-SA-REAL-OK id=180 name=ability_manager' "$tmp/engine.txt" \
+    || fail "ability_manager (180) was not registered as a real SA"
+grep -q 'HAPSIM-SA-REAL-OK id=401 name=bundle_manager' "$tmp/engine.txt" \
+    || fail "bundle_manager (401) was not registered as a real SA"
+grep -q 'HAPSIM-SA-STUB-OK id=3 name=window_manager' "$tmp/engine.txt" \
+    || fail "window_manager was not reported as a stub"
+grep -q 'HAPSIM-SA-CAPS real=2 stub=51' "$tmp/engine.txt" \
+    || fail "SA capabilities are not real=2 stub=51"
 grep -q 'HAPSIM-SA-QUERY-OK count=53' "$tmp/engine.txt" || fail "SA query did not return 53"
 grep -q 'HAPSIM-BOOTSTRAP-OK instance=p3' "$tmp/engine.txt" || fail "engine did not report bootstrap success"
 if grep -q 'uncaught exception' "$tmp/engine.txt"; then
