@@ -121,17 +121,19 @@ stub=${caps#* }
 [ "$stub" -eq $((total - real)) ] \
     || fail "stub count ($stub) != total - real ($total - $real)"
 # Hand-written SAs are found in the bootstrap registry by their real id/name;
-# the rest stay stubs.  Exact counts are asserted by arkts/bootstrap/selftest.js.
-grep -q 'HAPSIM-SA-HANDWRITTEN-OK id=180 name=ability_manager' "$tmp/engine.txt" \
-    || fail "ability_manager (180) was not registered as a hand-written SA"
-grep -q 'HAPSIM-SA-HANDWRITTEN-OK id=401 name=bundle_manager' "$tmp/engine.txt" \
-    || fail "bundle_manager (401) was not registered as a hand-written SA"
+# the rest stay stubs.  The event also has to say the scope and that the
+# methods are semantic, not wire, or the claim is not qualified.  Exact counts
+# are asserted by arkts/bootstrap/selftest.js against an independent manifest.
+grep -q 'HAPSIM-SA-HANDWRITTEN-OK id=180 name=ability_manager scope=registry-local methods="semantic hand-written, not wire-compatible"' "$tmp/engine.txt" \
+    || fail "ability_manager (180) was not registered as a qualified hand-written SA"
+grep -q 'HAPSIM-SA-HANDWRITTEN-OK id=401 name=bundle_manager scope=registry-local methods="semantic hand-written, not wire-compatible"' "$tmp/engine.txt" \
+    || fail "bundle_manager (401) was not registered as a qualified hand-written SA"
 # window_manager must stay the reserved placeholder 9000, not drift to the real
 # OHOS id: assert the id and the name together.
 grep -q 'HAPSIM-SA-STUB-OK id=9000 name=window_manager' "$tmp/engine.txt" \
     || fail "window_manager was not reported as the 9000 placeholder stub"
-grep -q 'HAPSIM-SA-CAPS .*methods="semantic hand-written, not wire-compatible"' \
-    "$tmp/engine.txt" || fail "SA capabilities do not mark the method names as non-wire"
+grep -q 'HAPSIM-SA-CAPS .*scope=registry-local methods="semantic hand-written, not wire-compatible"' \
+    "$tmp/engine.txt" || fail "SA capabilities do not mark the scope and method names as non-wire"
 queried=$(sed -n 's/.*HAPSIM-SA-QUERY-OK count=\([0-9][0-9]*\).*/\1/p' "$tmp/engine.txt" | head -n 1)
 [ "$queried" = "$total" ] || fail "SA query count ($queried) != SA count ($total)"
 grep -q 'HAPSIM-BOOTSTRAP-OK instance=p3' "$tmp/engine.txt" || fail "engine did not report bootstrap success"

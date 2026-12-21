@@ -116,11 +116,26 @@
      * C0/C1 control characters (including CR/LF) and U+2028/U+2029, then cap the
      * result so a huge name cannot flood a line.  A capped token ends in "...". */
     var TOKEN_MAX = 64;
+    /* Longest prefix no longer than `max` UTF-16 code units, without splitting
+     * a surrogate pair.  This mirrors crates/hapsim-run/src/lib.rs str_prefix:
+     * cutting after a high surrogate would emit a lone half (ill-formed UTF-8
+     * once the line is encoded). */
+    function tokenPrefix(text, max) {
+        if (text.length <= max) {
+            return text;
+        }
+        var end = max;
+        var code = text.charCodeAt(end - 1);
+        if (code >= 0xd800 && code <= 0xdbff) {
+            end -= 1;
+        }
+        return text.slice(0, end);
+    }
     function sanitizeToken(value) {
         var text = String(value === undefined || value === null ? "" : value)
             .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "");
         if (text.length > TOKEN_MAX) {
-            text = text.slice(0, TOKEN_MAX) + "...";
+            text = tokenPrefix(text, TOKEN_MAX) + "...";
         }
         return text;
     }

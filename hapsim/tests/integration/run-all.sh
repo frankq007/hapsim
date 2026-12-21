@@ -1,6 +1,12 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # One entry point for the P1-P3 acceptance chain.
+#
+# Bash, not POSIX sh: the `| tail -1` summaries below must not hide a child's
+# failure.  POSIX sh has no pipefail, so `false | tail -1` exits 0; with
+# pipefail the pipeline reports the failing script and `set -e` stops before
+# HAPSIM-P1-P3-OK.
 set -eu
+set -o pipefail
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$root"

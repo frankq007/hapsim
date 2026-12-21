@@ -354,6 +354,25 @@ function main() {
             label + " did not ellipsize the capped name");
     }
 
+    /* True when `s` contains a high or low surrogate with no partner.  A cut
+     * made with slice(0, 64) can leave exactly one; the message is then
+     * ill-formed UTF-8 once printed. */
+    function hasLoneSurrogate(s) {
+        for (let i = 0; i < s.length; i++) {
+            const code = s.charCodeAt(i);
+            if (code >= 0xd800 && code <= 0xdbff) {
+                const next = s.charCodeAt(i + 1);
+                if (!(next >= 0xdc00 && next <= 0xdfff)) {
+                    return true;
+                }
+                i++;
+            } else if (code >= 0xdc00 && code <= 0xdfff) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     const badFlag = capturedMessage(function () {
         context.samgr.register(9999, longDirty, wm.impl, "yes");
     });
@@ -387,11 +406,40 @@ function main() {
     assert.ok(longMethod.message.indexOf("...") !== -1,
         "long UNIMPL message was not ellipsized");
 
-    /* Emitted events: renamed, registry-scoped, explicitly non-wire. */
+    /* A cut that lands inside a surrogate pair must not emit half an emoji.
+     * With TOKEN_MAX=64, "a".repeat(63) puts the emoji's high surrogate at
+     * index 63, so a naive slice(0, 64) would end on it. */
+    const emojiAtCut = "a".repeat(63) + String.fromCharCode(0xD83D, 0xDE00) + "tail";
+    const emojiRes = wm.impl.call(emojiAtCut);
+    assert.strictEqual(emojiRes.code, -1, "emoji-cut method reports UNIMPL");
+    assert.ok(!hasLoneSurrogate(emojiRes.message),
+        "emoji-cut UNIMPL message has no lone surrogate");
+    assert.ok(emojiRes.message.indexOf("...") !== -1,
+        "emoji-cut message was ellipsized");
+    assert.ok(emojiRes.message.length <= 22 + 67,
+        "emoji-cut message is not length-capped (" +
+        emojiRes.message.length + " chars)");
+
+    /* Emitted events: renamed, registry-scoped, explicitly non-wire.  Field
+     * values and counts are checked against MANIFEST, the independent copy of
+     * the intended table, so a bootstrap that reports its own registry back to
+     * itself cannot satisfy these assertions by construction. */
     const handwritten = printed.filter(function (line) {
         return line.indexOf("HAPSIM-SA-HANDWRITTEN-OK ") === 0;
     });
-    assert.strictEqual(handwritten.length, 2, "two hand-written SA events");
+    const manifestHandwritten = MANIFEST.filter(function (row) { return !row[2]; });
+    const manifestStubs = MANIFEST.filter(function (row) { return row[2]; });
+    assert.strictEqual(handwritten.length, manifestHandwritten.length,
+        "one hand-written SA event per manifest entry");
+    manifestHandwritten.forEach(function (row, i) {
+        const line = handwritten[i];
+        assert.ok(line.indexOf(" id=" + row[0] + " name=" + row[1] + " ") !== -1,
+            "hand-written event " + i + " carries id/name " + row[0] + "/" + row[1]);
+        assert.ok(line.indexOf(" scope=registry-local") !== -1,
+            "hand-written event " + row[1] + " is registry-scoped");
+        assert.ok(line.indexOf('methods="semantic hand-written, not wire-compatible"') !== -1,
+            "hand-written event " + row[1] + " marks the methods as non-wire");
+    });
     assert.ok(printed.every(function (line) {
         return line.indexOf("HAPSIM-SA-REAL-OK") === -1;
     }), "the overclaiming HAPSIM-SA-REAL-OK event is gone");
@@ -403,6 +451,14 @@ function main() {
         "capabilities event is registry-scoped");
     assert.ok(caps.indexOf('methods="semantic hand-written, not wire-compatible"') !== -1,
         "capabilities event marks the methods as non-wire");
+    const capsCounts = /real=(\d+) stub=(\d+)/.exec(caps);
+    assert.ok(capsCounts, "capabilities event reports real/stub counts");
+    assert.strictEqual(Number(capsCounts[1]), manifestHandwritten.length,
+        "capabilities real count matches the independent manifest");
+    assert.strictEqual(Number(capsCounts[2]), manifestStubs.length,
+        "capabilities stub count matches the independent manifest");
+    assert.strictEqual(Number(capsCounts[1]) + Number(capsCounts[2]), MANIFEST.length,
+        "capabilities counts sum to the independent manifest length");
     assert.ok(printed.every(function (line) {
         return !/[\u0000-\u001f\u007f-\u009f]/.test(line);
     }), "no event line contains control characters");

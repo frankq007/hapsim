@@ -394,6 +394,47 @@ set -e
 [ "$slow_code" -eq 124 ] || fail "timeout: expected exit 124, got $slow_code"
 grep -q 'HAPSIM-RUN exit status=124' "$tmp/slow.txt" || fail "timeout did not report exit status 124"
 
+echo "== exit 3 (JSVM/runtime init)"
+# Exit 3 is the JSVM/runtime-init diagnostic subcode (missing JSNApi symbols or
+# a NULL CreateJSVM).  The host engine is built without ArkVM, so it cannot
+# reach those paths; a fake engine emits the exact fd 3 status and
+# START-FAILED event the OHOS build emits there and exits 3.  This proves the
+# CLI forwards the code and reason unchanged instead of folding them into 2.
+for reason in symbols jsvm-create; do
+    fake3=$tmp/engine-$reason
+    cat >"$fake3" <<EOF
+#!/bin/sh
+printf 'status runtime=arkvm appStarted=false bootstrapOnly=false reason=$reason\n' >&3
+printf 'HAPSIM-ENGINE-START-FAILED runtime=arkvm appStarted=false bootstrapOnly=false reason=$reason\n'
+exit 3
+EOF
+    chmod +x "$fake3"
+    set +e
+    "$cli" run com.example.app --headless --instance "exit3-$reason" --data-root "$data" \
+        --host "$host" --sysroot "$sysroot" --engine "$fake3" >"$tmp/exit3-$reason.txt" 2>&1
+    exit3_code=$?
+    set -e
+    [ "$exit3_code" -eq 3 ] \
+        || { cat "$tmp/exit3-$reason.txt"; fail "exit 3 ($reason): expected 3, got $exit3_code"; }
+    grep -q "HAPSIM-RUN exit status=3 instance=exit3-$reason .*runtime=arkvm appStarted=false bootstrapOnly=false reason=$reason" \
+        "$tmp/exit3-$reason.txt" \
+        || fail "exit 3 ($reason): CLI did not forward runtime/status/reason"
+    grep -q "HAPSIM-ENGINE-START-FAILED .*reason=$reason" "$tmp/exit3-$reason.txt" \
+        || fail "exit 3 ($reason): START-FAILED event was not teed"
+done
+# The JSON contract carries the same exit code and reason.
+set +e
+"$cli" run com.example.app --headless --instance exit3-json --data-root "$data" \
+    --host "$host" --sysroot "$sysroot" --engine "$tmp/engine-symbols" --json \
+    >"$tmp/exit3.json" 2>"$tmp/exit3.err"
+exit3_json_code=$?
+set -e
+[ "$exit3_json_code" -eq 3 ] || { cat "$tmp/exit3.err"; fail "exit 3 --json: expected 3, got $exit3_json_code"; }
+grep -q '"exitCode": 3' "$tmp/exit3.json" || fail "exit 3 --json: exitCode is not 3"
+grep -q '"failureReason": "symbols"' "$tmp/exit3.json" \
+    || fail "exit 3 --json: failureReason is not symbols"
+grep -q '"runtime": "arkvm"' "$tmp/exit3.json" || fail "exit 3 --json: runtime is not arkvm"
+
 echo "== grandchild holding stdout"
 # The engine writes its status on fd 3 and sets FD_CLOEXEC, so a grandchild
 # that keeps stdout open must neither add seconds nor blank the fields.
