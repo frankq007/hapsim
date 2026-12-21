@@ -67,6 +67,9 @@ for profile in phone phone-small foldable tablet tv wear car 2in1; do
 done
 "$cli" profiles phone | grep -q '"deviceType": "phone"' || fail "profiles phone did not print the profile"
 "$cli" profiles --json | grep -q '"densityDpi"' || fail "profiles --json is not JSON"
+"$cli" profiles --names --json >"$tmp/names.json"
+grep -q '"schemaVersion": 1' "$tmp/names.json" || fail "profiles --names --json has no schemaVersion"
+grep -q '"names"' "$tmp/names.json" || fail "profiles --names --json is not a names document"
 
 echo "== dry run"
 # shellcheck disable=SC2086
@@ -100,11 +103,19 @@ grep -q 'engine: ability_lib .*libruntime.z.so.*:.*libabilityms.z.so' "$tmp/engi
     || fail "engine did not join the ability_lib continuation"
 
 echo "== engine exec"
+# The host engine is a stub: no runtime, nothing ran.  It must exit 2 (cannot
+# start) and say so, never look like a normal exit.
 live="--headless --instance live --data-root $data --host $host --sysroot $sysroot --engine $engine"
+set +e
 # shellcheck disable=SC2086
-"$cli" run com.example.app $live >"$tmp/live.txt" || { cat "$tmp/live.txt"; fail "engine exec failed"; }
-grep -q 'HAPSIM-ENGINE-READY instance=live' "$tmp/live.txt" || fail "engine did not become ready"
-grep -q 'HAPSIM-RUN exit status=0 instance=live' "$tmp/live.txt" || fail "run did not report exit status 0"
+"$cli" run com.example.app $live >"$tmp/live.txt" 2>&1
+live_code=$?
+set -e
+[ "$live_code" -eq 2 ] || { cat "$tmp/live.txt"; fail "stub run: expected exit 2, got $live_code"; }
+grep -q 'HAPSIM-ENGINE-READY instance=live .*runtime=stub appStarted=false' "$tmp/live.txt" \
+    || fail "engine did not report runtime=stub appStarted=false"
+grep -q 'HAPSIM-RUN exit status=2 instance=live .*runtime=stub appStarted=false' "$tmp/live.txt" \
+    || fail "run did not report the stub exit status/runtime"
 live_dir=$data/run/live
 for sub in data/param data/app cache files storage/emulated/0 mnt/expand; do
     [ -d "$live_dir/$sub" ] || fail "run did not create $sub"
@@ -120,11 +131,34 @@ mkdir -p "$live_dir/data/app/marker-dir"
 touch "$live_dir/data/app/marker-dir/keep"
 mkdir -p "$live_dir/data/bundles"
 touch "$live_dir/data/bundles/installed.hap"
+set +e
 # shellcheck disable=SC2086
-"$cli" run com.example.app --fresh $live >/dev/null 2>&1 || fail "--fresh run failed"
+"$cli" run com.example.app --fresh $live >/dev/null 2>&1
+fresh_code=$?
+set -e
+# The reset now happens in the engine, which still exits 2 as a stub.
+[ "$fresh_code" -eq 2 ] || fail "--fresh run: expected stub exit 2, got $fresh_code"
 [ -e "$live_dir/data/app/marker-dir" ] && fail "--fresh did not clear app data"
 [ -e "$live_dir/data/bundles/installed.hap" ] || fail "--fresh deleted installed bundles"
 [ -e "$live_dir/data/param/persist.para" ] || fail "--fresh deleted persist.para"
+
+echo "== fresh vs live instance"
+# A process holding the instance flock means "already running".  A second
+# start must exit 2 without --fresh deleting the live instance's data.
+mkdir -p "$live_dir/data/app/live-marker"
+touch "$live_dir/data/app/live-marker/keep"
+flock "$live_dir/.lock" sleep 2 &
+holder=$!
+sleep 0.2
+set +e
+# shellcheck disable=SC2086
+"$cli" run com.example.app --fresh $live >/dev/null 2>&1
+race_code=$?
+set -e
+wait "$holder"
+[ "$race_code" -eq 2 ] || fail "second start on a live lock: expected exit 2, got $race_code"
+[ -e "$live_dir/data/app/live-marker/keep" ] \
+    || fail "--fresh deleted data of a live instance"
 
 echo "== timeout"
 slow=$tmp/slow-engine
@@ -150,6 +184,19 @@ echo "== json"
 grep -q '"mode": "dry-run"' "$tmp/plan.json" || fail "json mode missing"
 grep -q '"engineArgs"' "$tmp/plan.json" || fail "json engineArgs missing"
 
+echo "== json launch exit event"
+set +e
+# shellcheck disable=SC2086
+"$cli" run com.example.app --json $live >"$tmp/launch.json" 2>"$tmp/launch.err"
+launch_code=$?
+set -e
+[ "$launch_code" -eq 2 ] || fail "--json launch: expected stub exit 2, got $launch_code"
+grep -q '"runtime": "stub"' "$tmp/launch.json" || fail "json runtime is missing"
+grep -q '"appStarted": false' "$tmp/launch.json" || fail "json appStarted is missing"
+grep -q '"schemaVersion": 1' "$tmp/launch.json" || fail "json schemaVersion missing"
+grep -q 'HAPSIM-RUN exit status=2 instance=live' "$tmp/launch.err" \
+    || fail "--json did not emit the exit event on stderr"
+
 echo "== failures"
 expect_exit_2() {
     set +e
@@ -169,5 +216,28 @@ expect_exit_2 "$cli" run com.example.app --dry-run --renderer vulkan
 expect_exit_2 "$cli" frobnicate
 # shellcheck disable=SC2086
 expect_exit_2 "$cli" run com.example.app --instance no-engine $common --engine "$tmp/missing-engine"
+# DESIGN §8: --anr-timeout 0 disables the watchdog and is accepted; nonzero is
+# still an unimplemented request.
+# shellcheck disable=SC2086
+"$cli" run com.example.app --dry-run --anr-timeout 0 $common >/dev/null \
+    || fail "--anr-timeout 0 was rejected"
+# shellcheck disable=SC2086
+expect_exit_2 "$cli" run com.example.app --dry-run --anr-timeout 2 $common
+# HAP preflight is P4: --hap is rejected, and the top-level hint must not send
+# users to the rejected flag.
+set +e
+# shellcheck disable=SC2086
+"$cli" run com.example.app --dry-run --hap "$tmp/none.hap" $common >"$tmp/hap.txt" 2>&1
+hap_code=$?
+set -e
+[ "$hap_code" -eq 2 ] || fail "--hap: expected exit 2, got $hap_code"
+grep -q 'HAPSIM-UNIMPL hap-preflight' "$tmp/hap.txt" || fail "--hap did not print HAPSIM-UNIMPL"
+set +e
+"$cli" "$tmp/none.hap" >"$tmp/hap-hint.txt" 2>&1
+hint_code=$?
+set -e
+[ "$hint_code" -eq 2 ] || fail "top-level .hap hint: expected exit 2, got $hint_code"
+grep -qF -- '--hap is rejected today' "$tmp/hap-hint.txt" \
+    || fail "top-level .hap hint still points at the rejected --hap flag"
 
 echo "P1-INTEGRATION-OK"

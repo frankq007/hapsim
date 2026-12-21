@@ -59,11 +59,18 @@ mkdir -p "$tmp/sysroot/system/etc/param"
 printf 'const.product.devicetype=phone\nconst.hapsim=0\n' \
     >"$tmp/sysroot/system/etc/param/system.para"
 
-if ! "$engine" "$tmp/live.conf" --bundle com.example --headless >"$out/log.txt" 2>&1; then
+# The host build is a stub: it creates the instance but starts nothing, so it
+# must exit 2 and label the run runtime=stub appStarted=false.
+set +e
+"$engine" "$tmp/live.conf" --bundle com.example --headless >"$out/log.txt" 2>&1
+live_code=$?
+set -e
+if [ "$live_code" -ne 2 ]; then
     cat "$out/log.txt" >&2
-    fail "live run failed"
+    fail "stub live run: expected exit 2, got $live_code"
 else
-    grep -q 'HAPSIM-ENGINE-READY instance=selftest' "$out/log.txt" || fail "no READY marker"
+    grep -q 'HAPSIM-ENGINE-READY instance=selftest .*runtime=stub appStarted=false' \
+        "$out/log.txt" || fail "no stub READY marker"
     dir=$tmp/run/selftest
     for sub in data/param data/app data/bundles cache files storage/emulated/0 mnt/expand; do
         [ -d "$dir/$sub" ] || fail "missing instance dir $sub"
@@ -78,8 +85,10 @@ fi
 # A live lock must refuse the second engine.  The lock is an flock, so hold
 # it from another process for the duration of the engine run.
 touch "$tmp/run/selftest/.lock"
+mkdir -p "$tmp/run/selftest/data/app/live-marker"
+touch "$tmp/run/selftest/data/app/live-marker/keep"
 set +e
-flock "$tmp/run/selftest/.lock" "$engine" "$tmp/live.conf" >"$out/log.txt" 2>&1
+flock "$tmp/run/selftest/.lock" "$engine" "$tmp/live.conf" --fresh >"$out/log.txt" 2>&1
 code=$?
 set -e
 if [ "$code" -eq 2 ] && grep -q 'already running' "$out/log.txt"; then
@@ -87,6 +96,9 @@ if [ "$code" -eq 2 ] && grep -q 'already running' "$out/log.txt"; then
 else
     fail "live lock: expected exit 2 with 'already running', got $code"
 fi
+# --fresh must not delete anything until the engine owns the lock.
+[ -e "$tmp/run/selftest/data/app/live-marker/keep" ] \
+    || fail "--fresh deleted data of a live instance"
 
 [ "$status" -eq 0 ] && echo "HAPSIM-ENGINE-SELFTEST-OK"
 exit "$status"
