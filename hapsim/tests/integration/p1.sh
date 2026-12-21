@@ -266,8 +266,14 @@ done
 [ ! -L "$live_dir/storage/emulated/0" ] || fail "storage/emulated/0 is itself a symlink"
 [ -d "$live_dir/storage/emulated/0" ] || fail "storage/emulated/0 is not a real directory"
 [ "$(stat -c %a "$live_dir")" = 700 ] || fail "instance dir is not 0700"
+[ "$(stat -c %a "$data")" = 700 ] || fail "data root is not 0700"
+[ "$(stat -c %a "$data/run")" = 700 ] || fail "run/ is not 0700"
 [ "$(stat -c %a "$live_dir/.lock")" = 600 ] || fail ".lock is not 0600"
+[ "$(stat -c %a "$live_dir/control.sock")" = 600 ] || fail "control.sock is not 0600"
 [ "$(stat -c %a "$live_dir/launcher.conf")" = 600 ] || fail "launcher.conf is not 0600"
+# persist.para is user-maintained, so the engine only tightens its mode.
+[ "$(stat -c %a "$live_dir/data/param/persist.para")" = 600 ] \
+    || fail "persist.para is not 0600"
 
 echo "== relative --data-root"
 rel_cwd=$tmp/relcwd
@@ -307,6 +313,36 @@ wait "$holder"
 [ "$race_code" -eq 2 ] || fail "second start on a live lock: expected exit 2, got $race_code"
 [ -e "$live_dir/data/app/live-marker/keep" ] \
     || fail "--fresh deleted data of a live instance"
+
+echo "== engine failure reasons (instance-locked / socket-error)"
+# The CLI refuses a live instance at the probe; the engine's authoritative
+# flock is the second line of defence and must name the reason itself.
+flock "$live_dir/.lock" sleep 2 &
+holder=$!
+sleep 0.2
+set +e
+"$engine" "$live_dir/launcher.conf" --instance live --headless >"$tmp/locked.txt" 2>&1
+locked_code=$?
+set -e
+wait "$holder"
+[ "$locked_code" -eq 2 ] || { cat "$tmp/locked.txt"; fail "engine on a live lock: expected exit 2, got $locked_code"; }
+grep -q 'HAPSIM-ENGINE-START-FAILED .*reason=instance-locked' "$tmp/locked.txt" \
+    || fail "engine did not report reason=instance-locked"
+
+# A control.sock path longer than sun_path must fail as socket-error, and the
+# CLI must forward both the START-FAILED event and the exit event.
+long=$tmp/socket-long/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+mkdir -p "$long"
+set +e
+"$cli" run com.example.app --headless --instance sock --data-root "$long" \
+    --host "$host" --sysroot "$sysroot" --engine "$engine" >"$tmp/socket.txt" 2>&1
+sock_code=$?
+set -e
+[ "$sock_code" -eq 2 ] || { cat "$tmp/socket.txt"; fail "long socket path: expected exit 2, got $sock_code"; }
+grep -q 'HAPSIM-ENGINE-START-FAILED .*reason=socket-error' "$tmp/socket.txt" \
+    || fail "engine did not report reason=socket-error"
+grep -q 'HAPSIM-RUN exit status=2 instance=sock .* reason=socket-error' "$tmp/socket.txt" \
+    || fail "the exit event did not forward reason=socket-error"
 
 echo "== config-only/dry-run on a live instance"
 # A live instance keeps its conf: config-only/dry-run print only, exit 0, and

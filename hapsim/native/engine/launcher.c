@@ -207,9 +207,50 @@ static void mkdir_p_mode(const char *path, mode_t mode)
     free(copy);
 }
 
-static void mkdir_p(const char *path)
+/* Chmod a directory we own to a private mode.  A missing path is fine: the
+ * caller may be tightening an ancestor it did not create. */
+static void tighten_dir(const char *path, mode_t mode)
 {
-    mkdir_p_mode(path, 0755);
+    if (chmod(path, mode) != 0 && errno != ENOENT)
+        hapsim_die_reason("internal-error", "chmod %s: %s", path, strerror(errno));
+}
+
+/* Parent directory of an absolute path; NULL for "/" or no slash. */
+static char *parent_dir(const char *path)
+{
+    const char *slash = strrchr(path, '/');
+    if (slash == NULL || slash == path)
+        return NULL;
+    size_t n = (size_t)(slash - path);
+    char *out = malloc(n + 1);
+    if (out == NULL)
+        hapsim_die_reason("internal-error", "out of memory");
+    memcpy(out, path, n);
+    out[n] = '\0';
+    return out;
+}
+
+/* The param store is user-private.  The engine never writes persist.para (it
+ * is user state), but it tightens any regular files already there so a
+ * umask-created 0644 file cannot stay group/world readable. */
+static void tighten_param_files(const char *dir)
+{
+    char *param_dir = join_path(dir, "data/param");
+    DIR *d = opendir(param_dir);
+    if (d == NULL)
+        hapsim_die_reason("internal-error", "opendir %s: %s", param_dir, strerror(errno));
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
+            continue;
+        char *path = join_path(param_dir, ent->d_name);
+        struct stat st;
+        if (lstat(path, &st) == 0 && S_ISREG(st.st_mode) && chmod(path, 0600) != 0)
+            hapsim_die_reason("internal-error", "chmod %s: %s", path, strerror(errno));
+        free(path);
+    }
+    closedir(d);
+    free(param_dir);
 }
 
 typedef struct {
@@ -416,6 +457,9 @@ static int bind_control_socket(const char *dir)
         hapsim_die_reason("socket-error", "socket: %s", strerror(errno));
     if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0)
         hapsim_die_reason("socket-error", "bind %s: %s", path, strerror(errno));
+    /* The control socket is user-private, like the instance directory. */
+    if (chmod(path, 0600) != 0)
+        hapsim_die_reason("internal-error", "chmod %s: %s", path, strerror(errno));
     free(path);
     return fd;
 }
@@ -496,7 +540,7 @@ static void create_instance(const char *root, const char *instance, ParamMap *pa
                             const HapsimConf *conf, int fresh)
 {
     char *rel = join_path(root, instance);
-    mkdir_p(rel);
+    mkdir_p_mode(rel, 0700);
     /* Resolve once so the sdcard symlink target stays absolute even when the
      * conf's instance_root (or --data-root) was relative. */
     char *dir = absolute_path(rel);
@@ -506,6 +550,17 @@ static void create_instance(const char *root, const char *instance, ParamMap *pa
     /* The sandbox is user-private (0700); a pre-existing 0755 dir is fixed. */
     if (chmod(dir, 0700) != 0)
         hapsim_die_reason("internal-error", "chmod %s: %s", dir, strerror(errno));
+    /* The data root (~/.hapsim or --data-root) and run/ are private too.  A
+     * CLI that wrote launcher.conf before the engine ran created them with the
+     * umask default, so tighten whatever already exists. */
+    char *root_abs = absolute_path(root);
+    tighten_dir(root_abs, 0700);
+    char *data_root = parent_dir(root_abs);
+    if (data_root != NULL) {
+        tighten_dir(data_root, 0700);
+        free(data_root);
+    }
+    free(root_abs);
 
     /* Lock before touching any app data: --fresh must never delete a live
      * instance's data.  The lock fd lives for the process lifetime. */
@@ -531,6 +586,8 @@ static void create_instance(const char *root, const char *instance, ParamMap *pa
         fprintf(stderr, "engine: warning: symlink %s: %s\n", sdcard, strerror(errno));
     free(sdcard);
     free(emulated);
+
+    tighten_param_files(dir);
 
     seed_params(params, conf, dir);
 

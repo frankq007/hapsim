@@ -106,7 +106,10 @@ else
     # its pid.  The sandbox is user-private.
     [ -s "$dir/.lock" ] || fail "engine did not write its pid into the lock"
     [ "$(stat -c %a "$dir")" = 700 ] || fail "instance dir is not 0700"
+    [ "$(stat -c %a "$tmp/run")" = 700 ] || fail "run/ is not 0700"
+    [ "$(stat -c %a "$tmp")" = 700 ] || fail "data root is not 0700"
     [ "$(stat -c %a "$dir/.lock")" = 600 ] || fail ".lock is not 0600"
+    [ "$(stat -c %a "$dir/control.sock")" = 600 ] || fail "control.sock is not 0600"
     # persist.para is user state: the merged/derived set is not written back.
     [ ! -e "$dir/data/param/persist.para" ] || fail "fresh run wrote persist.para"
     echo "ok: instance tree and param seeding"
@@ -145,6 +148,8 @@ grep -qx 'engine: param const.product.model=Persisted Model' "$out/log.txt" \
 if grep -q '^const.hapsim.instance=' "$tmp/run/selftest/data/param/persist.para"; then
     fail "derived const.hapsim.instance leaked into persist.para"
 fi
+[ "$(stat -c %a "$tmp/run/selftest/data/param/persist.para")" = 600 ] \
+    || fail "persist.para is not 0600"
 echo "ok: persist.para is user state and wins"
 
 # A live lock must refuse the second engine.  The lock is an flock, so hold

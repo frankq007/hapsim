@@ -447,12 +447,21 @@ fn take_value(args: &[String], i: &mut usize, flag: &str, inline: Option<&str>) 
         .ok_or_else(|| Error::usage(format!("{flag} needs a value")))
 }
 
+/// Largest accepted `--timeout`.  Anything larger is a usage error: a value
+/// that saturates u64 would silently become "no timeout".
+const MAX_TIMEOUT_SECS: f64 = 365.0 * 24.0 * 60.0 * 60.0;
+
 fn parse_seconds(value: &str, flag: &str) -> Result<u64> {
     let secs: f64 = value
         .parse()
         .map_err(|_| Error::usage(format!("{flag}: '{value}' is not a number of seconds")))?;
     if !secs.is_finite() || secs < 0.0 {
         return Err(Error::usage(format!("{flag}: seconds must be >= 0")));
+    }
+    if secs > MAX_TIMEOUT_SECS {
+        return Err(Error::usage(format!(
+            "{flag}: {value} is too large (maximum {MAX_TIMEOUT_SECS:.0} seconds)"
+        )));
     }
     Ok((secs * 1000.0).round() as u64)
 }
@@ -694,6 +703,15 @@ fn run_cmd(args: &[String]) -> Result<u8> {
     Ok(outcome.exit_code as u8)
 }
 
+/// The failure token worth reporting.  `ok`/`config-check` are internal
+/// success tokens, so a successful exit omits them from both the JSON document
+/// and the `HAPSIM-RUN exit` event (fd 3 still carries `reason=ok` internally).
+fn reported_failure_reason(outcome: &hapsim_run::Outcome) -> Option<&str> {
+    outcome.failure_reason.as_deref().filter(|reason| {
+        !(outcome.exit_code == 0 && matches!(*reason, "ok" | "config-check"))
+    })
+}
+
 fn run_exit_line(outcome: &hapsim_run::Outcome) -> String {
     let mut line = format!(
         "HAPSIM-RUN exit status={} instance={} conf={} runtime={} appStarted={} bootstrapOnly={}",
@@ -704,7 +722,7 @@ fn run_exit_line(outcome: &hapsim_run::Outcome) -> String {
         outcome.app_started,
         outcome.bootstrap_only
     );
-    if let Some(reason) = &outcome.failure_reason {
+    if let Some(reason) = reported_failure_reason(outcome) {
         line.push_str(&format!(" reason={reason}"));
     }
     line
@@ -752,13 +770,13 @@ fn run_json(outcome: &hapsim_run::Outcome, paths: &LaunchPaths) -> Json {
     root.insert("appStarted".into(), Json::Bool(outcome.app_started));
     // P1-P3 only run the bootstrap; a real app start (P4) clears this.
     root.insert("bootstrapOnly".into(), Json::Bool(outcome.bootstrap_only));
-    // Structured failure token, or null when the engine did not report one.
+    // Structured failure token, or null when there is no failure to report.
+    // A successful run's internal `ok`/`config-check` token is not a failure
+    // and must not appear here (or in the exit event).
     root.insert(
         "failureReason".into(),
-        outcome
-            .failure_reason
-            .as_ref()
-            .map(|reason| Json::Str(reason.clone()))
+        reported_failure_reason(outcome)
+            .map(|reason| Json::Str(reason.to_string()))
             .unwrap_or(Json::Null),
     );
     root.insert(
@@ -785,4 +803,39 @@ fn run_json(outcome: &hapsim_run::Outcome, paths: &LaunchPaths) -> Json {
         );
     }
     Json::Obj(root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_accepts_fractions_and_zero() {
+        assert_eq!(parse_seconds("0.3", "--timeout").unwrap(), 300);
+        assert_eq!(parse_seconds("0", "--timeout").unwrap(), 0);
+    }
+
+    #[test]
+    fn absurd_timeout_is_a_usage_error_not_no_timeout() {
+        assert!(parse_seconds("31536000", "--timeout").is_ok());
+        for value in ["1e300", "1e30", "31536001"] {
+            let err = parse_seconds(value, "--timeout").unwrap_err();
+            assert!(matches!(err, Error::Usage(_)), "{value}: {err}");
+            assert_eq!(err.exit_code(), 2);
+        }
+    }
+
+    #[test]
+    fn parse_run_rejects_an_absurd_timeout() {
+        let args: Vec<String> = ["com.example.app", "--timeout", "1e300"]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+        let err = match parse_run(&args) {
+            Err(err) => err,
+            Ok(_) => panic!("an absurd --timeout must not parse"),
+        };
+        assert!(matches!(err, Error::Usage(_)));
+        assert_eq!(err.exit_code(), 2);
+    }
 }

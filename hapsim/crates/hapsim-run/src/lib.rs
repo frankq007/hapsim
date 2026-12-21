@@ -5,10 +5,12 @@
 //! waits for it, enforcing `--timeout` (exit 124) and forwarding its exit
 //! code unchanged.
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -41,10 +43,16 @@ mod sys {
         fn pipe(fds: *mut i32) -> i32;
         fn fcntl(fd: i32, cmd: i32, ...) -> i32;
         fn dup2(oldfd: i32, newfd: i32) -> i32;
+        fn flock(fd: i32, operation: i32) -> i32;
+        fn kill(pid: i32, sig: i32) -> i32;
     }
 
     const F_SETFD: i32 = 2;
     const FD_CLOEXEC: i32 = 1;
+    const LOCK_EX: i32 = 2;
+    const LOCK_NB: i32 = 4;
+    pub const SIGTERM: i32 = 15;
+    pub const SIGKILL: i32 = 9;
 
     fn set_cloexec(fd: RawFd, on: bool) -> io::Result<()> {
         let flags = if on { FD_CLOEXEC } else { 0 };
@@ -79,6 +87,28 @@ mod sys {
         }
         Ok(())
     }
+
+    /// Try to take an exclusive flock without blocking.  `Ok(false)` means a
+    /// live owner holds it; any other failure is an error (never "not live").
+    pub fn try_lock_exclusive(fd: RawFd) -> io::Result<bool> {
+        if unsafe { flock(fd, LOCK_EX | LOCK_NB) } == 0 {
+            return Ok(true);
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::WouldBlock {
+            Ok(false)
+        } else {
+            Err(err)
+        }
+    }
+
+    /// Signal a whole process group (a negative pid).  Used for `--timeout` so
+    /// grandchildren do not survive the engine.
+    pub fn signal_group(pgid: i32, sig: i32) {
+        unsafe {
+            kill(-pgid, sig);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,37 +123,46 @@ pub enum Mode {
 
 /// Where engine event lines are teed while the engine runs.  `--json` sends
 /// them to stderr so stdout carries only the final JSON document.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum EventStream {
     Off,
     Stdout,
     Stderr,
+    /// Test sink: captures exactly what the tee would have written.
+    #[cfg(test)]
+    Capture(Arc<Mutex<Vec<u8>>>),
 }
 
 impl EventStream {
     /// Emit one decoded engine line, terminating it when the engine did not
     /// end it with a newline so the next event (e.g. `HAPSIM-RUN exit`) never
     /// glues onto it.
-    fn emit_line(self, text: &str, terminated: bool) {
-        if self == EventStream::Off {
+    fn emit_line(&self, text: &str, terminated: bool) {
+        if matches!(self, EventStream::Off) {
             return;
         }
-        let mut buf = Vec::with_capacity(text.len() + 1);
-        buf.extend_from_slice(text.as_bytes());
+        let mut line = Vec::with_capacity(text.len() + 1);
+        line.extend_from_slice(text.as_bytes());
         if !terminated {
-            buf.push(b'\n');
+            line.push(b'\n');
         }
         match self {
             EventStream::Off => {}
             EventStream::Stdout => {
                 let mut out = std::io::stdout().lock();
-                let _ = out.write_all(&buf);
+                let _ = out.write_all(&line);
                 let _ = out.flush();
             }
             EventStream::Stderr => {
                 let mut err = std::io::stderr().lock();
-                let _ = err.write_all(&buf);
+                let _ = err.write_all(&line);
                 let _ = err.flush();
+            }
+            #[cfg(test)]
+            EventStream::Capture(buf) => {
+                if let Ok(mut out) = buf.lock() {
+                    out.extend_from_slice(&line);
+                }
             }
         }
     }
@@ -191,10 +230,32 @@ pub fn execute(
 ) -> Result<Outcome> {
     // Liveness is the instance flock.  Fail closed: an unreadable lock is an
     // error, never "not live" (that would allow a double start).
-    let instance_running = hapsim_plan::instance_alive(&plan.instance_dir())?;
+    let instance_dir = plan.instance_dir();
+    let mut instance_running = hapsim_plan::instance_alive(&instance_dir)?;
     if mode == Mode::Launch && instance_running {
         // Fail fast on an obviously live instance.  The authoritative lock and
         // the --fresh reset both live in the engine, after flock.
+        return Err(Error::config(format!(
+            "instance '{}' is already running",
+            plan.instance
+        )));
+    }
+    // A probe alone has a TOCTOU window: an engine can go live between the
+    // probe and the write and have its launcher.conf overwritten.  Hold the
+    // instance flock for the whole write path; if it was taken meanwhile,
+    // fall back to print-only exactly as if the probe had seen it live.
+    let write_lock = if instance_running {
+        None
+    } else {
+        match try_lock_instance(&instance_dir)? {
+            Some(lock) => Some(lock),
+            None => {
+                instance_running = true;
+                None
+            }
+        }
+    };
+    if mode == Mode::Launch && instance_running {
         return Err(Error::config(format!(
             "instance '{}' is already running",
             plan.instance
@@ -205,11 +266,16 @@ pub fn execute(
     let (conf_text, conf_written) = if instance_running {
         (hapsim_launch::render(&plan, paths), None)
     } else {
+        // The data root and run/ are user-private, including when the CLI
+        // creates them before the engine does.
+        ensure_private_dir(&plan.data_root)?;
+        ensure_private_dir(&plan.instance_root)?;
         (
             hapsim_launch::generate(&plan, paths)?,
             Some(plan.launcher_conf.clone()),
         )
     };
+    drop(write_lock);
     let (exit_code, engine_stdout, status) = match mode {
         Mode::ConfigOnly | Mode::DryRun => (
             0,
@@ -231,6 +297,19 @@ pub fn execute(
                 StatusChannel::Invalid => unknown_status(),
                 StatusChannel::Absent => status_from_events(&run.stdout),
             };
+            // `appStarted=true bootstrapOnly=true` is a contradiction, so the
+            // fields are normalized to unknown/false.  The exit code is still
+            // the engine's, forwarded unchanged (DESIGN §7.13); runtime=unknown
+            // is what tells the caller the status was discarded.  Make that
+            // discard visible on stderr (never on the JSON stdout document).
+            if run.contradictory_status {
+                eprintln!(
+                    "HAPSIM-WARN status-contradictory instance={} \
+                     (appStarted=true with bootstrapOnly=true; status normalized to \
+                     runtime=unknown appStarted=false bootstrapOnly=false)",
+                    plan.instance
+                );
+            }
             (run.code, run.stdout, status)
         }
     };
@@ -247,6 +326,36 @@ pub fn execute(
         bootstrap_only: status.bootstrap_only,
         failure_reason: status.reason,
     })
+}
+
+/// Create a directory (and its parents) and make it user-only.  Never leaves
+/// a data root or run/ at the umask default.
+fn ensure_private_dir(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
+    let mut perms = std::fs::metadata(dir)
+        .map_err(|e| Error::io(dir, e))?
+        .permissions();
+    perms.set_mode(0o700);
+    std::fs::set_permissions(dir, perms).map_err(|e| Error::io(dir, e))
+}
+
+/// Take the instance flock without blocking.  `Ok(None)` means a live owner
+/// holds it; the returned file keeps the lock until dropped.
+fn try_lock_instance(dir: &Path) -> Result<Option<File>> {
+    ensure_private_dir(dir)?;
+    let path = dir.join(".lock");
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|e| Error::io(&path, e))?;
+    match sys::try_lock_exclusive(file.as_raw_fd()) {
+        Ok(true) => Ok(Some(file)),
+        Ok(false) => Ok(None),
+        Err(err) => Err(Error::io(&path, err)),
+    }
 }
 
 /// Only `true`/`false` are accepted; a missing token defaults to false.
@@ -313,6 +422,23 @@ fn parse_status(text: &str) -> Option<Status> {
     })
 }
 
+/// True when a status line claims both `appStarted=true` and
+/// `bootstrapOnly=true`.  `parse_status` rejects that as unknown; the caller
+/// uses this to emit a `HAPSIM-WARN status-contradictory` note on stderr while
+/// still forwarding the engine's exit code unchanged.
+fn is_contradictory_status(text: &str) -> bool {
+    let mut app_started = false;
+    let mut bootstrap_only = false;
+    for token in text.split_whitespace() {
+        if token == "appStarted=true" {
+            app_started = true;
+        } else if token == "bootstrapOnly=true" {
+            bootstrap_only = true;
+        }
+    }
+    app_started && bootstrap_only
+}
+
 /// Fallback used only when no fd-3 line arrived: take the last line whose
 /// first token is `HAPSIM-ENGINE-`.  Arbitrary stdout text is never scanned,
 /// so an app printing `runtime=evil` cannot change the result.
@@ -334,6 +460,8 @@ struct EngineRun {
     code: i32,
     stdout: String,
     status: StatusChannel,
+    /// The fd 3 line claimed both appStarted and bootstrapOnly.
+    contradictory_status: bool,
 }
 
 struct BoundedLine {
@@ -418,10 +546,27 @@ fn run_engine(plan: &Plan, paths: &LaunchPaths, events: EventStream) -> Result<E
             engine.display()
         )));
     }
+    // A timeout that cannot be represented must fail before spawning, never
+    // fall through to an unbounded wait.
+    if let Some(ms) = plan.timeout_ms {
+        if Instant::now()
+            .checked_add(Duration::from_millis(ms.max(1)))
+            .is_none()
+        {
+            return Err(Error::config(format!(
+                "timeout {ms} ms is too large to represent"
+            )));
+        }
+    }
     let mut command = Command::new(&engine);
     command.arg(&plan.launcher_conf);
     command.args(plan.engine_args());
     command.stdout(Stdio::piped());
+    if plan.timeout_ms.is_some() {
+        // Own process group, so a timeout can take the engine's grandchildren
+        // with it instead of leaving them holding stdout (or running) forever.
+        command.process_group(0);
+    }
 
     // Private status channel: the write end becomes fd 3 in the engine.
     let (status_read, status_write) = match sys::status_pipe() {
@@ -460,8 +605,13 @@ fn run_engine(plan: &Plan, paths: &LaunchPaths, events: EventStream) -> Result<E
                     Err(_) => break,
                 };
                 let mut text = String::from_utf8_lossy(&line.bytes).into_owned();
-                let terminated = if line.truncated {
+                if line.truncated {
+                    // Keep the marker, but terminate it so the next event does
+                    // not glue onto it (in the capture and in the tee).
                     text.push_str(&format!(" [truncated: {MAX_EVENT_LINE} byte line limit]"));
+                    text.push('\n');
+                }
+                let terminated = if line.truncated {
                     true
                 } else {
                     line.terminated
@@ -476,12 +626,13 @@ fn run_engine(plan: &Plan, paths: &LaunchPaths, events: EventStream) -> Result<E
                         buf.push_str(&note);
                         buf.push('\n');
                     }
-                    events.emit_line(&note, true);
+                    events.emit_line(&note, false);
                 }
 
                 if total >= MAX_ENGINE_STDOUT {
-                    // Keep draining the pipe so the engine never blocks, but
-                    // stop storing bytes.
+                    // The capture is full.  Keep draining the pipe and keep
+                    // teeing every later line (a terminal START-FAILED must
+                    // still reach stderr); only stop storing bytes.
                     if !total_cap_noted {
                         total_cap_noted = true;
                         let note = format!(
@@ -491,8 +642,9 @@ fn run_engine(plan: &Plan, paths: &LaunchPaths, events: EventStream) -> Result<E
                             buf.push_str(&note);
                             buf.push('\n');
                         }
-                        events.emit_line(&note, true);
+                        events.emit_line(&note, false);
                     }
+                    events.emit_line(&text, terminated);
                     continue;
                 }
 
@@ -506,8 +658,11 @@ fn run_engine(plan: &Plan, paths: &LaunchPaths, events: EventStream) -> Result<E
                 } else {
                     // Split mid-line but on a UTF-8 boundary; report the total
                     // cap once rather than growing past it.
-                    let partial = str_prefix(&text, room).to_string();
+                    let mut partial = str_prefix(&text, room).to_string();
                     total = MAX_ENGINE_STDOUT;
+                    // The split cuts the line short: terminate it so the note
+                    // and the next event start on their own lines.
+                    partial.push('\n');
                     if let Ok(mut buf) = capture.lock() {
                         buf.push_str(&partial);
                     }
@@ -521,7 +676,7 @@ fn run_engine(plan: &Plan, paths: &LaunchPaths, events: EventStream) -> Result<E
                             buf.push_str(&note);
                             buf.push('\n');
                         }
-                        events.emit_line(&note, true);
+                        events.emit_line(&note, false);
                     }
                 }
             }
@@ -553,20 +708,23 @@ fn run_engine(plan: &Plan, paths: &LaunchPaths, events: EventStream) -> Result<E
             let status = child.wait().map_err(|e| Error::io(&engine, e))?;
             exit_code(status)
         }
-        // A huge --timeout must never overflow the deadline; if it cannot be
-        // represented, fall back to waiting without a watchdog.
+        // The pre-spawn check above makes the None arm unreachable in
+        // practice, but never disable the watchdog if it happens: kill the
+        // child and fail instead of waiting forever.
         Some(ms) => match Instant::now().checked_add(Duration::from_millis(ms.max(1))) {
             None => {
-                let status = child.wait().map_err(|e| Error::io(&engine, e))?;
-                exit_code(status)
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Error::config(format!(
+                    "timeout {ms} ms is too large to represent"
+                )));
             }
             Some(deadline) => loop {
                 if let Some(status) = child.try_wait().map_err(|e| Error::io(&engine, e))? {
                     break exit_code(status);
                 }
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    terminate_group(&mut child);
                     break 124;
                 }
                 std::thread::sleep(Duration::from_millis(20));
@@ -581,6 +739,7 @@ fn run_engine(plan: &Plan, paths: &LaunchPaths, events: EventStream) -> Result<E
     } else {
         None
     };
+    let mut contradictory_status = false;
     let status = match status_text {
         // No channel, no bytes, or no line before the bound: empty, so the
         // caller may fall back to the event lines.
@@ -589,8 +748,13 @@ fn run_engine(plan: &Plan, paths: &LaunchPaths, events: EventStream) -> Result<E
         Some(text) => match parse_status(&text) {
             Some(status) => StatusChannel::Valid(status),
             // Present but invalid: never a trusted value, and never a reason
-            // to fall back to app-controlled stdout.
-            None => StatusChannel::Invalid,
+            // to fall back to app-controlled stdout.  Remember the specific
+            // appStarted+bootstrapOnly contradiction so the caller can warn
+            // about the discarded status on stderr.
+            None => {
+                contradictory_status = is_contradictory_status(&text);
+                StatusChannel::Invalid
+            }
         },
     };
 
@@ -604,7 +768,25 @@ fn run_engine(plan: &Plan, paths: &LaunchPaths, events: EventStream) -> Result<E
         code,
         stdout,
         status,
+        contradictory_status,
     })
+}
+
+/// Terminate the engine's whole process group: SIGTERM first, a short grace,
+/// then SIGKILL so grandchildren that ignore SIGTERM cannot survive.
+fn terminate_group(child: &mut std::process::Child) {
+    let pgid = child.id() as i32;
+    sys::signal_group(pgid, sys::SIGTERM);
+    let grace = Instant::now() + Duration::from_millis(200);
+    while Instant::now() < grace {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => break,
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    // Even if the engine itself exited, the group may still hold orphans.
+    sys::signal_group(pgid, sys::SIGKILL);
+    let _ = child.wait();
 }
 
 fn exit_code(status: std::process::ExitStatus) -> i32 {
@@ -695,6 +877,20 @@ mod tests {
             & 0o777;
         assert_eq!(conf_mode, 0o600, "launcher.conf must be user-only");
         assert_eq!(dir_mode, 0o700, "instance dir must be user-only");
+        let mode = |path: &Path| {
+            std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+        };
+        assert_eq!(mode(&root), 0o700, "hapsim data root must be user-only");
+        assert_eq!(
+            mode(&root.join("run")),
+            0o700,
+            "hapsim run/ must be user-only"
+        );
+        assert_eq!(
+            mode(&outcome.plan.instance_dir().join(".lock")),
+            0o600,
+            ".lock must be user-only"
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1038,6 +1234,9 @@ exit 0",
         assert_eq!(outcome.runtime, "unknown");
         assert!(!outcome.app_started);
         assert!(!outcome.bootstrap_only);
+        // The engine's exit code is forwarded unchanged; runtime=unknown marks
+        // the discarded status (a HAPSIM-WARN line goes to stderr).
+        assert_eq!(outcome.exit_code, 0);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1057,6 +1256,171 @@ exit 2",
         assert!(!outcome.bootstrap_only);
         assert_eq!(outcome.failure_reason.as_deref(), Some("config-error"));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A tee sink that records exactly the bytes the live stream would get.
+    fn capture() -> (EventStream, Arc<Mutex<Vec<u8>>>) {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        (EventStream::Capture(Arc::clone(&buf)), buf)
+    }
+
+    fn captured(buf: &Arc<Mutex<Vec<u8>>>) -> String {
+        String::from_utf8(buf.lock().unwrap().clone()).unwrap()
+    }
+
+    #[test]
+    fn tee_carries_every_event_line() {
+        let root = std::env::temp_dir().join(format!("hapsim-run-tee-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let engine = script(&root, "engine-two-lines", "printf 'FIRST\\nSECOND\\n'");
+        let (events, tee) = capture();
+        execute(plan(&root), &paths(Some(engine)), Mode::Launch, events).unwrap();
+        let tee = captured(&tee);
+        let lines: Vec<&str> = tee.lines().collect();
+        assert_eq!(lines, ["FIRST", "SECOND"], "tee lost an event line");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn tee_continues_after_the_total_cap() {
+        let root = std::env::temp_dir().join(format!("hapsim-run-tee-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        // Flood past the 8 MiB capture cap, then emit a terminal failure and
+        // exit: the terminal event must still reach the live tee even though
+        // it is no longer stored in engine_stdout.
+        let engine = script(
+            &root,
+            "engine-flood-terminal",
+            r"yes '0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz' | head -n 130000
+printf 'HAPSIM-ENGINE-START-FAILED runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub\n'
+exit 2",
+        );
+        let (events, tee) = capture();
+        let outcome =
+            execute(plan(&root), &paths(Some(engine)), Mode::Launch, events).unwrap();
+        assert_eq!(outcome.exit_code, 2);
+        let tee = captured(&tee);
+        let terminal = tee
+            .lines()
+            .find(|line| line.starts_with("HAPSIM-ENGINE-START-FAILED"));
+        assert!(
+            terminal.is_some(),
+            "the terminal event after the flood never reached the tee"
+        );
+        assert!(
+            terminal.unwrap().ends_with("reason=runtime-stub"),
+            "the terminal event was glued onto another line: {:?}",
+            terminal.unwrap()
+        );
+        // The truncation notes are lines of their own.
+        for line in tee.lines() {
+            if line.starts_with("HAPSIM-EVENT-TRUNCATED") {
+                assert_eq!(
+                    line.matches("HAPSIM-").count(),
+                    1,
+                    "truncation note glued onto the next event: {line:?}"
+                );
+            }
+        }
+        assert!(
+            !outcome.engine_stdout.contains("HAPSIM-ENGINE-START-FAILED"),
+            "the test must prove the terminal event came from the tee, not the capture"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn over_long_line_marker_is_its_own_line() {
+        let root = std::env::temp_dir().join(format!("hapsim-run-tee-line-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let engine = script(
+            &root,
+            "engine-longline-after",
+            r"dd if=/dev/zero bs=100000 count=1 2>/dev/null | tr '\0' a; echo
+printf 'AFTER\n'",
+        );
+        let (events, tee) = capture();
+        let outcome =
+            execute(plan(&root), &paths(Some(engine)), Mode::Launch, events).unwrap();
+        assert_eq!(outcome.exit_code, 0);
+        let tee = captured(&tee);
+        let lines: Vec<&str> = tee.lines().collect();
+        let after = lines
+            .iter()
+            .position(|line| *line == "AFTER")
+            .expect("AFTER is missing from the tee");
+        let marker = lines
+            .iter()
+            .position(|line| line.ends_with("[truncated: 65536 byte line limit]"))
+            .expect("the truncated-line marker is missing");
+        assert_eq!(
+            after,
+            marker + 1,
+            "the event after an over-long line did not start on its own line"
+        );
+        assert!(
+            outcome.engine_stdout.lines().any(|line| line == "AFTER"),
+            "AFTER glued onto the truncated marker in the capture"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn write_path_lock_is_exclusive() {
+        let root = std::env::temp_dir().join(format!("hapsim-run-lock-{}", std::process::id()));
+        let dir = root.join("run/p1-run");
+        let lock = hold_lock(&dir);
+        assert!(
+            try_lock_instance(&dir).unwrap().is_none(),
+            "a live lock must be refused on the write path"
+        );
+        drop(lock);
+        let held = try_lock_instance(&dir).unwrap();
+        assert!(held.is_some(), "an unlocked instance must be writable");
+        drop(held);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn timeout_kills_the_whole_process_group() {
+        let root = std::env::temp_dir().join(format!("hapsim-run-pg-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let pidfile = root.join("grandchild.pid");
+        let body = format!(
+            "sleep 30 &\necho $! > '{}'\nwait",
+            pidfile.display()
+        );
+        let engine = script(&root, "engine-tree", &body);
+        let mut plan = plan(&root);
+        plan.timeout_ms = Some(300);
+        let outcome =
+            execute(plan, &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+        assert_eq!(outcome.exit_code, 124);
+        let pid: i32 = std::fs::read_to_string(&pidfile)
+            .expect("engine did not report its grandchild pid")
+            .trim()
+            .parse()
+            .expect("grandchild pid is not a number");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while process_alive(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!process_alive(pid), "grandchild {pid} survived the timeout");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Alive excludes zombies: a killed grandchild may linger as one briefly.
+    fn process_alive(pid: i32) -> bool {
+        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            if let Some(pos) = stat.rfind(')') {
+                let state = stat[pos + 1..].split_whitespace().next();
+                return !matches!(state, Some("Z"));
+            }
+        }
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        unsafe { kill(pid, 0) == 0 }
     }
 
     #[test]
