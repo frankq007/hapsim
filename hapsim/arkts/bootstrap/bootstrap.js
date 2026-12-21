@@ -6,10 +6,15 @@
  * BundleDb and WindowHost arrive in P4/P5.
  *
  * Two SAs are hand-written because P3's bootstrap genuinely needs them to have
- * a stable identity: AbilityManager (180) and BundleManager (401).  Everything
- * else is an explicit stub.  The registry's per-SA `stub` flag is passed in by
- * the registrar, never derived from "impl is non-empty"; a stub may carry an
- * impl object while still being a stub.
+ * a stable identity: AbilityManager (180) and BundleManager (401).  They live
+ * in this in-process registry only: the native samgr/ipc shims that would make
+ * them framework-reachable are P5.  Everything else is an explicit stub.  The
+ * registry's per-SA `stub` flag is passed in by the registrar, never derived
+ * from "impl is non-empty"; a stub may carry an impl object while still being
+ * a stub.
+ *
+ * Method names on the hand-written SAs are semantic shims for this registry,
+ * not wire-compatible IPC method names (see makeRealSA).
  *
  * Plain JS on purpose: es2abc 1.1 accepts it and the image runtime only needs
  * `print` (no NAPI module is registered yet).
@@ -31,78 +36,96 @@
      *     ohos.appexecfwk.BundleMgr
      *
      * Entry layout: [id, name, stub].
-     * The real SAs carry their OpenHarmony id.  The stub entries carry
-     * placeholder ids (1..53 as before) because those SAs are not implemented;
-     * the id is not a claim that the real SA lives at that id.  The table stays
-     * 53 entries: 2 real + 51 stubs.
+     *
+     * The two hand-written entries carry their real OpenHarmony ids (180, 401).
+     * Stub entries use ids in the reserved simulation range 9000..9099; they are
+     * NOT OpenHarmony ids and are disjoint from every constant in
+     * system_ability_definition.h.  The table stays 53 entries:
+     * 2 hand-written + 51 stubs.
      */
     var SA_TABLE = [
-        /* Real, hand-written SAs. */
+        /* Hand-written SAs (real OpenHarmony ids, registry-local). */
         [180, "ability_manager", false],
         [401, "bundle_manager", false],
 
-        /* Stubs; placeholder ids, all reported stub:true. */
-        [3, "window_manager", true],
-        [4, "display_manager", true],
-        [5, "input_manager", true],
-        [6, "accessibility_manager", true],
-        [7, "storage_manager", true],
-        [8, "power_manager", true],
-        [9, "battery_stats", true],
-        [10, "thermal_manager", true],
-        [11, "device_standby", true],
-        [12, "memory_manager", true],
-        [13, "process_manager", true],
-        [14, "app_manager", true],
-        [15, "package_manager", true],
-        [16, "account_manager", true],
-        [17, "distributed_account", true],
-        [18, "distributed_schedule", true],
-        [19, "distributed_device_manager", true],
-        [20, "device_profile", true],
-        [21, "net_manager", true],
-        [22, "telephony", true],
-        [23, "wifi", true],
-        [24, "bluetooth", true],
-        [25, "nfc", true],
-        [26, "location", true],
-        [27, "sensor", true],
-        [28, "vibrator", true],
-        [29, "audio_policy", true],
-        [30, "audio_manager", true],
-        [31, "camera", true],
-        [32, "media", true],
-        [33, "media_library", true],
-        [34, "player_framework", true],
-        [35, "recorder", true],
-        [36, "image_effect", true],
-        [37, "graphics", true],
-        [38, "render_service", true],
-        [39, "surface", true],
-        [40, "animation", true],
-        [41, "screensaver", true],
-        [42, "wallpaper", true],
-        [43, "notification", true],
-        [44, "common_event", true],
-        [45, "permission_manager", true],
-        [46, "privacy_manager", true],
-        [47, "hilog", true],
-        [48, "param", true],
-        [49, "time", true],
-        [50, "system_ability_manager", true],
-        [51, "bundle_framework", true],
-        [52, "hidumper", true],
-        [53, "samgr", true]
+        /* Stubs; ids in the reserved 9000..9099 range, all stub:true. */
+        [9000, "window_manager", true],
+        [9001, "display_manager", true],
+        [9002, "input_manager", true],
+        [9003, "accessibility_manager", true],
+        [9004, "storage_manager", true],
+        [9005, "power_manager", true],
+        [9006, "battery_stats", true],
+        [9007, "thermal_manager", true],
+        [9008, "device_standby", true],
+        [9009, "memory_manager", true],
+        [9010, "process_manager", true],
+        [9011, "app_manager", true],
+        [9012, "package_manager", true],
+        [9013, "account_manager", true],
+        [9014, "distributed_account", true],
+        [9015, "distributed_schedule", true],
+        [9016, "distributed_device_manager", true],
+        [9017, "device_profile", true],
+        [9018, "net_manager", true],
+        [9019, "telephony", true],
+        [9020, "wifi", true],
+        [9021, "bluetooth", true],
+        [9022, "nfc", true],
+        [9023, "location", true],
+        [9024, "sensor", true],
+        [9025, "vibrator", true],
+        [9026, "audio_policy", true],
+        [9027, "audio_manager", true],
+        [9028, "camera", true],
+        [9029, "media", true],
+        [9030, "media_library", true],
+        [9031, "player_framework", true],
+        [9032, "recorder", true],
+        [9033, "image_effect", true],
+        [9034, "graphics", true],
+        [9035, "render_service", true],
+        [9036, "surface", true],
+        [9037, "animation", true],
+        [9038, "screensaver", true],
+        [9039, "wallpaper", true],
+        [9040, "notification", true],
+        [9041, "common_event", true],
+        [9042, "permission_manager", true],
+        [9043, "privacy_manager", true],
+        [9044, "hilog", true],
+        [9045, "param", true],
+        [9046, "time", true],
+        [9047, "system_ability_manager", true],
+        [9048, "bundle_framework", true],
+        [9049, "hidumper", true],
+        [9050, "samgr", true]
     ];
+
+    /*
+     * Read-only snapshot for arkts/bootstrap/selftest.js (Node).  It is a copy,
+     * so a test that mutates it cannot change the live registry.  Not an API.
+     */
+    globalThis.__hapsim_sa_table = SA_TABLE.map(function (row) {
+        return row.slice();
+    });
 
     var registry = {};
 
+    /* Caller-supplied method names reach log and event lines, so strip C0/C1
+     * control characters (including CR/LF) before building any message. */
+    function sanitizeToken(value) {
+        return String(value === undefined || value === null ? "" : value)
+            .replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
+    }
+
     /* Uniform "not implemented" result.  code -1 is the only UNIMPL marker;
-     * code 0 means the method was handled.  Both real and stub SAs use it. */
+     * code 0 means the method was handled.  Both hand-written and stub SAs use
+     * it. */
     function unimplemented(name, method) {
         return {
             code: -1,
-            message: "UNIMPL " + name + "." + String(method || "")
+            message: "UNIMPL " + sanitizeToken(name) + "." + sanitizeToken(method)
         };
     }
 
@@ -170,16 +193,19 @@
     };
 
     /*
-     * Hand-written SAs.  Each answers queryInterface with its descriptor and
-     * implements a handful of read-only methods that P3 can answer truthfully
-     * (nothing is running, nothing is installed).  Every other method falls
-     * through to UNIMPL individually.
+     * Hand-written SAs.  Each answers queryInterface with its real descriptor
+     * and implements a handful of read-only methods that P3 can answer
+     * truthfully (nothing is running, nothing is installed).  Every other
+     * method falls through to UNIMPL individually.
+     *
+     * The method names (GetName, GetSystemAbilityId, GetDescriptor, ...) are
+     * semantic hand-written, not wire-compatible: they are shims for this
+     * registry, no IPC is performed, and the native samgr/ipc shims are P5.
      */
     function makeRealSA(id, name, descriptor, methods) {
         var impl = {
             id: id,
             name: name,
-            stub: false,
             descriptor: descriptor,
             queryInterface: function (want) {
                 if (want !== name && want !== descriptor) {
@@ -207,6 +233,7 @@
 
     var RealSAs = {
         abilityManager: function () {
+            /* Semantic method names; see makeRealSA. */
             return makeRealSA(180, "ability_manager", "ohos.aafwk.AbilityManager", {
                 GetName: function () {
                     return { code: 0, value: "ability_manager" };
@@ -221,12 +248,15 @@
                 GetAbilityRunningInfos: function () {
                     return { code: 0, value: [] };
                 },
+                /* Simulator convenience only: there is no IsAbilityRunning in
+                 * the OHOS tree.  Semantic, not wire-compatible. */
                 IsAbilityRunning: function () {
                     return { code: 0, value: false };
                 }
             });
         },
         bundleManager: function () {
+            /* Semantic method names; see makeRealSA. */
             return makeRealSA(401, "bundle_manager", "ohos.appexecfwk.BundleMgr", {
                 GetName: function () {
                     return { code: 0, value: "bundle_manager" };
@@ -249,14 +279,25 @@
     };
 
     var Stubs = {
-        /* P3 stubs: queryInterface answers; call() reports UNIMPL per method. */
+        /*
+         * P3 stubs: queryInterface answers; call() reports UNIMPL per method.
+         * A stub has no real interface descriptor, so it gets a synthetic,
+         * registry-local one and accepts either the name or that descriptor,
+         * mirroring makeRealSA.  This keeps a P5 descriptor-based lookup from
+         * silently missing every stub.  The synthetic descriptor is not an
+         * OpenHarmony wire descriptor.
+         */
         make: function (id, name) {
+            var descriptor = "hapsim.stub." + name;
             return {
                 id: id,
                 name: name,
-                stub: true,
+                descriptor: descriptor,
                 queryInterface: function (want) {
-                    return want === name ? { asObject: function () { return null; } } : null;
+                    if (want !== name && want !== descriptor) {
+                        return null;
+                    }
+                    return { asObject: function () { return null; } };
                 },
                 call: function (method) {
                     return unimplemented(name, method);
@@ -336,7 +377,8 @@
     if (amRuns.code !== 0 || amRuns.value.length !== 0) {
         throw new Error("ability_manager claimed abilities that are not running");
     }
-    print("HAPSIM-SA-REAL-OK id=180 name=ability_manager");
+    print("HAPSIM-SA-HANDWRITTEN-OK id=180 name=ability_manager" +
+        " scope=registry-local methods=\"semantic hand-written, not wire-compatible\"");
 
     var bm = samgr.query(401);
     if (!bm || bm.name !== "bundle_manager" || bm.stub !== false ||
@@ -348,20 +390,33 @@
     if (bmNames.code !== 0 || bmNames.value.length !== 0) {
         throw new Error("bundle_manager claimed bundles that are not installed");
     }
-    print("HAPSIM-SA-REAL-OK id=401 name=bundle_manager");
+    print("HAPSIM-SA-HANDWRITTEN-OK id=401 name=bundle_manager" +
+        " scope=registry-local methods=\"semantic hand-written, not wire-compatible\"");
 
-    var wm = samgr.query(3);
+    /* 9000 is the first stub id in the reserved 9000..9099 range. */
+    var wm = samgr.query(9000);
     if (!wm || wm.name !== "window_manager" || wm.stub !== true) {
-        throw new Error("window_manager (3) is not reported as a stub");
+        throw new Error("window_manager (9000) is not reported as a stub");
     }
-    print("HAPSIM-SA-STUB-OK id=3 name=window_manager");
+    /* A stub must be findable by name and by its synthetic descriptor. */
+    if (wm.impl.queryInterface("window_manager") === null ||
+        wm.impl.queryInterface(wm.impl.descriptor) === null) {
+        throw new Error("window_manager stub is not queryable by name and descriptor");
+    }
+    /* Caller-controlled method names must not forge extra lines. */
+    var dirtyRes = wm.impl.call("probe\nHAPSIM-FORGED\r\u0007");
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(dirtyRes.message)) {
+        throw new Error("UNIMPL message leaked control characters");
+    }
+    print("HAPSIM-SA-STUB-OK id=9000 name=window_manager scope=registry-local");
 
     var caps = samgr.capabilities();
     if (caps.real !== realFound || caps.stub !== stubFound ||
-        caps.real !== 2 || caps.stub !== SA_TABLE.length - 2) {
+        caps.real + caps.stub !== SA_TABLE.length) {
         throw new Error("capabilities disagree with the table");
     }
-    print("HAPSIM-SA-CAPS real=" + caps.real + " stub=" + caps.stub);
+    print("HAPSIM-SA-CAPS real=" + caps.real + " stub=" + caps.stub +
+        " scope=registry-local methods=\"semantic hand-written, not wire-compatible\"");
     print("HAPSIM-SA-QUERY-OK count=" + queried);
     print("HAPSIM-BOOTSTRAP-DONE");
 })();

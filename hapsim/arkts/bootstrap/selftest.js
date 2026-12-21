@@ -1,0 +1,296 @@
+#!/usr/bin/env node
+/*
+ * Node selftest for arkts/bootstrap/bootstrap.js.
+ *
+ * Runs the bootstrap IIFE in an isolated vm context, then checks the live SA
+ * table against an independent manifest (kept here, not derived from the
+ * bootstrap) and asserts the invariants the reviewer cares about:
+ *   - exact table shape and counts (2 hand-written + 51 stubs);
+ *   - placeholder ids stay in the reserved 9000..9099 range and are disjoint
+ *     from every constant in system_ability_definition.h;
+ *   - one deliberately mutated table entry makes the assertion fail;
+ *   - a stub is findable by both name and synthetic descriptor;
+ *   - caller-supplied method names cannot inject control characters.
+ *
+ * Usage: node arkts/bootstrap/selftest.js
+ * Header override: HAPSIM_SA_DEFINITION=<path> (a missing path exercises the
+ * checked-in fallback list).
+ */
+"use strict";
+
+const assert = require("assert");
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+
+const HERE = __dirname;
+const BOOTSTRAP = path.join(HERE, "bootstrap.js");
+const HEADER_PATH = process.env.HAPSIM_SA_DEFINITION ||
+    "/home/frankq/openharmony/foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include/system_ability_definition.h";
+
+const PLACEHOLDER_MIN = 9000;
+const PLACEHOLDER_MAX = 9099;
+
+/* Independent expected table.  Entry layout matches bootstrap.js: [id, name,
+ * stub].  This list is intentionally a second copy: if the bootstrap table
+ * drifts, validateTable() fails. */
+const MANIFEST = [
+    [180, "ability_manager", false],
+    [401, "bundle_manager", false],
+
+    [9000, "window_manager", true],
+    [9001, "display_manager", true],
+    [9002, "input_manager", true],
+    [9003, "accessibility_manager", true],
+    [9004, "storage_manager", true],
+    [9005, "power_manager", true],
+    [9006, "battery_stats", true],
+    [9007, "thermal_manager", true],
+    [9008, "device_standby", true],
+    [9009, "memory_manager", true],
+    [9010, "process_manager", true],
+    [9011, "app_manager", true],
+    [9012, "package_manager", true],
+    [9013, "account_manager", true],
+    [9014, "distributed_account", true],
+    [9015, "distributed_schedule", true],
+    [9016, "distributed_device_manager", true],
+    [9017, "device_profile", true],
+    [9018, "net_manager", true],
+    [9019, "telephony", true],
+    [9020, "wifi", true],
+    [9021, "bluetooth", true],
+    [9022, "nfc", true],
+    [9023, "location", true],
+    [9024, "sensor", true],
+    [9025, "vibrator", true],
+    [9026, "audio_policy", true],
+    [9027, "audio_manager", true],
+    [9028, "camera", true],
+    [9029, "media", true],
+    [9030, "media_library", true],
+    [9031, "player_framework", true],
+    [9032, "recorder", true],
+    [9033, "image_effect", true],
+    [9034, "graphics", true],
+    [9035, "render_service", true],
+    [9036, "surface", true],
+    [9037, "animation", true],
+    [9038, "screensaver", true],
+    [9039, "wallpaper", true],
+    [9040, "notification", true],
+    [9041, "common_event", true],
+    [9042, "permission_manager", true],
+    [9043, "privacy_manager", true],
+    [9044, "hilog", true],
+    [9045, "param", true],
+    [9046, "time", true],
+    [9047, "system_ability_manager", true],
+    [9048, "bundle_framework", true],
+    [9049, "hidumper", true],
+    [9050, "samgr", true]
+];
+
+/*
+ * Checked-in copy of every numeric constant in system_ability_definition.h,
+ * used only when the header is not readable.  Source path:
+ *   foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/
+ *     include/system_ability_definition.h
+ */
+const FALLBACK_REAL_IDS = [
+    0, 1, 10, 100, 116, 179, 180, 181, 182, 183, 184, 185, 186, 199, 200,
+    300, 310, 311, 312, 400, 401, 402, 403, 404, 500, 501, 511, 600, 700, 800,
+    801, 899, 900, 901, 921, 931, 941, 942, 943, 944, 945, 1000, 1100, 1108,
+    1109, 1110, 1114, 1115, 1116, 1117, 1118, 1119, 1120, 1121, 1122, 1123,
+    1124, 1130, 1140, 1141, 1148, 1150, 1151, 1152, 1153, 1154, 1155, 1156,
+    1157, 1158, 1160, 1161, 1162, 1163, 1170, 1180, 1190, 1200, 1201, 1202,
+    1203, 1205, 1208, 1209, 1210, 1212, 1213, 1214, 1215, 1300, 1301, 1302,
+    1303, 1304, 1400, 1401, 1402, 1403, 1404, 1490, 1491, 1492, 1493, 1494,
+    1495, 1496, 1497, 1498, 1499, 1500, 1600, 1601, 1602, 1700, 1800, 1900,
+    1901, 1902, 1903, 1904, 1905, 1906, 1907, 1909, 1910, 1911, 1912, 1913,
+    1914, 1915, 1916, 1918, 2000, 2100, 2200, 2300, 2400, 2500, 2600, 2601,
+    2602, 2603, 2604, 2700, 2800, 2801, 2802, 2803, 2804, 2805, 2806, 2900,
+    2901, 2902, 2903, 2904, 2905, 2906, 2907, 2908, 3000, 3001, 3002, 3003,
+    3004, 3006, 3007, 3008, 3009, 3010, 3011, 3012, 3013, 3014, 3100, 3101,
+    3102, 3200, 3201, 3202, 3203, 3204, 3299, 3300, 3301, 3302, 3303, 3304,
+    3308, 3309, 3400, 3500, 3503, 3504, 3505, 3506, 3507, 3508, 3511, 3512,
+    3513, 3521, 3523, 3524, 3553, 3600, 3601, 3602, 3603, 3605, 3700, 3701,
+    3702, 3703, 3704, 3705, 3706, 3707, 3708, 3800, 3900, 3901, 3902, 4000,
+    4001, 4002, 4005, 4006, 4007, 4008, 4009, 4010, 4012, 4014, 4100, 4101,
+    4102, 4103, 4200, 4201, 4300, 4400, 4500, 4501, 4502, 4503, 4600, 4601,
+    4602, 4603, 4604, 4605, 4606, 4607, 4700, 4701, 4800, 4801, 4802, 4803,
+    4804, 4805, 4806, 4807, 4808, 4809, 4810, 5000, 5001, 5002, 5003, 5010,
+    5100, 5110, 5200, 5201, 5202, 5203, 5204, 5205, 5206, 5207, 5300, 5500,
+    5501, 5502, 6001, 6104, 6105, 6200, 6201, 7001, 7002, 8001, 8002, 8003,
+    8100, 8250, 8300, 8350, 8400, 8500, 8550, 8600, 8620, 8630, 8640, 65536,
+    131072, 16777215
+];
+
+function loadBootstrap() {
+    const source = fs.readFileSync(BOOTSTRAP, "utf8");
+    const printed = [];
+    const context = {
+        print: function (line) {
+            printed.push(String(line));
+        }
+    };
+    vm.createContext(context);
+    vm.runInContext(source, context, { filename: BOOTSTRAP });
+    return { printed: printed, context: context };
+}
+
+function realIdsFromHeader(file) {
+    const text = fs.readFileSync(file, "utf8");
+    const ids = new Set();
+    const re = /^\s*([A-Z][A-Z0-9_]*)\s*=\s*(0x[0-9a-fA-F]+|\d+)/gm;
+    let match;
+    while ((match = re.exec(text)) !== null) {
+        ids.add(Number(match[2]));
+    }
+    return ids;
+}
+
+function realIdSet() {
+    try {
+        const ids = realIdsFromHeader(HEADER_PATH);
+        if (!ids.has(180) || !ids.has(401)) {
+            throw new Error("header did not yield 180/401");
+        }
+        return { ids: ids, source: HEADER_PATH };
+    } catch (err) {
+        return {
+            ids: new Set(FALLBACK_REAL_IDS),
+            source: "checked-in fallback (header path: " + HEADER_PATH + ")"
+        };
+    }
+}
+
+/* validateTable is used on the live table and on a mutated copy below. */
+function validateTable(rows) {
+    assert.strictEqual(rows.length, MANIFEST.length, "SA table length");
+    for (let i = 0; i < MANIFEST.length; i++) {
+        const expected = MANIFEST[i];
+        const actual = rows[i];
+        assert.strictEqual(actual[0], expected[0],
+            "SA table id at index " + i + " (" + expected[1] + ")");
+        assert.strictEqual(actual[1], expected[1],
+            "SA table name at index " + i + " (" + expected[1] + ")");
+        assert.strictEqual(actual[2], expected[2],
+            "SA table stub flag at index " + i + " (" + expected[1] + ")");
+    }
+}
+
+/* Exact counts live here, not in the integration script. */
+function checkExactCounts(rows) {
+    const real = rows.filter(function (row) { return !row[2]; }).length;
+    const stub = rows.filter(function (row) { return row[2]; }).length;
+    assert.strictEqual(rows.length, 53, "total SA count");
+    assert.strictEqual(real, 2, "hand-written SA count");
+    assert.strictEqual(stub, 51, "stub count");
+}
+
+function checkPlaceholderIds(rows, realIds) {
+    const seen = new Set();
+    for (let i = 0; i < rows.length; i++) {
+        const id = rows[i][0];
+        const name = rows[i][1];
+        const stub = rows[i][2];
+        if (stub) {
+            assert.ok(Number.isInteger(id),
+                "placeholder id for " + name + " is not an integer");
+            assert.ok(id >= PLACEHOLDER_MIN && id <= PLACEHOLDER_MAX,
+                "placeholder id " + id + " (" + name + ") is outside the reserved " +
+                PLACEHOLDER_MIN + ".." + PLACEHOLDER_MAX + " range");
+            assert.ok(!seen.has(id), "duplicate placeholder id " + id);
+            seen.add(id);
+            assert.ok(!realIds.has(id),
+                "placeholder id " + id + " (" + name + ") collides with a real " +
+                "system_ability_definition.h constant");
+        } else {
+            assert.ok(realIds.has(id),
+                "hand-written SA " + name + " id " + id +
+                " is not a real system_ability_definition.h constant");
+        }
+    }
+}
+
+function main() {
+    const loaded = loadBootstrap();
+    const context = loaded.context;
+    const printed = loaded.printed;
+    const rows = context.__hapsim_sa_table;
+
+    assert.ok(Array.isArray(rows), "bootstrap exposed its SA table snapshot");
+
+    /* Table shape and exact counts against the independent manifest. */
+    validateTable(rows);
+    checkExactCounts(rows);
+
+    /* Placeholder ids must be reserved and disjoint from real constants. */
+    const real = realIdSet();
+    checkPlaceholderIds(rows, real.ids);
+    console.log("placeholder/real id source: " + real.source);
+
+    /* M4: a deliberately mutated entry must make the assertion fail. */
+    const mutated = rows.map(function (row) { return row.slice(); });
+    const wmIndex = mutated.findIndex(function (row) { return row[1] === "window_manager"; });
+    assert.ok(wmIndex >= 0, "window_manager is present");
+    mutated[wmIndex][2] = false;
+    assert.throws(function () { validateTable(mutated); }, /window_manager/,
+        "validateTable must reject a mutated stub flag");
+
+    /* The reserved-id assertion must also fail if a placeholder collides. */
+    const collided = rows.map(function (row) { return row.slice(); });
+    collided[wmIndex][0] = 10; /* RENDER_SERVICE, a real constant */
+    assert.throws(function () { checkPlaceholderIds(collided, real.ids); },
+        /reserved|collides/,
+        "checkPlaceholderIds must reject a real id in the placeholder range");
+
+    /* M5: a stub is findable by both name and descriptor. */
+    const wm = context.samgr.query(9000);
+    assert.ok(wm, "window_manager (9000) is registered");
+    assert.strictEqual(wm.stub, true, "window_manager stays a stub");
+    assert.ok(wm.impl.descriptor, "stub has a descriptor form");
+    assert.ok(wm.impl.queryInterface("window_manager"),
+        "stub findable by name");
+    assert.ok(wm.impl.queryInterface(wm.impl.descriptor),
+        "stub findable by descriptor");
+    assert.strictEqual(wm.impl.queryInterface("no.such.interface"), null,
+        "stub rejects an unknown interface");
+
+    /* M10: caller-supplied method names cannot inject control characters. */
+    const dirty = wm.impl.call("probe\nHAPSIM-FORGED\r\u0007tail\u009f");
+    assert.strictEqual(dirty.code, -1, "unknown method reports UNIMPL");
+    assert.ok(!/[\u0000-\u001f\u007f-\u009f]/.test(dirty.message),
+        "UNIMPL message contains no control characters");
+    assert.strictEqual(dirty.message, "UNIMPL window_manager.probeHAPSIM-FORGEDtail",
+        "UNIMPL message strips CR/LF/C0/C1");
+    assert.strictEqual(wm.impl.call(undefined).message, "UNIMPL window_manager.",
+        "missing method name stays single-line");
+
+    /* Emitted events: renamed, registry-scoped, explicitly non-wire. */
+    const handwritten = printed.filter(function (line) {
+        return line.indexOf("HAPSIM-SA-HANDWRITTEN-OK ") === 0;
+    });
+    assert.strictEqual(handwritten.length, 2, "two hand-written SA events");
+    assert.ok(printed.every(function (line) {
+        return line.indexOf("HAPSIM-SA-REAL-OK") === -1;
+    }), "the overclaiming HAPSIM-SA-REAL-OK event is gone");
+    const caps = printed.find(function (line) {
+        return line.indexOf("HAPSIM-SA-CAPS ") === 0;
+    });
+    assert.ok(caps, "capabilities event emitted");
+    assert.ok(caps.indexOf("scope=registry-local") !== -1,
+        "capabilities event is registry-scoped");
+    assert.ok(caps.indexOf('methods="semantic hand-written, not wire-compatible"') !== -1,
+        "capabilities event marks the methods as non-wire");
+    assert.ok(printed.every(function (line) {
+        return !/[\u0000-\u001f\u007f-\u009f]/.test(line);
+    }), "no event line contains control characters");
+
+    console.log("HAPSIM-BOOTSTRAP-SELFTEST-OK sas=" + rows.length +
+        " real=" + rows.filter(function (row) { return !row[2]; }).length +
+        " stub=" + rows.filter(function (row) { return row[2]; }).length);
+}
+
+main();

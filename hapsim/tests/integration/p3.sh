@@ -1,7 +1,8 @@
 #!/bin/sh
 # P3 acceptance: engine creates the instance, seeds params, dlopens the image
-# ArkVM and executes arkts/bootstrap (53 SAs: 2 hand-written, 51 stubs; every
-# query answered and every stub reported as a stub).
+# ArkVM and executes arkts/bootstrap (the bootstrap registers its SA table,
+# answers every query, and reports a hand-written/stub split consistent with
+# that table).
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -106,17 +107,30 @@ LD_LIBRARY_PATH="$libpath" "$engine" "$conf" --instance p3 \
 code=$?
 set -e
 [ "$code" -eq 0 ] || { tail -30 "$tmp/engine.txt"; fail "engine exited $code"; }
-grep -q 'HAPSIM-BOOTSTRAP-OK sas=53' "$tmp/engine.txt" || fail "bootstrap did not register 53 SAs"
-# Real SAs are found by their OpenHarmony id and name; the rest stay stubs.
-grep -q 'HAPSIM-SA-REAL-OK id=180 name=ability_manager' "$tmp/engine.txt" \
-    || fail "ability_manager (180) was not registered as a real SA"
-grep -q 'HAPSIM-SA-REAL-OK id=401 name=bundle_manager' "$tmp/engine.txt" \
-    || fail "bundle_manager (401) was not registered as a real SA"
-grep -q 'HAPSIM-SA-STUB-OK id=3 name=window_manager' "$tmp/engine.txt" \
+# SA counts are relative to the table the bootstrap reports, not hardcoded:
+# total comes from the bootstrap, and stub must equal total - real.
+total=$(sed -n 's/.*HAPSIM-BOOTSTRAP-OK sas=\([0-9][0-9]*\).*/\1/p' "$tmp/engine.txt" | head -n 1)
+[ -n "$total" ] || fail "bootstrap did not report its SA count"
+caps=$(sed -n 's/.*HAPSIM-SA-CAPS real=\([0-9][0-9]*\) stub=\([0-9][0-9]*\).*/\1 \2/p' \
+    "$tmp/engine.txt" | head -n 1)
+[ -n "$caps" ] || fail "bootstrap did not report SA capabilities"
+real=${caps% *}
+stub=${caps#* }
+[ "$real" -gt 0 ] || fail "bootstrap reported no hand-written SAs"
+[ "$stub" -eq $((total - real)) ] \
+    || fail "stub count ($stub) != total - real ($total - $real)"
+# Hand-written SAs are found in the bootstrap registry by their real id/name;
+# the rest stay stubs.  Exact counts are asserted by arkts/bootstrap/selftest.js.
+grep -q 'HAPSIM-SA-HANDWRITTEN-OK id=180 name=ability_manager' "$tmp/engine.txt" \
+    || fail "ability_manager (180) was not registered as a hand-written SA"
+grep -q 'HAPSIM-SA-HANDWRITTEN-OK id=401 name=bundle_manager' "$tmp/engine.txt" \
+    || fail "bundle_manager (401) was not registered as a hand-written SA"
+grep -q 'HAPSIM-SA-STUB-OK .*name=window_manager' "$tmp/engine.txt" \
     || fail "window_manager was not reported as a stub"
-grep -q 'HAPSIM-SA-CAPS real=2 stub=51' "$tmp/engine.txt" \
-    || fail "SA capabilities are not real=2 stub=51"
-grep -q 'HAPSIM-SA-QUERY-OK count=53' "$tmp/engine.txt" || fail "SA query did not return 53"
+grep -q 'HAPSIM-SA-CAPS .*methods="semantic hand-written, not wire-compatible"' \
+    "$tmp/engine.txt" || fail "SA capabilities do not mark the method names as non-wire"
+queried=$(sed -n 's/.*HAPSIM-SA-QUERY-OK count=\([0-9][0-9]*\).*/\1/p' "$tmp/engine.txt" | head -n 1)
+[ "$queried" = "$total" ] || fail "SA query count ($queried) != SA count ($total)"
 grep -q 'HAPSIM-BOOTSTRAP-OK instance=p3' "$tmp/engine.txt" || fail "engine did not report bootstrap success"
 # P1-P3 only runs the bootstrap: READY must say appStarted=false.
 grep -q 'HAPSIM-ENGINE-READY instance=p3 .*runtime=arkvm appStarted=false bootstrapOnly=true' \
