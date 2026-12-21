@@ -220,6 +220,10 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
   CLI 归一化为 `runtime=unknown`、两个布尔均 false，并在 **stderr**
   （`--json` 时同样只在 stderr，绝不进 JSON 文档）打印
   `HAPSIM-WARN status-contradictory instance=<instance> (appStarted=true with bootstrapOnly=true; status normalized to runtime=unknown appStarted=false bootstrapOnly=false)`。
+  engine 自身在可选 JSNApi 符号（`pending`/`enable`/`print_ex`/`clear_ex`/
+  `destroy`）缺失时也只向 **stderr** 打印每个符号一行
+  `HAPSIM-WARN bootstrap-symbol-missing symbol=<name> <consequence>`（见
+  DESIGN §7.13 的 `symbols` 行），不写 stdout，也不改变退出码。
 - 失败时 `--json` 也是恰好一个文档：
   `{"schemaVersion":1,"error":{"code":"...","message":"..."}}`，`code` 为
   `usage|io|profile|config|unsupported` 之一（都 exit 2）。

@@ -1352,7 +1352,11 @@ engine 行是：`HAPSIM-ENGINE-CONFIG-OK`（`--check`，stdout）、
 `HAPSIM-WARN option-inert headless|window`，以及在 engine 状态（fd 3 状态行
 或回退扫描的 `HAPSIM-ENGINE-` 事件行）自相矛盾时打印
 `HAPSIM-WARN status-contradictory instance=<instance> (appStarted=true with bootstrapOnly=true; status normalized to runtime=unknown appStarted=false bootstrapOnly=false)`
-（`--json` 下同样只到 stderr，绝不进 JSON 文档）。launch 模式结尾由 CLI
+（`--json` 下同样只到 stderr，绝不进 JSON 文档）。engine 自身在可选
+JSNApi 符号缺失时也只向 stderr 打印
+`HAPSIM-WARN bootstrap-symbol-missing symbol=<name> <consequence>`（每个
+缺失符号一行，见 §7.13 的 `symbols` 行），不写 stdout，也不改变退出码。
+launch 模式结尾由 CLI
 追加
 `HAPSIM-RUN exit status=<code> instance=... conf=... runtime=...
 appStarted=... bootstrapOnly=...`（engine 最后状态的 reason 是失败 token 时
@@ -1912,7 +1916,14 @@ com.hapsim.fixture/
    （native shim/启动器）让声明的顺序真正生效。
 4. **exit 2 是否拆分**：P4 有了 HAP 预检/安装失败等更多原因后重新评估
    （例如安装失败与无法启动是否分码）。
-5. **可选 JSNApi 符号是否升为必需**：P5 前裁决 `pending`/`print_ex`/
-   `clear_ex` 是否与 `create`/`exec` 同级必需（缺失即报 `symbols` + exit 3）。
-   现状是缺失时只发 `HAPSIM-WARN` 并继续，代价是 bootstrap 异常可能被
-   报成 exit 0 + `reason=ok`（见 §7.13 退出码表的 `symbols` 行）。
+5. **可选 JSNApi 符号是否升为必需**：P5 前裁决 `pending`/`enable`/
+   `print_ex`/`clear_ex`/`destroy` 是否与 `create`/`exec` 同级必需（缺失即报
+   `symbols` + exit 3）。现状是每个缺失符号各发一条
+   `HAPSIM-WARN bootstrap-symbol-missing symbol=<name> <consequence>` 并继续，
+   后果分别是：`pending` → `bootstrap-exception-undetectable`（bootstrap
+   异常可能被报成 exit 0 + `reason=ok`）、`enable` →
+   `uncaught-handler-unregistered`、`print_ex` →
+   `exception-details-unavailable`、`clear_ex` → `exception-not-cleared`、
+   `destroy` → `vm-not-destroyed`（见 §7.13 退出码表的 `symbols` 行）。
+   裁决时同时核实真实 `panda::JSNApi::Execute` 的签名是否有返回值：当前按
+   `void` 处理，若实际有返回值，「异常不可检测」的论据需要重估。

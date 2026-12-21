@@ -1,13 +1,14 @@
 # native/engine — P1–P3 engine
 
 `hapsim_engine` is the process that hosts ArkVM, the fake SystemAbility
-registry and (later) ArkUI inside one address space.  It is built twice from
-the same sources:
+registry and (later) ArkUI inside one address space.  It is built three ways
+from the same sources:
 
 | binary | build | runtime |
 |---|---|---|
 | `out/hapsim_engine` | host `cc -DHAPSIM_NO_RUNTIME` | config check, instance tree, param seeding; a live run reports `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` and exits 2 (cannot start) |
 | `out/hapsim_engine_ohos` | OHOS clang + image musl loader | additionally `dlopen`s `libark_jsruntime.so` and executes `classpath_abc` (the bootstrap) |
+| `out/hapsim_engine_runtime` | host `cc` without `-DHAPSIM_NO_RUNTIME` | built only by `selftest.sh`; runs the `#ifndef HAPSIM_NO_RUNTIME` `run_bootstrap` path against a stub ArkVM so the missing-symbol WARNs are covered |
 
 ```
 native/engine/
@@ -15,8 +16,9 @@ native/engine/
 ├── launcher.c            argv, instance dirs/lock/control.sock, params, ArkVM
 ├── build.sh              host build (config + instance + params)
 ├── build-ohos.sh         image-runtime build (adds ArkVM bootstrap)
-├── selftest.sh           config, instance, param, lock cases
+├── selftest.sh           config, instance, param, lock, missing-symbol cases
 ├── tests/launcher.conf   fixture
+├── tests/stub_runtime.c  stub ArkVM exporting only CreateJSVM + Execute
 └── out/                  build output (gitignored)
 ```
 
