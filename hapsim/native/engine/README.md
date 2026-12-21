@@ -6,7 +6,7 @@ the same sources:
 
 | binary | build | runtime |
 |---|---|---|
-| `out/hapsim_engine` | host `cc -DHAPSIM_NO_RUNTIME` | config check, instance tree, param seeding; a live run reports `runtime=stub appStarted=false` and exits 2 (cannot start) |
+| `out/hapsim_engine` | host `cc -DHAPSIM_NO_RUNTIME` | config check, instance tree, param seeding; a live run reports `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` and exits 2 (cannot start) |
 | `out/hapsim_engine_ohos` | OHOS clang + image musl loader | additionally `dlopen`s `libark_jsruntime.so` and executes `classpath_abc` (the bootstrap) |
 
 ```
@@ -63,14 +63,22 @@ A real run (`--check` off) creates:
 The instance directory itself is 0700; `.lock` and `launcher.conf` are
 0600.  `files/` and `mnt/expand/` are created but not written (no mount or
 path-mapping implementation); `data/log` and `storage/self/primary` are P4+.
+`persist.para` is user-created and user-owned: the engine only reads it, and
+neither sets nor checks its mode (0600 is not enforced; see DESIGN §18.2).
 
 Param precedence (later wins): `system.para` → `hapsim.para` (both are the
 conf's `param_file` entries, in conf order) → `param` entries in
-launcher.conf → `data/param/persist.para`.  **`persist.para` is highest**;
-it holds only keys the user set, and the merged/derived table is **never
-written back** (a fresh instance has no `persist.para`).  `engine: param
-K=V` lines mirror the merged table; `--check` prints it as
-`HAPSIM-ENGINE-PARAM K=V` on stderr without touching the instance.
+launcher.conf → `data/param/persist.para`.  **`persist.para` is normally
+highest**, but reserved namespaces stay read-only: all `ro.*` keys and every
+`const.*` key except `const.product.model` and `const.product.devicetype`
+(so `const.hapsim.instance`, `const.ohos.apiversion` and the other derived
+`const.*` facts cannot be overridden).  A persist line for a reserved key is
+ignored and logged as `engine: warning: reserved param <key> ignored ...`;
+non-`const.*` user keys and the two product keys still win.  The file holds
+only keys the user set, and the merged/derived table is **never written
+back** (a fresh instance has no `persist.para`).  `engine: param K=V` lines
+mirror the merged table; `--check` prints it as `HAPSIM-ENGINE-PARAM K=V` on
+stderr without touching the instance.
 
 `--fresh` is executed by the engine, not the CLI.  After `flock` succeeds
 (and before any subdirectory is created, params are seeded, or the socket is
@@ -87,7 +95,9 @@ them with `conf_require`/`conf_count`/`conf_print` and never calls
 cannot find the image libraries.  The full 18-entry order comes from
 `docs/RUNTIME-FROM-IMAGE.md` §2.1 (no `ndk`).  `p3.sh` only overlays
 `lib64/ndk/libffrt.so` into a temporary `lib64/` when the dev sysroot lacks
-`lib64/libffrt.so`; a real image ships it in `lib64` and the branch does not
+`lib64/libffrt.so`, and prints one stderr line
+(`p3: dev-sysroot libffrt host overlay active: ...`) when it does; a real
+image ships it in `lib64` and the branch does not
 trigger.  That is test-environment-only, not a reason for `ndk` in the
 product conf.
 
@@ -145,23 +155,36 @@ method is dispatched and no `ParamStore`/`BundleDb`/`AbilityHost`/
 ```
 
 Exit codes: `0` ok (config check, or a successful OHOS launch), `1` uncaught
-ArkTS exception, `2` config/usage error **or any live run of the host
-(no-runtime) build, which cannot start an app**, `3` JSVM/runtime-init
-failure (missing JSNApi symbols or `CreateJSVM` failure), a diagnostic
+ArkTS exception (`reason=bootstrap-failed`), `2` config/usage error **or any
+live run of the host (no-runtime) build, which cannot start an app**, `3`
+JSVM/runtime-init failure (`reason=symbols` or `jsvm-create`), a diagnostic
 subcode of `2`, `124` from the CLI's `--timeout`.  The host build prints
 `HAPSIM-UNIMPL runtime-stub` on stderr and
 `HAPSIM-ENGINE-START-FAILED ... runtime=stub appStarted=false
-bootstrapOnly=true reason=runtime-stub` on stdout before exiting 2 (never
-`READY`).  The distinction from a plain config exit 2 is those fields plus
-the START-FAILED line.  The CLI owns `--timeout` and kills only the direct
-child; process-group cleanup is P4.  The engine has no timeout or ANR path
-(hapsim targets OpenHarmony, not Android).
+bootstrapOnly=false reason=runtime-stub` on stdout before exiting 2 (never
+`READY`).  Every fatal path — including `hapsim_die`, conf parsing and
+usage — emits the same START-FAILED event with a reason token, so the
+distinction between exit-2 causes is the token, not the exit code:
+`usage-error`, `config-error`, `instance-locked`, `socket-error`,
+`abc-missing`, `abc-invalid`, `runtime-lib`, `runtime-stub`,
+`internal-error` (all exit 2), `symbols`/`jsvm-create` (exit 3), and
+`bootstrap-failed` (exit 1).  `bootstrapOnly` is a fact: it stays false
+until the bootstrap actually starts, so every pre-bootstrap failure reports
+false; a successful P1–P3 run reports `appStarted=false
+bootstrapOnly=true`.  The CLI normalizes a contradictory `appStarted=true
+bootstrapOnly=true` status to `runtime=unknown` with both booleans false.
+The CLI owns `--timeout` and kills only the direct child; process-group
+cleanup is P4.  The engine has no timeout or ANR path (hapsim targets
+OpenHarmony, not Android).
 
 On every exit path (including `hapsim_die`) the engine writes one
 `status runtime=<stub|arkvm|none> appStarted=<true|false>
 bootstrapOnly=<true|false> reason=<token>` line to a private fd 3 supplied
-by the CLI; the CLI falls back to the last `HAPSIM-ENGINE-` stdout line and
-reports `runtime=unknown` if the engine died before reporting.
+by the CLI.  `--check` success uses `reason=config-check` and a successful
+bootstrap uses `reason=ok` (both exit 0); `engine-error` is only the
+structure's default initial value.  The CLI falls back to the last
+`HAPSIM-ENGINE-` stdout line and reports `runtime=unknown` if the engine
+died before reporting.
 
 ## Not yet (P4+)
 

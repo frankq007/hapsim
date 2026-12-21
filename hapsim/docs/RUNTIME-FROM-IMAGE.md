@@ -1,7 +1,7 @@
 # 用模拟器镜像的 so 作为 hapsim 运行时
 
 > 状态：P0 + P0.5 已验证；P0.6 离屏 ArkUI 首帧已验证；P3 bootstrap
-> 自检通过（2026-12-21，commit 2377e07）
+> 自检通过（2026-12-21，commit 110e356）
 > 结论：**可以。** 不需要 DevEco 预览器，直接使用 HarmonyOS 7.0.1
 > 模拟器镜像里的 x86_64 运行时，就能在普通 Linux/WSL2 内核上创建 ArkTS VM
 > 并执行 `.abc`。
@@ -94,7 +94,9 @@ loader 与 `libark_jsruntime.so` 的 SHA-256，以及 `etsstdlib.abc` 的格式�
 `setenv`/`putenv`**，实际搜索路径仍由调用方设置 `LD_LIBRARY_PATH`。
 `p3.sh` 的 libffrt host overlay 只在 dev sysroot 缺少
 `lib64/libffrt.so` 时激活（把 `lib64/ndk/libffrt.so` 补到临时
-`lib64/`）；真实镜像的 `lib64` 自带该文件，该分支不会触发。它是测试
+`lib64/`），激活时向 stderr 打印一行
+`p3: dev-sysroot libffrt host overlay active: ...`；真实镜像的 `lib64`
+自带该文件，该分支不会触发。它是测试
 环境细节，不是产品 conf 需要 `ndk` 的理由；让声明的顺序在 P5 真正
 生效是开放待办。
 
@@ -370,7 +372,7 @@ SDK 自带的 libc++ 命名空间是 `std::__n1`，与镜像不兼容，所以
 再分发许可；在此之前，DIST 只记录 manifest 的版本与 SHA-256，由安装步骤
 从用户本地镜像提取。这一点优先于“可分发”的目标表述。
 
-**P3 现状（2026-12-21，commit 2377e07）**：`native/engine` 的 OHOS 构建
+**P3 现状（2026-12-21，commit 110e356）**：`native/engine` 的 OHOS 构建
 复用了本文的 JSNApi ABI（`Execute` + 24 字节 `std::__h::string`），执行
 `arkts/bootstrap` 编译出的 `hapsim-bootstrap.abc`，注册并查询 53 个注册
 项。ArkTS 侧只有 `Bootstrap`/`SamgrHost`/`FakeSAs`。其中 2 个是手写 SA

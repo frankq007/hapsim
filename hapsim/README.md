@@ -60,7 +60,7 @@ tools/                                  tools/
 | [schemas/ui-tree.schema.json](schemas/ui-tree.schema.json) | ArkUI 树（dump-views）schema |
 | [schemas/bundle.schema.json](schemas/bundle.schema.json) | 实例包数据库 schema |
 
-## 状态（commit 2377e07）
+## 状态（commit 110e356）
 
 “已实现”指代码存在且能执行；“自检通过”指 `native/engine/selftest.sh`、
 `tests/integration/p1.sh`、`tests/integration/p3.sh` 或 `cargo test` 实际跑过。
@@ -69,7 +69,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 单元测试）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 单元测试，42 个）+ `p1.sh` |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
 | OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并执行 bootstrap | 已实现（依赖本地镜像 sysroot） | `p3.sh` |
@@ -123,9 +123,12 @@ cargo run -q -p hapsim-cli -- profiles tablet
 真实 `run` 会写 conf、exec engine、等待退出并原样转发退出码；`--timeout`
 到点杀进程并返回 124。host 版 engine 没有运行时，启动任何应用都以
 exit 2 结束，并在事件与 JSON 里报告 `runtime=stub` /
-`appStarted=false`，因此“什么都没启动”不会被误当成正常退出；OHOS 版
-报告 `runtime=arkvm`。用 `--engine` 可指向 host 版（配置/实例/param）或
-OHOS 版（额外加载镜像 ArkVM 与 bootstrap）。
+`appStarted=false` / `bootstrapOnly=false` / `reason=runtime-stub`，
+因此“什么都没启动”不会被误当成正常退出；OHOS 版报告 `runtime=arkvm`。
+所有致命路径（含 usage/conf/lock/socket/abc 预检）都会发
+`HAPSIM-ENGINE-START-FAILED ... reason=<token>` 并写 fd 3 状态行，exit 2
+的归因要看 `reason` 而不是只看退出码。用 `--engine` 可指向 host 版
+（配置/实例/param）或 OHOS 版（额外加载镜像 ArkVM 与 bootstrap）。
 
 `instances` 列出 `~/.hapsim/run/*` 的运行状态（`.lock` 的 flock 是否被
 持有）、`.lock` 里的 PID 与目录大小；`path --instance NAME` 输出沙箱路径。
@@ -169,13 +172,18 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
   不是裸数组。
 - `run --json` 的文档在计划字段之外还有 `mode`、`exitCode`、
   `instanceRunning`、`launcherConfWritten`、`launcherConf`、`runtime`、
-  `appStarted`、`bootstrapOnly`、`engine`、`engineArgs`；launch 模式额外
-  有 `engineStdout`（engine 解码后的 stdout 文本），config-only（或活
-  实例未写）额外有 `launcherConfText`。`launcherConf` 在实例存活、未写
-  conf 时为 `null`。`runtime` 取 engine 报告的 `runtime=`（launch 为
-  `stub`/`arkvm`，config-only/dry-run 为 `none`，engine 在报告前死亡时为
-  `unknown`）；`appStarted` 只有 engine 报告 `appStarted=true` 时才为真；
-  P1–P3 的 `bootstrapOnly` 为 `true`。
+  `appStarted`、`bootstrapOnly`、`failureReason`、`engine`、`engineArgs`；
+  launch 模式额外有 `engineStdout`（engine 解码后的 stdout 文本），
+  config-only（或活实例未写）额外有 `launcherConfText`。`launcherConf`
+  在实例存活、未写 conf 时为 `null`。`runtime` 取 engine 报告的
+  `runtime=`（launch 为 `stub`/`arkvm`，config-only/dry-run 为 `none`，
+  engine 在报告前死亡时为 `unknown`）；`failureReason` 是 engine 报告的
+  `reason=` token（成功时也可能是 `ok`），未报告时为 `null`。
+  `appStarted`/`bootstrapOnly` 是
+  事实：`bootstrapOnly` 只在 bootstrap 实际开始后为 `true`（P1–P3 成功
+  跑完 bootstrap 时为 `appStarted=false bootstrapOnly=true`，启动前失败
+  为 false）；engine 若送来自相矛盾的 `appStarted=true bootstrapOnly=true`，
+  CLI 归一化为 `runtime=unknown`、两个布尔均 false。
 - 失败时 `--json` 也是恰好一个文档：
   `{"schemaVersion":1,"error":{"code":"...","message":"..."}}`，`code` 为
   `usage|io|profile|config|unsupported` 之一（都 exit 2）。
@@ -186,10 +194,12 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
   必须处理 `null`；此时 conf 文本仍在 `launcherConfText`，状态用
   `instanceRunning` / `launcherConfWritten` 表达。人类可读输出会注明
   `instance is running`，JSON 文档里不夹带提示文字。
-- 非 `--json` 的 launch 模式在结尾向 stdout 打印
-  `HAPSIM-RUN exit status=<code> instance=... conf=... runtime=... appStarted=...`；
-  `--json` 模式把同一事件写到 **stderr**，stdout 仍只有一个 JSON 文档，
-  退出码同时出现在文档的 `exitCode` 字段里。
+- 非 `--json` 的 launch 模式在结尾向 stdout 打印 `HAPSIM-RUN exit
+  status=<code> instance=... conf=... runtime=... appStarted=...
+  bootstrapOnly=...`（engine 报告 reason 时追加 `reason=<token>`：成功为
+  `ok`，失败为失败 token）；`--json` 模式把同一
+  事件写到 **stderr**，stdout 仍只有一个 JSON 文档，退出码同时出现在
+  文档的 `exitCode` 字段里。
 
 ### 锁、并发与控制面
 
@@ -212,7 +222,8 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
 
 `--fresh` 删除 `data/app`、`data/storage` **整棵树**、`cache` 三项及其
 内容。以下内容会保留：`data/bundles`（已安装包）、
-`data/param/persist.para`（只含用户设过的键）、`files`、`mnt`、
+`data/param/persist.para`（只含用户设过的键；其中对 `ro.*` 与保留
+`const.*` 的赋值会在读取时被忽略，见 DESIGN §7.10）、`files`、`mnt`、
 `storage/emulated/0`（真实目录）以及 `sdcard` 符号链接（绝对目标指向
 `storage/emulated/0`）；此外 `launcher.conf`、`.lock`、`control.sock`
 也不受影响。删除由 engine 在取得 `<instance>/.lock` 的 flock **之后**
@@ -222,7 +233,8 @@ exit 2 退出，活实例的数据不会被清掉。清理后 engine 会重建 `
 `storage/emulated/0` 与 `data/storage` 是 P3 新建的真实目录；`files/`
 与 `mnt/expand/` 只创建、不写入、没有挂载/映射实现；`data/log` 与
 `storage/self/primary` 是 P4+ 目标。`persist.para` 不由 engine 创建：
-全新实例没有它，合并出的派生值也绝不回写。
+全新实例没有它，合并出的派生值也绝不回写；engine 只读，不设置也不校验
+它的文件模式（**不强制 0600**，见 DESIGN §18.2）。
 
 ### 库搜索路径：conf 声明 vs 运行时实际
 
@@ -232,7 +244,9 @@ exit 2 退出，活实例的数据不会被清掉。清理后 engine 会重建 `
 `conf_require`/`conf_count`/`conf_print`，**没有任何 `setenv`/`putenv`**：
 运行时实际搜索路径仍由调用方设置 `LD_LIBRARY_PATH`（`p3.sh` 如此做）。
 这两者要分开看。`p3.sh` 的 libffrt host overlay 只在 dev sysroot 缺少
-`lib64/libffrt.so` 时激活；真实镜像的 `lib64` 自带该文件，分支不会
+`lib64/libffrt.so` 时激活（激活时向 stderr 打印一行
+`p3: dev-sysroot libffrt host overlay active: ...`）；真实镜像的 `lib64`
+自带该文件，分支不会
 触发——它不是“产品 conf 需要 ndk”的证据。让声明的顺序在 P5 真正生效
 是开放待办（见 DESIGN §18）。
 
@@ -294,13 +308,14 @@ RenderService/EGL/GPU；`selftest.sh` 校验 PNG 尺寸、颜色与文字像素�
 空壳 `libsamgr_proxy`/`libipc_single` 原生 shim 仍未实现（符号面可枚举，
 465 个未定义符号）；P3 的 SA 注册表在 ArkTS 侧，供 bootstrap 自检。
 
-**P1–P3 自检通过（2026-12-21，commit 2377e07）**。这里说的“通过”是
+**P1–P3 自检通过（2026-12-21，commit 110e356）**。这里说的“通过”是
 自检脚本和单元测试层面，不等于产品能力已经完整：
 
 - **P1**：`--config-only` 生成 `launcher.conf`；`--dry-run` 输出完整计划。
   `hapsim_engine` 解析 argv/conf，先建实例目录并持 `.lock`，再建目录树、
   `control.sock`，按 system.para → hapsim.para → conf param → persist.para
-  灌参（persist 最高，不回写）；CLI exec engine、转发退出码，`--timeout`
+  灌参（persist 通常最高，但 `ro.*` 与保留 `const.*` 只读，不回写）；CLI
+  exec engine、转发退出码，`--timeout`
   以 124 结束。已由 `selftest.sh` 与 `p1.sh` 覆盖。
 - **P2**：`profiles`、`instances`（running/PID/size）、`path`、`completion`、
   `--fresh`、`--engine`；`run --headless` 可真实执行。已由 `p1.sh` 覆盖。
@@ -315,8 +330,8 @@ RenderService/EGL/GPU；`selftest.sh` 校验 PNG 尺寸、颜色与文字像素�
   `p3.sh` 需要本机已提取的镜像 sysroot 才会运行，否则 `run-all.sh` 打印
   `P3 integration SKIPPED`。
 
-`tests/integration/run-all.sh` 一条命令跑完：workspace 单元测试、engine
-selftest、P1/P2 与（镜像 sysroot 存在时的）P3 集成测试。注意：P3 被跳过
+`tests/integration/run-all.sh` 一条命令跑完：workspace 单元测试（42 个）、
+engine selftest、P1/P2 与（镜像 sysroot 存在时的）P3 集成测试。注意：P3 被跳过
 时脚本仍会打印 `HAPSIM-P1-P3-OK`，所以看到这个标记不代表 P3 一定跑过，
 要看上面是否有 `P3 integration SKIPPED`。Bootstrap 之外的
 HAP/Ability/ArkUI 行为没有任何集成测试，因为对应实现还不存在。
