@@ -1,0 +1,33 @@
+{
+  "name": "tv",
+  "description": "A TV in landscape 1080p (D-pad navigation)",
+  "deviceType": "tv",
+  "width": 1920,
+  "height": 1080,
+  "densityDpi": 320,
+  "locale": "en-US",
+  "colorMode": "dark",
+  "fontScale": 1.0,
+  "refreshRate": 60,
+  "model": "hapsim TV",
+  "systemBars": false,
+  "statusBarHeight": 0,
+  "navigationBarHeight": 0,
+  "round": false,
+  "foldStatus": "unfolded",
+  "input": {
+    "keyboard": false,
+    "mouse": false,
+    "touch": false,
+    "dpad": true
+  },
+  "sensors": {
+    "accelerometer": false,
+    "gyroscope": false,
+    "light": false
+  },
+  "location": {
+    "enabled": false
+  },
+  "camera": "none"
+}

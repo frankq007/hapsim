@@ -1,0 +1,104 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://hapsim.dev/schemas/capabilities.schema.json",
+  "title": "hapsim capabilities report",
+  "type": "object",
+  "required": ["schemaVersion", "tool", "package", "backend", "supported", "fakeSAs", "unsupported"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "tool": {
+      "type": "object",
+      "required": ["name", "version"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "version": { "type": "string" },
+        "sdkApiVersion": { "type": "integer" },
+        "hostAbi": { "type": "string" }
+      }
+    },
+    "package": {
+      "type": "object",
+      "required": ["bundleName", "module"],
+      "additionalProperties": false,
+      "properties": {
+        "bundleName": { "type": "string" },
+        "module": { "type": "string" },
+        "versionCode": { "type": "integer" },
+        "targetAPIVersion": { "type": "integer" },
+        "minAPIVersion": { "type": "integer" },
+        "deviceTypes": { "type": "array", "items": { "type": "string" } },
+        "abis": { "type": "array", "items": { "type": "string" } },
+        "signature": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "present": { "type": "boolean" },
+            "verified": { "type": "boolean" },
+            "reason": { "type": "string" }
+          }
+        }
+      }
+    },
+    "backend": {
+      "type": "object",
+      "required": ["kind"],
+      "additionalProperties": true,
+      "properties": {
+        "kind": { "type": "string", "enum": ["host-arkui", "previewer", "static"] },
+        "renderer": { "type": "string", "enum": ["gpu", "software", "none"] },
+        "arkApiVersion": { "type": "integer" },
+        "hostAbi": { "type": "string" },
+        "experimental": { "type": "boolean" }
+      }
+    },
+    "supported": {
+      "type": "object",
+      "required": ["abilities", "arkui", "web", "nativeLibs", "hdc", "uitest", "audio", "network", "notifications"],
+      "additionalProperties": { "type": ["boolean", "string"] },
+      "properties": {
+        "abilities": { "type": "boolean" },
+        "arkui": { "type": "boolean" },
+        "web": { "type": ["boolean", "string"] },
+        "nativeLibs": { "type": ["boolean", "string"] },
+        "hdc": { "type": ["boolean", "string"] },
+        "uitest": { "type": ["boolean", "string"] },
+        "audio": { "type": ["boolean", "string"] },
+        "network": { "type": ["boolean", "string"] },
+        "notifications": { "type": ["boolean", "string"] }
+      }
+    },
+    "fakeSAs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["name", "level"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "integer" },
+          "name": { "type": "string" },
+          "level": { "type": "string", "enum": ["hand-written", "empty"] },
+          "methods": { "type": "integer", "minimum": 0 },
+          "unimplemented": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    },
+    "unsupported": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["feature", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "feature": { "type": "string" },
+          "reason": { "type": "string" }
+        }
+      }
+    }
+  }
+}

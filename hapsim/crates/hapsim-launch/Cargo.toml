@@ -1,0 +1,14 @@
+[package]
+name = "hapsim-launch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "launcher.conf generation and atomic writes (DESIGN §5 Step 3)"
+
+[dependencies]
+hapsim-dscore = { workspace = true }
+hapsim-plan = { workspace = true }
+
+[dev-dependencies]
+hapsim-profile = { workspace = true }

@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "comment": "Pinned runtime for hapsim P0/P0.5. Build tooling versions come from OpenHarmony build/version.gni; runtime versions come from this manifest only.",
+  "runtime": {
+    "mode": "emulator-image",
+    "osVersion": "HarmonyOS 7.0.0(26.0.1)",
+    "softwareVersion": "7.0.0.130",
+    "apiVersion": 26,
+    "apiVersionFull": "26.0.1",
+    "abi": "x86_64",
+    "deployment": "phone7"
+  },
+  "build": {
+    "sdkVersion": "26.0.0.21",
+    "apiVersion": 26,
+    "toolchain": "x86_64-unknown-linux-ohos-clang"
+  },
+  "images": {
+    "system.img": {
+      "size": 3670016000,
+      "sha256": "93188e74c1078396c2821ae67c98f0a0e625d8f04862f59ca6cca62d1381b363"
+    },
+    "vendor.img": {
+      "size": 209715200,
+      "sha256": "af77c45b50d39f1307da2b9760f707291153a30d7ce450c9a4a8cd4c27018e64"
+    },
+    "sys_prod.img": {
+      "size": 838860800,
+      "sha256": "5be1f09211533d1f735da5f725b0daea7e4c07699055ad84bf219fb270ed53ab"
+    }
+  },
+  "runtimeLibraries": {
+    "/system/lib/ld-musl-x86_64.so.1": {
+      "size": 1367104,
+      "sha256": "63fda2e59eac0c0a6da12038d35faf1b8e1a72e79ea8da823b8bc056494406da"
+    },
+    "/system/lib64/platformsdk/libark_jsruntime.so": {
+      "size": 12526640,
+      "sha256": "d991bcb6585fe629817250a73ff41ee3236230b17d9767c8c1f3388d060994d1"
+    }
+  },
+  "etsStdlib": {
+    "path": "/system/etc/etsstdlib.abc",
+    "size": 1991776,
+    "sha256": "801616ba1cadea8765213bf2a60c1c6617b7a36e78d91e0f691204c2eaa4e18c",
+    "format": "ArkTS static 1.2",
+    "loadable": false,
+    "reason": "libpandafile 1.1 rejects index_section_off; 1.1 builtins are compiled into libark_jsruntime.so"
+  }
+}

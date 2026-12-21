@@ -1,0 +1,11 @@
+# extracted emulator sysroot / probe scratch
+.work/
+
+# build outputs
+target/
+spikes/p0/out/
+spikes/p06/out/
+native/engine/out/
+
+# tool caches
+__pycache__/

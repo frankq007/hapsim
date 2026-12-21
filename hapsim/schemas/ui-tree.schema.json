@@ -1,0 +1,86 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://hapsim.dev/schemas/ui-tree.schema.json",
+  "title": "hapsim ArkUI tree",
+  "type": "object",
+  "required": ["schemaVersion", "display", "windows"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "display": {
+      "type": "object",
+      "required": ["width", "height", "densityDpi", "rotation"],
+      "additionalProperties": true,
+      "properties": {
+        "width": { "type": "integer" },
+        "height": { "type": "integer" },
+        "densityDpi": { "type": "integer" },
+        "rotation": { "type": "integer", "enum": [0, 90, 180, 270] },
+        "colorMode": { "type": "string", "enum": ["light", "dark"] },
+        "fontScale": { "type": "number" }
+      }
+    },
+    "focusedWindowId": { "type": "integer" },
+    "windows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "bundleName", "abilityName", "bounds", "nodes"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "integer" },
+          "bundleName": { "type": "string" },
+          "moduleName": { "type": "string" },
+          "abilityName": { "type": "string" },
+          "bounds": { "$ref": "#/definitions/rect" },
+          "visible": { "type": "boolean" },
+          "focused": { "type": "boolean" },
+          "systemBars": { "type": "boolean" },
+          "nodes": {
+            "type": "array",
+            "items": { "$ref": "#/definitions/node" }
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "rect": {
+      "type": "object",
+      "required": ["left", "top", "right", "bottom"],
+      "additionalProperties": false,
+      "properties": {
+        "left": { "type": "number" },
+        "top": { "type": "number" },
+        "right": { "type": "number" },
+        "bottom": { "type": "number" }
+      }
+    },
+    "node": {
+      "type": "object",
+      "required": ["id", "type", "bounds", "visible"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string" },
+        "resourceId": { "type": "string" },
+        "text": { "type": "string" },
+        "description": { "type": "string" },
+        "hint": { "type": "string" },
+        "bounds": { "$ref": "#/definitions/rect" },
+        "visible": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
+        "clickable": { "type": "boolean" },
+        "focused": { "type": "boolean" },
+        "checked": { "type": "boolean" },
+        "selected": { "type": "boolean" },
+        "password": { "type": "boolean" },
+        "scrollable": { "type": "boolean" },
+        "children": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/node" }
+        }
+      }
+    }
+  }
+}

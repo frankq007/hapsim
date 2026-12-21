@@ -1,0 +1,10 @@
+[package]
+name = "hapsim-profile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Device profile loading and validation (DESIGN §9.1)"
+
+[dependencies]
+hapsim-dscore = { workspace = true }

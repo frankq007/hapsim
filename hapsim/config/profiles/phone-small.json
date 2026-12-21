@@ -1,0 +1,31 @@
+{
+  "name": "phone-small",
+  "description": "A small phone in portrait (360 vp wide)",
+  "deviceType": "phone",
+  "width": 720,
+  "height": 1280,
+  "densityDpi": 320,
+  "locale": "en-US",
+  "colorMode": "light",
+  "fontScale": 1.0,
+  "refreshRate": 60,
+  "model": "hapsim Phone Small",
+  "systemBars": false,
+  "statusBarHeight": 0,
+  "navigationBarHeight": 0,
+  "round": false,
+  "foldStatus": "unfolded",
+  "sensors": {
+    "accelerometer": [0, 9.80665, 0],
+    "gyroscope": [0, 0, 0],
+    "light": 300
+  },
+  "location": {
+    "enabled": true,
+    "latitude": 37.422,
+    "longitude": -122.0841,
+    "altitude": 10,
+    "accuracy": 5
+  },
+  "camera": "none"
+}

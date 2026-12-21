@@ -1,0 +1,50 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://hapsim.dev/schemas/bundle.schema.json",
+  "title": "hapsim instance bundle database entry",
+  "type": "object",
+  "required": ["schemaVersion", "bundleName", "versionCode", "modules"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "bundleName": { "type": "string" },
+    "versionCode": { "type": "integer" },
+    "versionName": { "type": "string" },
+    "targetAPIVersion": { "type": "integer" },
+    "minAPIVersion": { "type": "integer" },
+    "deviceTypes": { "type": "array", "items": { "type": "string" } },
+    "installTime": { "type": "string", "format": "date-time" },
+    "sourceSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "signatureDigest": { "type": "string" },
+    "modules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "type"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string" },
+          "type": { "type": "string", "enum": ["entry", "feature", "har", "shared"] },
+          "mainElement": { "type": "string" },
+          "srcEntry": { "type": "string" },
+          "abilities": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name"],
+              "additionalProperties": false,
+              "properties": {
+                "name": { "type": "string" },
+                "srcEntry": { "type": "string" },
+                "exported": { "type": "boolean" },
+                "skills": { "type": "array", "items": { "type": "object" } }
+              }
+            }
+          },
+          "extensionAbilities": { "type": "array", "items": { "type": "object" } },
+          "permissions": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  }
+}

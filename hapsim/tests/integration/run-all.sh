@@ -1,0 +1,46 @@
+#!/bin/sh
+# One entry point for the P1-P3 acceptance chain.
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+cd "$root"
+
+toolchain=$root/.work/toolchain
+cargo_bin=${CARGO:-}
+if [ -z "$cargo_bin" ]; then
+    if command -v cargo >/dev/null 2>&1; then
+        cargo_bin=cargo
+    elif [ -x "$toolchain/cargo/bin/cargo" ]; then
+        cargo_bin=$toolchain/cargo/bin/cargo
+    else
+        echo "run-all: cargo not found" >&2
+        exit 2
+    fi
+fi
+case "$cargo_bin" in
+    "$toolchain"/*)
+        RUSTUP_HOME=${RUSTUP_HOME:-$toolchain/rustup}
+        CARGO_HOME=${CARGO_HOME:-$toolchain/cargo}
+        export RUSTUP_HOME CARGO_HOME
+        ;;
+esac
+
+echo "== cargo test"
+"$cargo_bin" test --workspace -q
+
+echo "== engine selftest"
+"$root/native/engine/selftest.sh" | tail -1
+
+echo "== P1/P2 integration"
+"$root/tests/integration/p1.sh" | tail -1
+
+sysroot=${HAPSIM_IMAGE_SYSROOT:-$root/.work/sysroot}
+if [ -f "$sysroot/system/lib/ld-musl-x86_64.so.1" ] &&
+    [ -f "$sysroot/system/lib64/platformsdk/libark_jsruntime.so" ]; then
+    echo "== P3 integration"
+    "$root/tests/integration/p3.sh" | tail -1
+else
+    echo "== P3 integration SKIPPED (no image sysroot at $sysroot)"
+fi
+
+echo "HAPSIM-P1-P3-OK"

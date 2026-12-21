@@ -1,0 +1,583 @@
+//! Launch plan: everything the engine needs, resolved before any I/O.
+//!
+//! The CLI turns flags into [`Options`], [`Options::plan`] validates them
+//! against the profile and the instance directory layout, and the launcher
+//! turns the resulting [`Plan`] into `launcher.conf` plus engine argv.
+
+use std::fmt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+
+use hapsim_dscore::{Error, Result};
+use hapsim_profile::Profile;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Renderer {
+    Auto,
+    Gpu,
+    Software,
+}
+
+impl Renderer {
+    pub fn parse(value: &str) -> Result<Renderer> {
+        match value {
+            "auto" => Ok(Renderer::Auto),
+            "gpu" => Ok(Renderer::Gpu),
+            "software" => Ok(Renderer::Software),
+            other => Err(Error::usage(format!(
+                "--renderer: expected auto|gpu|software, got '{other}'"
+            ))),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Renderer::Auto => "auto",
+            Renderer::Gpu => "gpu",
+            Renderer::Software => "software",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioBackend {
+    Auto,
+    Host,
+    Null,
+}
+
+impl AudioBackend {
+    pub fn parse(value: &str) -> Result<AudioBackend> {
+        match value {
+            "auto" => Ok(AudioBackend::Auto),
+            "host" => Ok(AudioBackend::Host),
+            "null" => Ok(AudioBackend::Null),
+            other => Err(Error::usage(format!(
+                "--audio: expected auto|host|null, got '{other}'"
+            ))),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AudioBackend::Auto => "auto",
+            AudioBackend::Host => "host",
+            AudioBackend::Null => "null",
+        }
+    }
+}
+
+/// One `--ps/--pi/--pb/--psn/--pp` want parameter (DESIGN §8).
+#[derive(Debug, Clone, PartialEq)]
+pub enum WantValue {
+    Str(String),
+    Int(i64),
+    Bool(bool),
+    StrArray(Vec<String>),
+    Parcelable(String),
+}
+
+impl WantValue {
+    pub fn type_tag(&self) -> &'static str {
+        match self {
+            WantValue::Str(_) => "ps",
+            WantValue::Int(_) => "pi",
+            WantValue::Bool(_) => "pb",
+            WantValue::StrArray(_) => "psn",
+            WantValue::Parcelable(_) => "pp",
+        }
+    }
+
+    pub fn render(&self) -> String {
+        match self {
+            WantValue::Str(v) | WantValue::Parcelable(v) => v.clone(),
+            WantValue::Int(v) => v.to_string(),
+            WantValue::Bool(v) => v.to_string(),
+            WantValue::StrArray(v) => v.join(","),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WantParam {
+    pub key: String,
+    pub value: WantValue,
+}
+
+/// Parse the tokens after `--`.
+pub fn parse_want(tokens: &[String]) -> Result<Vec<WantParam>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let flag = tokens[i].as_str();
+        let kind = match flag {
+            "--ps" => "ps",
+            "--pi" => "pi",
+            "--pb" => "pb",
+            "--psn" => "psn",
+            "--pp" => "pp",
+            other => {
+                return Err(Error::usage(format!(
+                    "unknown want parameter '{other}' (expected --ps, --pi, --pb, --psn, --pp)"
+                )))
+            }
+        };
+        let key = tokens
+            .get(i + 1)
+            .cloned()
+            .ok_or_else(|| Error::usage(format!("{flag} needs KEY VALUE")))?;
+        let raw = tokens
+            .get(i + 2)
+            .cloned()
+            .ok_or_else(|| Error::usage(format!("{flag} {key} needs a value")))?;
+        i += 3;
+        let value = match kind {
+            "ps" => WantValue::Str(raw),
+            "pi" => WantValue::Int(
+                raw.parse::<i64>()
+                    .map_err(|_| Error::usage(format!("--pi {key}: '{raw}' is not an integer")))?,
+            ),
+            "pb" => match raw.as_str() {
+                "true" => WantValue::Bool(true),
+                "false" => WantValue::Bool(false),
+                _ => {
+                    return Err(Error::usage(format!(
+                        "--pb {key}: expected true|false, got '{raw}'"
+                    )))
+                }
+            },
+            "psn" => WantValue::StrArray(raw.split(',').map(str::to_string).collect()),
+            _ => WantValue::Parcelable(raw),
+        };
+        out.push(WantParam { key, value });
+    }
+    Ok(out)
+}
+
+/// Raw, validated-by-`plan` run options.
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub bundle: String,
+    pub module: String,
+    pub ability: Option<String>,
+    pub profile: Profile,
+    pub instance: Option<String>,
+    pub hap: Option<PathBuf>,
+    pub headless: bool,
+    pub fresh: bool,
+    pub system_bars: bool,
+    pub anr_timeout_ms: u64,
+    pub renderer: Renderer,
+    pub audio: AudioBackend,
+    pub timeout_ms: Option<u64>,
+    pub data_root: PathBuf,
+    pub want: Vec<WantParam>,
+}
+
+impl Options {
+    pub fn plan(&self) -> Result<Plan> {
+        if self.bundle.trim().is_empty() {
+            return Err(Error::usage("bundle name must not be empty"));
+        }
+        // P4 owns HAP preflight/install; fail honestly instead of pretending.
+        if self.hap.is_some() {
+            return Err(Error::unsupported(
+                "HAPSIM-UNIMPL hap-preflight (P4 installs HAPs; --hap is not supported in P1-P3)",
+            ));
+        }
+        if self.renderer == Renderer::Gpu {
+            return Err(Error::unsupported(
+                "HAPSIM-UNIMPL renderer-gpu (P1-P3 uses the CPU Skia presenter; use --renderer software|auto)",
+            ));
+        }
+        if self.audio == AudioBackend::Host {
+            return Err(Error::unsupported(
+                "HAPSIM-UNIMPL audio-host (no host audio backend in P1-P3; use --audio auto|null)",
+            ));
+        }
+        // `auto` resolves to the only presenter that exists; make that
+        // visible in the plan instead of silently rewriting the conf.
+        let renderer = match self.renderer {
+            Renderer::Auto | Renderer::Gpu => Renderer::Software,
+            Renderer::Software => Renderer::Software,
+        };
+        let data_root = absolutize(self.data_root.clone());
+        let instance_root = data_root.join("run");
+        let instance = match &self.instance {
+            Some(name) => {
+                validate_instance_name(name)?;
+                name.clone()
+            }
+            None => pick_instance(&instance_root, &self.bundle)?,
+        };
+        validate_instance_name(&instance)?;
+        let instance_dir = instance_root.join(&instance);
+        Ok(Plan {
+            bundle: self.bundle.clone(),
+            module: self.module.clone(),
+            ability: self.ability.clone(),
+            profile: self.profile.clone(),
+            instance,
+            instance_root,
+            launcher_conf: instance_dir.join("launcher.conf"),
+            hap: self.hap.clone(),
+            headless: self.headless,
+            fresh: self.fresh,
+            system_bars: self.system_bars || self.profile.system_bars,
+            anr_timeout_ms: self.anr_timeout_ms,
+            renderer,
+            audio: self.audio,
+            timeout_ms: self.timeout_ms,
+            data_root,
+            want: self.want.clone(),
+        })
+    }
+}
+
+/// Resolved launch plan.
+#[derive(Debug, Clone)]
+pub struct Plan {
+    pub bundle: String,
+    pub module: String,
+    pub ability: Option<String>,
+    pub profile: Profile,
+    pub instance: String,
+    pub instance_root: PathBuf,
+    pub launcher_conf: PathBuf,
+    pub hap: Option<PathBuf>,
+    pub headless: bool,
+    pub fresh: bool,
+    pub system_bars: bool,
+    pub anr_timeout_ms: u64,
+    pub renderer: Renderer,
+    pub audio: AudioBackend,
+    pub timeout_ms: Option<u64>,
+    pub data_root: PathBuf,
+    pub want: Vec<WantParam>,
+}
+
+impl Plan {
+    pub fn instance_dir(&self) -> PathBuf {
+        self.instance_root.join(&self.instance)
+    }
+
+    pub fn control_sock(&self) -> PathBuf {
+        self.instance_dir().join("control.sock")
+    }
+
+    /// Engine argv after the conf path; mirrors DESIGN Step 6.
+    pub fn engine_args(&self) -> Vec<String> {
+        let mut args = vec![
+            "--instance".into(),
+            self.instance.clone(),
+            "--bundle".into(),
+            self.bundle.clone(),
+            "--module".into(),
+            self.module.clone(),
+        ];
+        if let Some(ability) = &self.ability {
+            args.push("--ability".into());
+            args.push(ability.clone());
+        }
+        if self.headless {
+            args.push("--headless".into());
+        }
+        if let Some(hap) = &self.hap {
+            args.push("--hap".into());
+            args.push(hap.display().to_string());
+        }
+        for want in &self.want {
+            args.push(format!("--{}", want.value.type_tag()));
+            args.push(want.key.clone());
+            args.push(want.value.render());
+        }
+        args
+    }
+
+    /// Human-readable summary for `--dry-run`.
+    pub fn render_text(&self) -> String {
+        let mut out = String::new();
+        out.push_str(&format!("bundle        {}\n", self.bundle));
+        out.push_str(&format!("module        {}\n", self.module));
+        out.push_str(&format!(
+            "ability       {}\n",
+            self.ability.as_deref().unwrap_or("<mainElement>")
+        ));
+        out.push_str(&format!(
+            "profile       {} ({}x{} px @ {} dpi, {} dp)\n",
+            self.profile.name,
+            self.profile.width,
+            self.profile.height,
+            self.profile.density_dpi,
+            {
+                let (w, h) = self.profile.dp_size();
+                format!("{w}x{h}")
+            }
+        ));
+        out.push_str(&format!("instance      {}\n", self.instance));
+        out.push_str(&format!("data root     {}\n", self.data_root.display()));
+        out.push_str(&format!(
+            "instance dir  {}\n",
+            self.instance_dir().display()
+        ));
+        out.push_str(&format!("launcher.conf {}\n", self.launcher_conf.display()));
+        out.push_str(&format!(
+            "hap           {}\n",
+            self.hap
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "<none: runs the installed bundle>".into())
+        ));
+        out.push_str(&format!(
+            "display       headless={} fresh={} systemBars={} renderer={} audio={}\n",
+            self.headless,
+            self.fresh,
+            self.system_bars,
+            self.renderer.as_str(),
+            self.audio.as_str()
+        ));
+        out.push_str(&format!("anr timeout   {} ms\n", self.anr_timeout_ms));
+        if let Some(timeout) = self.timeout_ms {
+            out.push_str(&format!("timeout       {timeout} ms\n"));
+        }
+        if !self.want.is_empty() {
+            out.push_str("want params\n");
+            for want in &self.want {
+                out.push_str(&format!(
+                    "  --{} {} {}\n",
+                    want.value.type_tag(),
+                    want.key,
+                    want.value.render()
+                ));
+            }
+        }
+        out
+    }
+
+    pub fn to_json(&self) -> hapsim_profile::json::Json {
+        use hapsim_profile::json::Json;
+        let mut root = std::collections::BTreeMap::new();
+        root.insert("schemaVersion".into(), Json::Num(1.0));
+        let s = |v: &str| Json::Str(v.to_string());
+        root.insert("bundle".into(), s(&self.bundle));
+        root.insert("module".into(), s(&self.module));
+        if let Some(ability) = &self.ability {
+            root.insert("ability".into(), s(ability));
+        }
+        root.insert("profile".into(), s(&self.profile.name));
+        root.insert("instance".into(), s(&self.instance));
+        root.insert(
+            "instanceRoot".into(),
+            s(&self.instance_root.display().to_string()),
+        );
+        root.insert(
+            "instanceDir".into(),
+            s(&self.instance_dir().display().to_string()),
+        );
+        root.insert(
+            "launcherConf".into(),
+            s(&self.launcher_conf.display().to_string()),
+        );
+        root.insert("headless".into(), Json::Bool(self.headless));
+        root.insert("fresh".into(), Json::Bool(self.fresh));
+        root.insert("systemBars".into(), Json::Bool(self.system_bars));
+        root.insert("renderer".into(), s(self.renderer.as_str()));
+        root.insert("audio".into(), s(self.audio.as_str()));
+        root.insert("anrTimeoutMs".into(), Json::Num(self.anr_timeout_ms as f64));
+        if let Some(timeout) = self.timeout_ms {
+            root.insert("timeoutMs".into(), Json::Num(timeout as f64));
+        }
+        if !self.want.is_empty() {
+            let mut want = std::collections::BTreeMap::new();
+            for p in &self.want {
+                want.insert(p.key.clone(), s(&p.value.render()));
+            }
+            root.insert("want".into(), Json::Obj(want));
+        }
+        Json::Obj(root)
+    }
+}
+
+/// Reject names that could escape `~/.hapsim/run`.
+pub fn validate_instance_name(name: &str) -> Result<()> {
+    let ok = !name.is_empty()
+        && name.len() <= 64
+        && name != "."
+        && name != ".."
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::usage(format!(
+            "invalid instance name '{name}' (use letters, digits, '.', '_' or '-')"
+        )))
+    }
+}
+
+/// True when another engine looks alive for this instance.
+pub fn instance_alive(dir: &Path) -> bool {
+    let sock = dir.join("control.sock");
+    UnixStream::connect(&sock).is_ok()
+}
+
+fn absolutize(path: PathBuf) -> PathBuf {
+    if path.is_absolute() {
+        path
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(&path))
+            .unwrap_or(path)
+    }
+}
+
+/// Default instance name: bundleName, then `<bundleName>-2`, `-3`…
+/// The derived name must pass [`validate_instance_name`] like any explicit
+/// one, so a bundle named `.`/`..` cannot escape `instance_root`.
+pub fn pick_instance(instance_root: &Path, bundle: &str) -> Result<String> {
+    let mut base: String = bundle
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    // Leave room for the "-1001" suffix so every candidate stays <= 64.
+    if base.len() > 59 {
+        base.truncate(59);
+    }
+    let base = if base.is_empty() {
+        "instance".to_string()
+    } else {
+        base
+    };
+    validate_instance_name(&base)?;
+    for n in 1..=1000 {
+        let candidate = if n == 1 {
+            base.clone()
+        } else {
+            format!("{base}-{n}")
+        };
+        validate_instance_name(&candidate)?;
+        let dir = instance_root.join(&candidate);
+        if !dir.exists() || !instance_alive(&dir) {
+            return Ok(candidate);
+        }
+    }
+    let candidate = format!("{base}-1001");
+    validate_instance_name(&candidate)?;
+    Ok(candidate)
+}
+
+impl fmt::Display for Plan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.render_text())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opts(root: &Path) -> Options {
+        Options {
+            bundle: "com.example.app".into(),
+            module: "entry".into(),
+            ability: None,
+            profile: Profile::default(),
+            instance: None,
+            hap: None,
+            headless: true,
+            fresh: false,
+            system_bars: false,
+            anr_timeout_ms: 5000,
+            renderer: Renderer::Auto,
+            audio: AudioBackend::Null,
+            timeout_ms: None,
+            data_root: root.to_path_buf(),
+            want: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn picks_free_instance_names() {
+        let dir = std::env::temp_dir().join(format!("hapsim-plan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = pick_instance(&dir, "com.example.app").unwrap();
+        assert_eq!(name, "com.example.app");
+        // A directory without a live control.sock is reusable.
+        std::fs::create_dir_all(dir.join(&name)).unwrap();
+        assert_eq!(pick_instance(&dir, "com.example.app").unwrap(), name);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn derives_a_suffix_when_the_socket_is_alive() {
+        use std::os::unix::net::UnixListener;
+        let dir = std::env::temp_dir().join(format!("hapsim-plan3-{}", std::process::id()));
+        let occupied = dir.join("com.example.app");
+        std::fs::create_dir_all(&occupied).unwrap();
+        let listener = UnixListener::bind(occupied.join("control.sock")).unwrap();
+        assert_eq!(
+            pick_instance(&dir, "com.example.app").unwrap(),
+            "com.example.app-2"
+        );
+        drop(listener);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_bad_instance_names() {
+        assert!(validate_instance_name("../etc").is_err());
+        assert!(validate_instance_name("a/b").is_err());
+        assert!(validate_instance_name("").is_err());
+        assert!(validate_instance_name("phone_2.test").is_ok());
+    }
+
+    #[test]
+    fn derived_instance_names_cannot_escape_the_root() {
+        let root = std::env::temp_dir().join(format!("hapsim-plan4-{}", std::process::id()));
+        for bundle in [".", ".."] {
+            let result = pick_instance(&root, bundle);
+            assert!(result.is_err(), "bundle {bundle:?} produced {result:?}");
+        }
+        // Other path-shaped bundles are sanitized into a single component.
+        for bundle in ["/", "../../etc"] {
+            let name = pick_instance(&root, bundle).unwrap();
+            assert!(validate_instance_name(&name).is_ok());
+            assert!(!name.contains('/'));
+        }
+        let name = pick_instance(&root, &"a".repeat(200)).unwrap();
+        assert!(validate_instance_name(&name).is_ok());
+        assert!(name.len() <= 64);
+    }
+
+    #[test]
+    fn parses_want_params() {
+        let tokens: Vec<String> = ["--ps", "k", "v", "--pi", "n", "3", "--pb", "b", "true"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let want = parse_want(&tokens).unwrap();
+        assert_eq!(want.len(), 3);
+        assert_eq!(want[1].value, WantValue::Int(3));
+        assert!(parse_want(&["--px".to_string(), "a".into(), "b".into()]).is_err());
+    }
+
+    #[test]
+    fn builds_a_plan() {
+        let root = std::env::temp_dir().join(format!("hapsim-plan2-{}", std::process::id()));
+        let plan = opts(&root).plan().unwrap();
+        assert_eq!(plan.instance, "com.example.app");
+        assert_eq!(
+            plan.launcher_conf,
+            root.join("run/com.example.app/launcher.conf")
+        );
+        assert!(plan.engine_args().contains(&"--headless".to_string()));
+        assert!(plan.render_text().contains("launcher.conf"));
+    }
+}

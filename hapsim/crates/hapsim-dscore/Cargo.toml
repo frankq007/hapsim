@@ -1,0 +1,7 @@
+[package]
+name = "hapsim-dscore"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Shared errors, paths and small helpers for hapsim"

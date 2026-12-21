@@ -1,0 +1,36 @@
+{
+  "name": "2in1",
+  "description": "A 2-in-1 PC in landscape with keyboard and mouse",
+  "deviceType": "2in1",
+  "width": 2560,
+  "height": 1600,
+  "densityDpi": 240,
+  "locale": "en-US",
+  "colorMode": "light",
+  "fontScale": 1.0,
+  "refreshRate": 60,
+  "model": "hapsim 2in1",
+  "systemBars": false,
+  "statusBarHeight": 0,
+  "navigationBarHeight": 0,
+  "round": false,
+  "foldStatus": "unfolded",
+  "input": {
+    "keyboard": true,
+    "mouse": true,
+    "touch": true
+  },
+  "sensors": {
+    "accelerometer": false,
+    "gyroscope": false,
+    "light": 300
+  },
+  "location": {
+    "enabled": true,
+    "latitude": 37.422,
+    "longitude": -122.0841,
+    "altitude": 10,
+    "accuracy": 5
+  },
+  "camera": "none"
+}

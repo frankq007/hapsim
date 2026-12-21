@@ -1,0 +1,708 @@
+//! hapsim CLI.  P1-P3 surface: `run` (config-only, dry-run, exec with ArkVM
+//! bootstrap),
+//! `profiles`, `instances`, `path`, `completion`, `version`, `help`
+//! (DESIGN §8).
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use hapsim_dscore::{Error, Result};
+use hapsim_launch::LaunchPaths;
+use hapsim_plan::{AudioBackend, Options, Plan, Renderer};
+use hapsim_profile::json::{self, Json};
+use hapsim_profile::Profile;
+
+const NOTE: &str = "P1-P3: plan + launcher.conf + engine exec + ArkVM bootstrap (53 fake SAs)";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match dispatch(&args) {
+        Ok(code) => ExitCode::from(code),
+        Err(err) => {
+            eprintln!("hapsim: {err}");
+            if matches!(err, Error::Usage(_)) {
+                eprintln!("try 'hapsim --help'");
+            }
+            ExitCode::from(err.exit_code() as u8)
+        }
+    }
+}
+
+fn dispatch(args: &[String]) -> Result<u8> {
+    match args.first().map(String::as_str) {
+        None => Err(Error::usage("missing command")),
+        Some("help" | "--help" | "-h") => {
+            print_help();
+            Ok(0)
+        }
+        Some("version" | "--version" | "-V") => {
+            println!("hapsim {} (P1-P3)", env!("CARGO_PKG_VERSION"));
+            Ok(0)
+        }
+        Some("run") => run_cmd(&args[1..]),
+        Some("profiles") => profiles_cmd(&args[1..]),
+        Some("instances") => instances_cmd(&args[1..]),
+        Some("path") => path_cmd(&args[1..]),
+        Some("completion") => completion_cmd(&args[1..]),
+        Some(other) if other.starts_with('-') => {
+            Err(Error::usage(format!("unknown option '{other}'")))
+        }
+        Some(other) if other.ends_with(".hap") || Path::new(other).is_file() => Err(
+            Error::usage(format!(
+                "'hapsim {other}' needs HAP preflight/install (P4); \
+                 use 'hapsim run <bundleName> --hap {other}'"
+            )),
+        ),
+        Some(other) => Err(Error::usage(format!(
+            "unknown command '{other}' (supported: run, profiles, instances, path, completion, version, help)"
+        ))),
+    }
+}
+
+fn print_help() {
+    println!(
+        "\
+hapsim {} — run one HarmonyOS HAP on the host (P1-P3)
+
+USAGE
+  hapsim run <bundleName> [options] [-- want-params]
+  hapsim profiles [--names|NAME] [--json]
+  hapsim instances [--json]
+  hapsim path [--instance NAME] [--data-root DIR]
+  hapsim completion bash|zsh
+  hapsim version
+
+RUN OPTIONS
+  --profile NAME|FILE   device profile (default phone; see `hapsim profiles --names`)
+  --module NAME         entry module name (default entry)
+  --ability NAME        entry UIAbility (default module mainElement)
+  --hap FILE            P4 only; rejected (exit 2) until HAP preflight exists
+  --instance NAME       data sandbox ~/.hapsim/run/NAME
+  --fresh               clear app data (data/app, data/storage, cache)
+  --data-root DIR       override ~/.hapsim
+  --host DIR            host pack root (var.H); default $HAPSIM_HOST or ./host
+  --sysroot DIR         image root (var.SYSROOT); default $HAPSIM_SYSROOT or ./sysroot
+  --engine FILE         engine binary; default $HAPSIM_ENGINE or <host>/bin/hapsim_engine
+  --config-only         write launcher.conf, print it, and stop
+  --dry-run             resolve everything, write launcher.conf, print the plan
+  --json                machine-readable output
+  --headless/--window   sets const.hapsim.headless (no presenter yet: inert)
+  --system-bars         fake status/navigation bars
+  --anr-timeout SEC     no watchdog yet; rejected (exit 2) when set
+  --timeout SEC         overall timeout (engine is killed, exit 124)
+  --renderer auto|software   (gpu rejected: exit 2; auto resolves to software)
+  --audio auto|null          (host rejected: exit 2)
+
+WANT PARAMETERS (after --)
+  --ps KEY VALUE     string        --pi KEY N        int
+  --pb KEY true|false              --psn KEY V1,V2   string array
+  --pp KEY JSON      parcelable
+
+{NOTE}
+",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// JSON helpers
+
+/// DESIGN §9.4: every JSON document carries `schemaVersion`.
+fn with_schema_version(value: Json) -> Json {
+    let mut root = match value {
+        Json::Obj(map) => map,
+        other => {
+            let mut map = std::collections::BTreeMap::new();
+            map.insert("value".to_string(), other);
+            map
+        }
+    };
+    root.insert("schemaVersion".to_string(), Json::Num(1.0));
+    Json::Obj(root)
+}
+
+fn schema_collection(field: &str, items: Vec<Json>) -> Json {
+    let mut root = std::collections::BTreeMap::new();
+    root.insert("schemaVersion".to_string(), Json::Num(1.0));
+    root.insert(field.to_string(), Json::Arr(items));
+    Json::Obj(root)
+}
+
+// ---------------------------------------------------------------------------
+// profiles
+
+fn profiles_cmd(args: &[String]) -> Result<u8> {
+    let mut names_only = false;
+    let mut as_json = false;
+    let mut wanted: Option<String> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--names" => names_only = true,
+            "--json" => as_json = true,
+            other if other.starts_with('-') => {
+                return Err(Error::usage(format!("profiles: unknown option '{other}'")))
+            }
+            other if wanted.is_none() => wanted = Some(other.to_string()),
+            other => {
+                return Err(Error::usage(format!(
+                    "profiles: unexpected argument '{other}'"
+                )))
+            }
+        }
+    }
+
+    if let Some(name) = wanted {
+        let profile = Profile::load(&name)?;
+        println!(
+            "{}",
+            json::to_string(&with_schema_version(profile.to_json()))
+        );
+        return Ok(0);
+    }
+
+    let names = hapsim_profile::list_names();
+    if names_only {
+        for name in names {
+            println!("{name}");
+        }
+        return Ok(0);
+    }
+
+    let profiles: Vec<Profile> = names
+        .iter()
+        .map(|name| Profile::load(name))
+        .collect::<Result<_>>()?;
+    if as_json {
+        let items = profiles
+            .iter()
+            .map(|p| {
+                let mut obj = std::collections::BTreeMap::new();
+                obj.insert("name".to_string(), Json::Str(p.name.clone()));
+                obj.insert("deviceType".to_string(), Json::Str(p.device_type.clone()));
+                obj.insert("width".to_string(), Json::Num(p.width as f64));
+                obj.insert("height".to_string(), Json::Num(p.height as f64));
+                obj.insert("densityDpi".to_string(), Json::Num(p.density_dpi as f64));
+                obj.insert("description".to_string(), Json::Str(p.description.clone()));
+                Json::Obj(obj)
+            })
+            .collect();
+        println!(
+            "{}",
+            json::to_string(&schema_collection("profiles", items))
+        );
+        return Ok(0);
+    }
+
+    for p in profiles {
+        println!(
+            "{:<12} {:<6} {:>5}x{:<5} {:>3} dpi  {}",
+            p.name, p.device_type, p.width, p.height, p.density_dpi, p.description
+        );
+    }
+    Ok(0)
+}
+
+// ---------------------------------------------------------------------------
+// instances / path / completion
+
+fn instances_cmd(args: &[String]) -> Result<u8> {
+    let mut as_json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => as_json = true,
+            other => return Err(Error::usage(format!("instances: unknown option '{other}'"))),
+        }
+    }
+    let root = hapsim_dscore::data_root()?.join("run");
+    let mut rows: Vec<(String, bool, Option<i64>, u64)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let name = match path.file_name().and_then(|n| n.to_str()) {
+                Some(name) => name.to_string(),
+                None => continue,
+            };
+            let pid = std::fs::read_to_string(path.join(".lock"))
+                .ok()
+                .and_then(|text| text.trim().parse::<i64>().ok());
+            let running = hapsim_run::instance_alive(&path);
+            rows.push((name, running, pid, dir_size(&path)));
+        }
+    }
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+
+    if as_json {
+        let items = rows
+            .iter()
+            .map(|(name, running, pid, size)| {
+                let mut obj = std::collections::BTreeMap::new();
+                obj.insert("name".to_string(), Json::Str(name.clone()));
+                obj.insert("running".to_string(), Json::Bool(*running));
+                obj.insert(
+                    "pid".to_string(),
+                    pid.map(|p| Json::Num(p as f64)).unwrap_or(Json::Null),
+                );
+                obj.insert("sizeBytes".to_string(), Json::Num(*size as f64));
+                obj.insert(
+                    "dir".to_string(),
+                    Json::Str(root.join(name).display().to_string()),
+                );
+                Json::Obj(obj)
+            })
+            .collect();
+        println!(
+            "{}",
+            json::to_string(&schema_collection("instances", items))
+        );
+        return Ok(0);
+    }
+    if rows.is_empty() {
+        println!("no instances under {}", root.display());
+        return Ok(0);
+    }
+    println!(
+        "{:<24} {:>8} {:>8} {:>10}",
+        "NAME", "RUNNING", "PID", "SIZE"
+    );
+    for (name, running, pid, size) in rows {
+        let pid = pid.map(|p| p.to_string()).unwrap_or_else(|| "-".into());
+        println!(
+            "{:<24} {:>8} {:>8} {:>9}K",
+            name,
+            if running { "yes" } else { "no" },
+            pid,
+            size / 1024
+        );
+    }
+    Ok(0)
+}
+
+fn dir_size(path: &Path) -> u64 {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(_) => return 0,
+    };
+    if meta.file_type().is_symlink() {
+        return 0;
+    }
+    if meta.is_dir() {
+        let mut total = 0;
+        if let Ok(entries) = std::fs::read_dir(path) {
+            for entry in entries.flatten() {
+                total += dir_size(&entry.path());
+            }
+        }
+        total
+    } else {
+        meta.len()
+    }
+}
+
+fn path_cmd(args: &[String]) -> Result<u8> {
+    let mut instance: Option<String> = None;
+    let mut data_root: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--instance" if i + 1 < args.len() => {
+                instance = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--data-root" if i + 1 < args.len() => {
+                data_root = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            other => return Err(Error::usage(format!("path: unknown argument '{other}'"))),
+        }
+    }
+    let root = match data_root {
+        Some(root) => root,
+        None => hapsim_dscore::data_root()?,
+    };
+    match instance {
+        Some(name) => {
+            hapsim_plan::validate_instance_name(&name)?;
+            println!("{}", root.join("run").join(name).display());
+        }
+        None => println!("{}", root.display()),
+    }
+    Ok(0)
+}
+
+fn completion_cmd(args: &[String]) -> Result<u8> {
+    match args.first().map(String::as_str) {
+        Some("bash") => {
+            println!(
+                r#"_hapsim() {{
+  local cur="${{COMP_WORDS[COMP_CWORD]}}"
+  local commands="run profiles instances path completion version help"
+  if [ "$COMP_CWORD" -eq 1 ]; then
+    COMPREPLY=($(compgen -W "$commands" -- "$cur"))
+  elif [ "${{COMP_WORDS[1]}}" = profiles ]; then
+    COMPREPLY=($(compgen -W "$(hapsim profiles --names 2>/dev/null) --names --json" -- "$cur"))
+  fi
+}}
+complete -F _hapsim hapsim"#
+            );
+            Ok(0)
+        }
+        Some("zsh") => {
+            println!(
+                r#"#compdef hapsim
+_hapsim() {{
+  local -a commands
+  commands=(
+    'run:run a bundle'
+    'profiles:list device profiles'
+    'instances:list data sandboxes'
+    'path:print a sandbox path'
+    'completion:emit shell completion'
+    'version:print version'
+    'help:print help'
+  )
+  _describe 'command' commands
+}}
+_hapsim "$@""#
+            );
+            Ok(0)
+        }
+        Some(other) => Err(Error::usage(format!(
+            "completion: expected bash or zsh, got '{other}'"
+        ))),
+        None => Err(Error::usage("completion: expected bash or zsh")),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// run
+
+struct ParsedRun {
+    bundle: String,
+    profile: String,
+    module: String,
+    ability: Option<String>,
+    hap: Option<PathBuf>,
+    instance: Option<String>,
+    data_root: Option<PathBuf>,
+    host: Option<PathBuf>,
+    sysroot: Option<PathBuf>,
+    engine: Option<PathBuf>,
+    headless: bool,
+    fresh: bool,
+    system_bars: bool,
+    anr_timeout_ms: u64,
+    anr_timeout_explicit: bool,
+    timeout_ms: Option<u64>,
+    renderer: Renderer,
+    audio: AudioBackend,
+    config_only: bool,
+    dry_run: bool,
+    json: bool,
+    want: Vec<hapsim_plan::WantParam>,
+}
+
+fn split_want(args: &[String]) -> (&[String], Vec<String>) {
+    match args.iter().position(|a| a == "--") {
+        Some(pos) => (&args[..pos], args[pos + 1..].to_vec()),
+        None => (args, Vec::new()),
+    }
+}
+
+fn take_value(args: &[String], i: &mut usize, flag: &str, inline: Option<&str>) -> Result<String> {
+    if let Some(value) = inline {
+        return Ok(value.to_string());
+    }
+    *i += 1;
+    args.get(*i)
+        .cloned()
+        .ok_or_else(|| Error::usage(format!("{flag} needs a value")))
+}
+
+fn parse_seconds(value: &str, flag: &str) -> Result<u64> {
+    let secs: f64 = value
+        .parse()
+        .map_err(|_| Error::usage(format!("{flag}: '{value}' is not a number of seconds")))?;
+    if !secs.is_finite() || secs < 0.0 {
+        return Err(Error::usage(format!("{flag}: seconds must be >= 0")));
+    }
+    Ok((secs * 1000.0).round() as u64)
+}
+
+fn parse_run(args: &[String]) -> Result<ParsedRun> {
+    let (head, want_tokens) = split_want(args);
+    let mut parsed = ParsedRun {
+        bundle: String::new(),
+        profile: "phone".into(),
+        module: "entry".into(),
+        ability: None,
+        hap: None,
+        instance: None,
+        data_root: None,
+        host: None,
+        sysroot: None,
+        engine: None,
+        headless: false,
+        fresh: false,
+        system_bars: false,
+        anr_timeout_ms: 5000,
+        anr_timeout_explicit: false,
+        timeout_ms: None,
+        renderer: Renderer::Auto,
+        audio: AudioBackend::Auto,
+        config_only: false,
+        dry_run: false,
+        json: false,
+        want: Vec::new(),
+    };
+
+    let mut i = 0;
+    while i < head.len() {
+        let arg = head[i].clone();
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => (flag.to_string(), Some(value)),
+            _ => (arg.clone(), None),
+        };
+        match flag.as_str() {
+            "--profile" => parsed.profile = take_value(head, &mut i, "--profile", inline)?,
+            "--module" => parsed.module = take_value(head, &mut i, "--module", inline)?,
+            "--ability" => parsed.ability = Some(take_value(head, &mut i, "--ability", inline)?),
+            "--hap" => parsed.hap = Some(PathBuf::from(take_value(head, &mut i, "--hap", inline)?)),
+            "--instance" => parsed.instance = Some(take_value(head, &mut i, "--instance", inline)?),
+            "--data-root" => {
+                parsed.data_root = Some(PathBuf::from(take_value(
+                    head,
+                    &mut i,
+                    "--data-root",
+                    inline,
+                )?))
+            }
+            "--host" => {
+                parsed.host = Some(PathBuf::from(take_value(head, &mut i, "--host", inline)?))
+            }
+            "--sysroot" => {
+                parsed.sysroot = Some(PathBuf::from(take_value(
+                    head,
+                    &mut i,
+                    "--sysroot",
+                    inline,
+                )?))
+            }
+            "--engine" => {
+                parsed.engine = Some(PathBuf::from(take_value(head, &mut i, "--engine", inline)?))
+            }
+            "--renderer" => {
+                parsed.renderer = Renderer::parse(&take_value(head, &mut i, "--renderer", inline)?)?
+            }
+            "--audio" => {
+                parsed.audio = AudioBackend::parse(&take_value(head, &mut i, "--audio", inline)?)?
+            }
+            "--anr-timeout" => {
+                let secs = take_value(head, &mut i, "--anr-timeout", inline)?;
+                parsed.anr_timeout_ms = parse_seconds(&secs, "--anr-timeout")?;
+                parsed.anr_timeout_explicit = true;
+            }
+            "--timeout" => {
+                let secs = take_value(head, &mut i, "--timeout", inline)?;
+                parsed.timeout_ms = Some(parse_seconds(&secs, "--timeout")?);
+            }
+            "--config-only" => parsed.config_only = true,
+            "--dry-run" => parsed.dry_run = true,
+            "--json" => parsed.json = true,
+            "--headless" => parsed.headless = true,
+            "--window" => parsed.headless = false,
+            "--fresh" => parsed.fresh = true,
+            "--system-bars" => parsed.system_bars = true,
+            other if other.starts_with('-') => {
+                return Err(Error::usage(format!("run: unknown option '{other}'")))
+            }
+            _ => {
+                if parsed.bundle.is_empty() {
+                    parsed.bundle = arg;
+                } else {
+                    return Err(Error::usage(format!(
+                        "run: unexpected argument '{arg}' (bundle already set to '{}')",
+                        parsed.bundle
+                    )));
+                }
+            }
+        }
+        i += 1;
+    }
+
+    // P1-P3 honesty checks: reject accepted-but-unimplemented flags instead of
+    // quietly changing or ignoring their value.
+    if parsed.hap.is_some() {
+        return Err(Error::unsupported(
+            "HAPSIM-UNIMPL hap-preflight (P4 installs HAPs; --hap is not supported in P1-P3)",
+        ));
+    }
+    if parsed.renderer == Renderer::Gpu {
+        return Err(Error::unsupported(
+            "HAPSIM-UNIMPL renderer-gpu (P1-P3 uses the CPU Skia presenter; use --renderer software|auto)",
+        ));
+    }
+    if parsed.audio == AudioBackend::Host {
+        return Err(Error::unsupported(
+            "HAPSIM-UNIMPL audio-host (no host audio backend in P1-P3; use --audio auto|null)",
+        ));
+    }
+    if parsed.anr_timeout_explicit {
+        return Err(Error::unsupported(
+            "HAPSIM-UNIMPL anr-watchdog (no UI watchdog in P1-P3; omit --anr-timeout)",
+        ));
+    }
+    if parsed.bundle.is_empty() {
+        return Err(Error::usage("run: missing <bundleName>"));
+    }
+    if parsed.config_only && parsed.dry_run {
+        return Err(Error::usage(
+            "run: --config-only and --dry-run are mutually exclusive",
+        ));
+    }
+    parsed.want = hapsim_plan::parse_want(&want_tokens)?;
+    Ok(parsed)
+}
+
+fn run_cmd(args: &[String]) -> Result<u8> {
+    let parsed = parse_run(args)?;
+    let profile = Profile::load(&parsed.profile)?;
+    let data_root = match parsed.data_root {
+        Some(root) => root,
+        None => hapsim_dscore::data_root()?,
+    };
+    let options = Options {
+        bundle: parsed.bundle,
+        module: parsed.module,
+        ability: parsed.ability,
+        profile,
+        instance: parsed.instance,
+        hap: parsed.hap,
+        headless: parsed.headless,
+        fresh: parsed.fresh,
+        system_bars: parsed.system_bars,
+        anr_timeout_ms: parsed.anr_timeout_ms,
+        renderer: parsed.renderer,
+        audio: parsed.audio,
+        timeout_ms: parsed.timeout_ms,
+        data_root,
+        want: parsed.want,
+    };
+    let plan = options.plan()?;
+    let paths = LaunchPaths::resolve(parsed.host, parsed.sysroot, parsed.engine)?;
+    let mode = if parsed.config_only {
+        hapsim_run::Mode::ConfigOnly
+    } else if parsed.dry_run {
+        hapsim_run::Mode::DryRun
+    } else {
+        hapsim_run::Mode::Launch
+    };
+    if mode == hapsim_run::Mode::Launch {
+        if parsed.headless {
+            eprintln!(
+                "HAPSIM-WARN option-inert headless (P1-P3 has no presenter; \
+                 the flag only sets const.hapsim.headless)"
+            );
+        } else {
+            eprintln!("HAPSIM-WARN option-inert window (P1-P3 has no presenter)");
+        }
+    }
+    // Engine events stream live: to stderr for `--json` (stdout stays pure),
+    // to stdout otherwise.
+    let events = if parsed.json {
+        hapsim_run::EventStream::Stderr
+    } else {
+        hapsim_run::EventStream::Stdout
+    };
+    let outcome = hapsim_run::execute(plan, &paths, mode, events)?;
+
+    if parsed.json {
+        // Events were teed to stderr as they arrived; stdout is only the doc.
+        println!("{}", json::to_string(&run_json(&outcome, &paths)));
+        return Ok(outcome.exit_code as u8);
+    }
+
+    match mode {
+        hapsim_run::Mode::ConfigOnly => {
+            print!("{}", outcome.conf_text);
+            println!("HAPSIM-CONFIG-OK {}", outcome.plan.launcher_conf.display());
+        }
+        hapsim_run::Mode::DryRun => {
+            print!("{}", outcome.plan.render_text());
+            let engine = paths.engine_binary();
+            println!(
+                "engine        {} ({})",
+                engine.display(),
+                if engine.is_file() {
+                    "found"
+                } else {
+                    "not built yet"
+                }
+            );
+            println!(
+                "HAPSIM-DRY-RUN-OK instance={} conf={}",
+                outcome.plan.instance,
+                outcome.plan.launcher_conf.display()
+            );
+        }
+        hapsim_run::Mode::Launch => {
+            println!(
+                "HAPSIM-RUN exit status={} instance={} conf={}",
+                outcome.exit_code,
+                outcome.plan.instance,
+                outcome.plan.launcher_conf.display()
+            );
+        }
+    }
+    Ok(outcome.exit_code as u8)
+}
+
+fn run_json(outcome: &hapsim_run::Outcome, paths: &LaunchPaths) -> Json {
+    let plan: &Plan = &outcome.plan;
+    let mut root = match plan.to_json() {
+        Json::Obj(map) => map,
+        other => {
+            let mut map = std::collections::BTreeMap::new();
+            map.insert("plan".to_string(), other);
+            map
+        }
+    };
+    root.insert(
+        "mode".into(),
+        Json::Str(
+            match outcome.mode {
+                hapsim_run::Mode::ConfigOnly => "config-only",
+                hapsim_run::Mode::DryRun => "dry-run",
+                hapsim_run::Mode::Launch => "launch",
+            }
+            .into(),
+        ),
+    );
+    root.insert("exitCode".into(), Json::Num(outcome.exit_code as f64));
+    root.insert(
+        "engine".into(),
+        Json::Str(paths.engine_binary().display().to_string()),
+    );
+    root.insert(
+        "engineArgs".into(),
+        Json::Arr(plan.engine_args().into_iter().map(Json::Str).collect()),
+    );
+    root.entry("schemaVersion".into())
+        .or_insert(Json::Num(1.0));
+    if outcome.mode == hapsim_run::Mode::ConfigOnly {
+        root.insert(
+            "launcherConfText".into(),
+            Json::Str(outcome.conf_text.clone()),
+        );
+    }
+    if outcome.mode == hapsim_run::Mode::Launch {
+        // Already streamed to stderr; keep the whole event text in the doc.
+        root.insert(
+            "engineStdout".into(),
+            Json::Str(outcome.engine_stdout.clone()),
+        );
+    }
+    Json::Obj(root)
+}

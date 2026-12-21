@@ -1,0 +1,33 @@
+# Rust build output
+target/
+**/target/
+
+# Extracted emulator sysroots, local toolchain and probe scratch
+.work/
+**/.work/
+
+# C engine and spike build outputs
+native/engine/out/
+**/native/engine/out/
+out/
+**/out/
+
+# Compiled artifacts
+*.o
+*.so
+*.a
+*.rlib
+*.rmeta
+*.dylib
+
+# Runtime artifacts
+**/control.sock
+*.sock
+**/*.lock
+!Cargo.lock
+!**/Cargo.lock
+**/log.txt
+
+# Python bytecode
+__pycache__/
+*.pyc

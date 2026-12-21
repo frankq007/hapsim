@@ -1,0 +1,1504 @@
+# hapsim 设计规格
+
+> 版本：0.1 设计稿
+> 日期：2026-12-18
+> 依据：`../apksim-analysis-report.md`
+> 定位：HarmonyOS / OpenHarmony 的 **单 HAP、单进程、无 VM 的应用运行时**
+> 目标平台：Linux x86_64（后续 macOS arm64）
+
+---
+
+## 0. 一页纸总结
+
+hapsim 复刻 apksim 的产品形态，但把 Android 技术栈替换为 OpenHarmony 技术栈：
+
+| apksim | hapsim |
+|---|---|
+| Rust CLI + `apksim_engine`（C++） | Rust CLI + `hapsim_engine`（C++） |
+| 宿主 ART（`libart.so`） | 宿主方舟运行时（`libark_jsruntime.so`） |
+| `framework.jar` + `droidsim-bootstrap.jar` | OpenHarmony SDK 的 ets/abc + `hapsim-bootstrap.abc` |
+| HWUI + Skia → EGL → SDL2 | ArkUI（ace_engine）+ RenderService → EGL → SDL2 |
+| 进程内伪 Android 系统服务（264 个） | 进程内伪 System Ability（SA） |
+| `IServiceManager` / `BinderProxy` 别名 | `SystemAbilityManager` / 本地 `IRemoteObject` |
+| ActivityThread / ActivityTasks | AbilityRuntime / `AbilityHost`（UIAbility 生命周期） |
+| PackageManager / ApkInstaller | BundleManager / `HapInstaller` |
+| `DROIDSIM-RUN` 事件 | `HAPSIM-RUN` 事件 |
+| `adbd` | `hdc` 兼容守护进程 |
+| `~/.apksim/run/<instance>` | `~/.hapsim/run/<instance>` |
+| 706 MB pack | 预计 400–900 MB pack（取决于宿主 sysroot 与 ArkWeb） |
+
+**核心原则：不写“鸿蒙模拟器”，只写“宿主运行时 + 伪系统 + HAP 引导”。**
+
+---
+
+## 1. 目标与非目标
+
+### 1.1 目标
+
+1. 在无 KVM、无 OpenHarmony 内核、无设备的 Linux x86_64 主机上，
+   直接用**一个进程**运行一个真实 HAP（Stage 模型、ArkTS/ArkUI）。
+2. 启动到首帧为秒级；支持 headless；支持 CI/agent 零交互。
+3. 提供确定性的退出码、结构化事件流、JSON UI 树、截图、输入注入。
+4. 支持安装/卸载/多实例沙箱/设备 profile/运行时环境注入。
+5. 对 agent 暴露能力边界（哪些 SA 是真实现、哪些是空壳、哪些调用未实现）。
+6. 让现成 HarmonyOS 工具链尽量零改造复用：
+   `hdc shell aa start`、`hdc install`、`hdc file send/recv`、
+   `uitest dumpLayout`、`uitest uiInput`（分阶段）。
+
+### 1.2 非目标
+
+1. 不是 OpenHarmony 模拟器/虚拟机，不运行内核、init、systemd、appspawn 全链路。
+2. 不提供桌面（Launcher）、SystemUI、多应用/多任务生态。
+3. 不提供真实分布式软总线、跨设备流转、真实 HMS/AGC 云服务。
+4. 不提供真实 SELinux/权限隔离/设备认证/安全启动。
+5. 不支持 ARM/32 位 HAP（除非宿主 ABI 匹配）。
+6. 不支持设备驱动级能力（真实相机、电话、NFC、蓝牙、UWB 等）。
+7. 不承诺性能/功耗/安全结论可迁移到真机。
+
+---
+
+## 2. 设计原则
+
+1. **最大化复用真实框架**
+   - 复用宿主编译的 ArkCompiler/ArkTS 运行时、ArkUI/ace_engine、
+     AbilityRuntime、BundleFramework、RenderService、Minikin/Skia、ICU、hilog。
+   - 只重写“设备相关”的薄层：伪 SA、窗口宿主、输入宿主、安装器、控制面。
+2. **进程内伪系统**
+   - 不启动 samgr 守护进程；用 `SamgrHost` 在进程内注册 SA 代理。
+   - 不实现真实 IPC 传输；`IRemoteObject::SendRequest` 直接分派到本地 stub。
+3. **配置驱动的引导**
+   - CLI 生成 `launcher.conf`；C++ engine 只做“读配置 → 建实例 → 载运行时 → 调入口”。
+   - 与 apksim 的 launcher.conf 同构，便于对照与排障。
+4. **agent-first 接口**
+   - 事件流、退出码、JSON 观测面、能力报告从第一版就设计进去，而不是事后加。
+5. **边界诚实**
+   - 所有未实现入口统一打 `HAPSIM-UNIMPL`；
+   - `capabilities`/`--trace-sa` 明确列出空壳服务与默认返回值。
+6. **可分发**
+   - Rust CLI 零外部依赖；宿主库/abc/sysroot 打包为版本化 pack；
+   - 通过 DevEco/ohpm/CLI 按需下载，SHA-256 校验。
+
+---
+
+## 3. 与 apksim 的功能映射
+
+| apksim 能力 | hapsim 实现 | 复用方式 | 置信度 |
+|---|---|---|---|
+| `droidsim <apk>` 直接跑 | `hapsim <hap>` | HAP 预检 + 安装 + 引导 | 高 |
+| 入口 Activity 解析 | `module.json5` 的 `mainElement`/`abilities`/`skills` 解析 | Rust 解析 | 高 |
+| 设备 profile | JSON profile → `const.product.*`/`const.hapsim.*` 参数 | 同构 | 高 |
+| 实例沙箱 | `~/.hapsim/run/<instance>` | 同构 | 高 |
+| 进程内伪服务 | `SamgrHost` + 本地 `IRemoteObject` | 新实现，模式同构 | 中高 |
+| ART 直接跑 dex | ArkVM 直接跑 abc | 宿主 ArkVM | 高（前提是 host 构建） |
+| 原生 so `dlopen` | 宿主 x86_64 HAP 的 `libs/x86_64/*.so` | NDK 垫片 | 中 |
+| HWUI → EGL → SDL2 | ArkUI/RenderService → EGL → SDL2 | host ace_engine | 中高 |
+| `ctl dump-views` | ArkUI Inspector JSON | 新实现 + 可选 uitest | 中高 |
+| `ctl input` | WindowManager 输入注入 / uitest uiInput | 新实现 | 高 |
+| `adbd` | `hdc` 兼容端点 | 复用 OpenHarmony hdc 协议/源码 | 中 |
+| `DROIDSIM-RUN` | `HAPSIM-RUN` | 同构 | 高 |
+| `--trace-services` | `--trace-sa` + UNIMPL 报告 | 同构 | 高 |
+| WebView | ArkWeb（可选大包） | host ArkWeb | 中低 |
+| 插桩 `am instrument` | `uitest` / `aa test` 兼容 | 分阶段 | 中 |
+
+---
+
+## 4. 总体架构
+
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│ ① DevEco CLI / ohpm / 独立二进制                                       │
+│    薄包装：定位 pack → 校验平台 → exec lib/hapsim/tools/hapsim        │
+├──────────────────────────────────────────────────────────────────────┤
+│ ② hapsim CLI（Rust，零外部依赖）                                      │
+│    crates: hapsim(cli/run/plan/pm/instances)、launch(conf)、           │
+│    hapinfo(module.json5/pack.info/preflight/unpack)、zip、json5、      │
+│    sha256、regex、shlex、ctl(client/cmds)、hdc(daemon/transport/       │
+│    shell/sync/cmd)、profile、instrument、dscore                       │
+├──────────────────────────────────────────────────────────────────────┤
+│ ③ hapsim_engine（C++）                                                │
+│    launcher.cc：解析 conf、实例树、参数存储、控制 socket、             │
+│    dlopen 宿主运行时、创建 ArkVM、调用 Bootstrap、崩溃看门狗、         │
+│    hilog 环形缓冲、SA 调用 trace                                     │
+│    presenter.cc：SDL2 窗口、输入、剪贴板、vsync                       │
+├──────────────────────────────────────────────────────────────────────┤
+│ ④ hapsim-bootstrap.abc（ArkTS 伪框架）                                │
+│    com.hapsim.Bootstrap：安装伪 SA、BundleDb、ParamStore、            │
+│    AbilityHost、WindowHost、InputHost、ImeHost、NetHost、AudioHost、  │
+│    ControlServer、Inspector、AppRunner                               │
+├──────────────────────────────────────────────────────────────────────┤
+│ ⑤ 宿主运行时层（取自 HarmonyOS 模拟器镜像，OHOS musl x86_64）          │
+│    libark_jsruntime.so（方舟 VM，platformsdk）                         │
+│    libace_compatible.z.so（ArkUI；libace_ndk.z.so / libace_napi）      │
+│    libruntime.z.so + libappkit_native.z.so + libabilityms.z.so         │
+│    （AbilityRuntime / 应用框架；ndk/libability_runtime.so 仅 NDK 面）  │
+│    libappexecfwk_{base,core}.z.so（BundleManager 客户端/数据库）       │
+│    libwm.z.so / librender_service_client.z.so（窗口/渲染）             │
+│    libipc_single.z.so（libipc_core.z.so 是其别名）/ libsamgr_proxy.z.so│
+│    libhilog.so / libbegetutil.z.so（param）/ libresourcemanager.z.so   │
+│    lib2d_graphics + Skia（CPU 光栅，P0.6 已验证）                      │
+│    libEGL.so / libGLESv3.so（镜像 GLES 依赖模拟器专用设备，可选）       │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+数据面：
+
+```
+HAP (zip)
+ ├── module.json5 / pack.info
+ ├── ets/modules.abc          → ArkVM
+ ├── resources.index          → ResourceManager
+ ├── resources/…              → 资源
+ └── libs/x86_64/*.so         → dlopen（NDK 垫片）
+```
+
+实例面：
+
+```
+~/.hapsim/run/<instance>/{data,bundles,cache,storage,sdcard,mnt,
+                          launcher.conf,control.sock,persist.para}
+```
+
+---
+
+## 5. 引导链
+
+### Step 0 — 入口
+
+```bash
+hapsim <hap> [options] [-- want-params]
+hapsim run <bundleName> [options] [-- want-params]
+```
+
+CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
+校验平台（Linux x86_64 / macOS arm64），然后进入 Rust 逻辑。
+
+### Step 1 — HAP 预检（Rust）
+
+`hapinfo` 解析 ZIP 中的：
+
+- `module.json5`：`app.bundleName`、`module.name`、`module.type`、
+  `deviceTypes`、`abilities[]`、`extensionAbilities[]`、`mainElement`、
+  `srcEntry`、`requestPermissions`、`apiVersion/targetAPIVersion/minAPIVersion`、
+  `compileSdkVersion`、`dependencies`、`libs`；
+- `pack.info`（如有）：`summary.app.bundleName`、`modules[].distro.moduleName`；
+- `resources.index`：资源表头与版本；
+- `libs/<abi>/*.so`：ABI 列表、`DT_NEEDED` 依赖；
+- 签名块（可选校验）：`HapSignature`/profile 摘要。
+
+预检输出结构化 `PreflightReport`，对错误给出**可操作的修复建议**
+（例如 “HAP 只包含 arm64-v8a，请构建 x86_64 版本”）。
+
+### Step 2 — 安装/暂存
+
+- 若未安装或 HAP 变化：解压到
+  `data/bundles/<bundleName>/<moduleName>-<hash>/base.hap`；
+- 写 `bundle.json` 包数据库（bundle/module/ability/permission/versionCode）；
+- 原生库解压到 `data/app/<bundle>-<hash>/lib/x86_64/`；
+- 可选 `ElfFixup`（处理 RELR/RELA）；
+- 若签名验证开启，调用 `hap-sign-tool` 或 Rust 侧 p7b/摘要校验。
+
+### Step 3 — 生成 launcher.conf
+
+`launch/conf.rs` 写出：
+
+```ini
+var.H = .../hapsim/host
+var.SYSROOT = .../hapsim/sysroot
+
+ark_lib        = ${H}/lib64/platformsdk/libark_jsruntime.so
+ui_lib         = ${H}/lib64/platformsdk/libace_compatible.z.so
+ability_lib    = ${H}/lib64/platformsdk/libruntime.z.so
+                 ${H}/lib64/platformsdk/libappkit_native.z.so
+                 ${H}/lib64/platformsdk/libabilityms.z.so
+bundle_lib     = ${H}/lib64/platformsdk/libappexecfwk_core.z.so
+window_lib     = ${H}/lib64/libwm.z.so
+                 ${H}/lib64/librender_service_client.z.so
+samgr_lib      = ${H}/lib64/hapsim/libsamgr_proxy.z.so  # 同 SONAME shim
+
+instance_root = /home/<user>/.hapsim/run
+instance      = <name>
+
+env = OHOS_SYSROOT=${SYSROOT}
+# shim 必须排在镜像目录之前：同 SONAME 文件先命中 shim。
+env = LD_LIBRARY_PATH=${H}/lib64/hapsim:${H}/lib64:${H}/lib64/platformsdk
+env = HAPSIM_LOG_TAGS=*:w
+
+# boot_abc: 不设置。镜像的 etsstdlib.abc 是 ArkTS 静态 1.2，1.1 运行时拒绝；
+# 1.1 内建对象已编译在 libark_jsruntime.so 内（见 RUNTIME-FROM-IMAGE.md §4.5）。
+classpath_abc  = ${SYSROOT}/system/framework/hapsim-bootstrap.abc
+main_module    = com.hapsim.Bootstrap
+main_function  = main
+
+native_modules = com.hapsim.HostWindow,com.hapsim.HostIme,com.hapsim.HostAudio,
+                 com.hapsim.HostNetwork,com.hapsim.LogBuffer,com.hapsim.ControlServer
+
+param_file = ${SYSROOT}/system/etc/param/system.para
+param_file = ${SYSROOT}/etc/hapsim.para
+param = const.product.devicetype=phone
+param = const.product.model=hapsim Phone
+param = const.ohos.apiversion=<sdk-api>
+param = const.product.cpu.abilist=x86_64
+param = const.hapsim=1
+param = const.hapsim.instance=<name>
+param = const.hapsim.display.size=1080x2400
+param = const.hapsim.display.density=420
+param = const.hapsim.locale=en-US
+param = const.hapsim.colorMode=light
+param = const.hapsim.fontScale=1.0
+param = const.hapsim.sensors=accelerometer,gyroscope,light
+param = const.hapsim.location.fix=37.4220,-122.0841,10,5
+param = const.hapsim.camera=none
+
+anr_timeout_ms = 5000
+jdwp = off
+trace_sa = off
+```
+
+### Step 4 — engine 初始化
+
+`hapsim_engine`：
+
+1. `initProcessSignals()`；
+2. 自 re-exec（`HAPSIM_ENGINE_REEXEC=1`）清环境；
+3. 解析 conf（`var.*` 替换、`env`、`param`、路径）；
+4. `createInstance()`：建目录树与符号链接（`storage/emulated/0`、
+   `sdcard`、`mnt/expand`、`data/param` 等）；
+5. `seedParams()`：按 `param_file` → `param` → `persist.para` 顺序灌参数，
+   推导 `const.product.*`、`const.ohos.apiversion`、`const.hapsim.*`；
+6. 绑定 `control.sock`，启动 `controlLoop`；
+7. 安装崩溃看门狗与 hilog 环形缓冲。
+
+### Step 5 — 载入宿主运行时
+
+engine `dlopen`：
+
+- `libark_jsruntime.so`（ArkVM，`platformsdk/`）；
+- `libace_compatible.z.so`（ArkUI；`libace_ndk.z.so` / `libace_napi.z.so` 为 NAPI 面）；
+- `libruntime.z.so` + `libappkit_native.z.so` + `libabilityms.z.so`
+  （AbilityRuntime / 应用框架；`ndk/libability_runtime.so` 只是 NDK 封装）；
+- `libappexecfwk_base.z.so` / `libappexecfwk_core.z.so`（BundleManager）；
+- `libwm.z.so` / `librender_service_client.z.so`（窗口/渲染）；
+- `libsamgr_proxy.z.so` / `libipc_single.z.so`（**同 SONAME 的 native shim**，
+  返回本地 SA/IPC）。`LD_LIBRARY_PATH` 中 `hapsim/` 必须排在镜像目录之前。
+
+注意：`libruntime.z.so` 直接依赖 `libsamgr_proxy.z.so`、`libipc_single.z.so`；
+`libappkit_native.z.so` 直接依赖 `libabilityms.z.so`、`libapp_manager.z.so`。
+这些调用发生在 native 层，纯 ArkTS 的 `com.hapsim.SamgrHost` 无法拦到。
+因此 shim 必须先于运行时注入：同名 SONAME 覆盖（放在 `LD_LIBRARY_PATH` 前部）、
+`LD_PRELOAD`，或构建期重新链接。P3/P5 的第一步就是这条 ELF 注入链。
+
+engine 解析导出符号（`dlsym`）：
+`OHOS::ArkCompiler::JSNApi::CreateJsVM`、
+`OHOS::AbilityRuntime::AbilityRuntime` 初始化入口、
+`OHOS::Ace::Platform::AcePlatform` 初始化入口、
+`OHOS::Rosen::WindowManager` 初始化入口。
+具体符号随 host 构建版本变化，需在 `runtime-shim/runtime_api.h` 中做 ABI 适配层。
+
+### Step 6 — 创建 ArkVM 并执行 bootstrap
+
+- ArkVM 标准库：**不加载**镜像的 `etsstdlib.abc`（静态 1.2 格式，1.1 运行时拒绝）；
+  1.1 内建对象已编译在 `libark_jsruntime.so` 内；
+- 以 `classpath_abc` 为入口，执行 `com.hapsim.Bootstrap.main(args)`；
+- `args` 由 CLI 传入：`--instance`、`--bundle`、`--ability`、`--headless`、
+  `--timeout`、`--renderer`、`--audio`、want 参数等；
+- `HostWindow`/`HostIme`/`HostAudio`/`HostNetwork`/`LogBuffer`/`ControlServer`
+  的 NAPI 模块在这一步注册。
+
+### Step 7 — Bootstrap 安装伪系统
+
+`com.hapsim.Bootstrap.main` 顺序：
+
+```
+1. ParamStore.init()
+2. SamgrHost.install()        // 注册 SystemAbilityManager 的本地实现
+3. FakeSAs.install()          // 53 个手写 SA + N 个空壳
+4. BundleDb.open()            // 读/写 bundle.json
+5. AbilityHost.init()         // 初始化 AbilityRuntime 的宿主钩子
+6. WindowHost.init()          // 创建宿主 Surface / DisplayInfo
+7. InputHost.init()           // 输入通道
+8. ImeHost.init()             // 宿主 IME
+9. NetHost/AudioHost.init()   // 宿主网络/音频
+10. ControlServer.start()     // 控制 socket 命令分发
+11. Inspector.init()          // ArkUI 树导出
+12. AppRunner.run(args)       // 解析入口 → 加载 HAP abc → 启动 UIAbility
+```
+
+### Step 8 — AppRunner 启动 HAP
+
+1. 从 `bundle.json`/`module.json5` 解析 `mainElement`、`abilities[]`、
+   `srcEntry`、`pages`；
+2. 用 ArkVM 的模块加载器加载 `ets/modules.abc`，注册
+   `@bundle:<bundleName>/<moduleName>/...` 模块记录；
+3. 创建 `AbilityStage`（`module.json5.srcEntry` 对应类）；
+4. 找到入口 `UIAbility`（`mainElement` 或 `--ability`），
+   构造 `Want`（bundleName/abilityName/parameters）；
+5. 通过宿主 `AbilityHost` 调用：
+   `onCreate(want, launchParam)` →
+   `onWindowStageCreate(windowStage)` →
+   `windowStage.loadContent(page)` →
+   `onForeground()`；
+6. 事件：`HAPSIM-RUN ability-launched`/`ability-resumed`。
+
+### Step 9 — 窗口、布局、首帧
+
+```
+UIAbility.loadContent(page)
+  → ArkUI 声明式组件树（ace_engine）
+    → 布局（FlushBuild/FlushLayout）
+      → 绘制录制（RSRecordCmdUtils/RecordingCanvas）
+        → CPU Skia surface（P0.6 已验证）
+          → PNG / dump-views（headless 控制面）
+          → 可选：EGL surface → 窗口 presenter
+```
+
+`WindowHost` 提供：
+- `DisplayInfo`（width/height/density/refreshRate/rotation/insets）；
+- `WindowState`（frame、visibility、focused、systemBars）；
+- `Surface`（默认 CPU Skia 离屏；EGL/GLES 仅在模拟器设备存在时可选）；
+- `vsync`（timerfd 60Hz；无窗口时不呈现）；
+- 输入通道（pointer/key/IME）。
+
+事件：`HAPSIM-RUN window-first-frame width= height= frame_ms=`。
+
+### Step 10 — 控制面与退出
+
+- `control.sock` 命令由 `ControlServer` 在 UI 线程执行；
+- `--timeout` 到点 `exitNow(124)`；
+- `HapsimWatchdog` 检测 UI 线程无响应 → exit 3；
+- 未捕获异常/ArkVM crash → exit 1；
+- `ctl quit` → finish 所有 ability → exit 0；
+- 预检/安装/启动失败 → exit 2。
+
+---
+
+## 6. 目录结构
+
+### 6.1 源码仓库
+
+```
+hapsim/
+├── Cargo.toml                         workspace
+├── crates/
+│   ├── hapsim-cli/                    CLI 解析、help、completion
+│   ├── hapsim-run/                    run 流程编排
+│   ├── hapsim-plan/                   启动计划（profile/instance/ability）
+│   ├── hapsim-pm/                     install/uninstall/list/reset
+│   ├── hapsim-instances/              实例枚举/锁/大小/running
+│   ├── hapsim-hapinfo/                module.json5/pack.info/preflight/unpack
+│   ├── hapsim-launch/                 launcher.conf 生成
+│   ├── hapsim-profile/                profile 解析/参数生成
+│   ├── hapsim-ctl/                    control.sock 客户端
+│   ├── hapsim-hdc/                    hdc 兼容端点
+│   ├── hapsim-instrument/             uitest/aa test 兼容
+│   ├── hapsim-json5/                  JSON5 解析（module.json5）
+│   ├── hapsim-zip/                    HAP 解包
+│   ├── hapsim-sha256/
+│   ├── hapsim-regex/                  预检用轻量正则
+│   ├── hapsim-shlex/
+│   └── hapsim-dscore/                 终端/进程/格式化基础库
+├── native/
+│   ├── engine/                        hapsim_engine（launcher.cc）
+│   ├── ability-host/                  AbilityRuntime 宿主钩子（镜像运行时）
+│   ├── presenter/                     离屏 CPU 帧/输入/vsync（窗口后端可选）
+│   ├── logbuf/                        hilog 环形缓冲/crash report
+│   ├── runtime-shim/                  ABI 适配层 + host runtime 初始化
+│   ├── samgr-shim/                    libsamgr_proxy.z.so（同 SONAME，本地 SA 注册）
+│   ├── nativeloader/                  HAP so 加载/符号解析
+│   ├── param/                         param store（host）
+│   └── inspector/                     ArkUI 树导出 NAPI
+├── arkts/
+│   ├── bootstrap/                     com.hapsim.Bootstrap
+│   ├── fakesa/                        伪 SA 实现
+│   ├── ability-host/                  AbilityRuntime 宿主钩子
+│   ├── bundle-host/                   BundleDb/HapInstaller
+│   ├── window-host/                   WindowHost/Display/Surface
+│   ├── input-host/                    Pointer/Key/IME
+│   ├── net-host/                      宿主网络
+│   ├── audio-host/                    宿主音频
+│   ├── control-server/                ControlServer/ViewDumper/Dumpsys
+│   └── inspector/                     ArkUI Inspector JSON
+├── sysroot/                           宿主可用的 OpenHarmony 最小系统
+│   ├── system/ark/                    （空；1.1 内建对象在 libark_jsruntime）
+│   ├── system/framework/              hapsim-bootstrap.abc、资源
+│   ├── system/fonts/                  字体
+│   ├── system/etc/param/              系统参数
+│   └── etc/hapsim.para                设备身份/宿主覆盖
+├── config/profiles/                   设备 profile
+├── webview/                           ArkWeb（可选大包）
+├── launcher/                          graphics/UI native 注册清单
+├── docs/
+│   ├── USAGE.md
+│   ├── ARCHITECTURE.md
+│   ├── CONTROL.md
+│   ├── FILESYSTEM.md
+│   ├── PROPERTIES.md
+│   ├── HDC.md
+│   ├── ABILITIES.md
+│   ├── ARKUI.md
+│   └── LIMITS.md
+└── tests/
+    ├── unit/
+    ├── integration/
+    └── fixtures/                      最小 HAP
+```
+
+**P1–P3 已落地（2026-12-21）**：`crates/hapsim-{dscore,profile,plan,launch,run,cli}`、
+`native/engine/`（conf 解析、实例/param、host/OHOS 双构建）、
+`arkts/bootstrap/`（53 个伪 SA）、`config/profiles/`、
+`tests/integration/{p1,p3,run-all}.sh`。P0–P0.6 的验证代码存放在
+`spikes/{p0,p06}/`，不参与产品构建；其余 crate、`sysroot/` 与 native
+samgr/ipc shim 仍为 P4+ 目标。
+
+### 6.2 分发包（pack）
+
+```
+hapsim/                                总大小目标 ≤ 900 MB
+├── bin/hapsim -> ../lib/hapsim/tools/hapsim
+└── lib/hapsim/
+    ├── DIST                           version/tag/api/sdk
+    ├── config/
+    │   ├── device.json -> profiles/phone.json
+    │   └── profiles/{phone,phone-small,foldable,tablet,tv,wear,car,2in1}.json
+    ├── host/
+    │   ├── bin/hapsim_engine
+    │   ├── lib64/                     宿主运行时库（实际镜像名）
+    │   │   ├── libark_jsruntime.so（platformsdk）
+    │   │   ├── libace_compatible.z.so / libace_ndk.z.so / libace_napi.z.so
+    │   │   ├── libruntime.z.so / libappkit_native.z.so / libabilityms.z.so
+    │   │   ├── libappexecfwk_base.z.so / libappexecfwk_core.z.so
+    │   │   ├── libwm.z.so / librender_service_client.z.so
+    │   │   ├── libdrawing_*.so / libpixelmap*.so / libimage_*.so
+    │   │   ├── libhilog.so / libbegetutil.z.so / libresourcemanager.z.so
+    │   │   ├── libicu* / libskia_canvaskit.z.so / libsqlite.z.so
+    │   │   └── libSDL2-2.0.so.0（OHOS musl 交叉编译）
+    │   │   # 以上按 family 列示意；实际清单由闭包生成 manifest（见下），
+    │   │   # 并保留镜像目录结构，不能扁平化：ArkUI 闭包 440 文件中有
+    │   │   # 51 组重复 basename，扁平打包会破坏 soname/符号链接语义。
+    │   ├── lib64/hapsim/
+    │   │   ├── libhap_runtime.so      runtime 初始化/NAPI 注册
+    │   │   ├── libsamgr_proxy.z.so    同 SONAME shim：本地 SA 注册
+    │   │   ├── libipc_single.z.so     同 SONAME shim：本地 IPC
+    │   │   ├── libhapsim_props.so     param store
+    │   │   └── ndk/                   OHOS NDK 垫片
+    │   │       ├── libc.so / libm.so / libdl.so / libpthread.so
+    │   │       ├── libEGL.so / libGLESv3.so / libnative_window.so
+    │   │       ├── libace_napi.z.so / libace_ndk.z.so
+    │   │       ├── libhilog_ndk.z.so / libohaudio.so
+    │   │       └── libvulkan.so（stub）
+    │   └── usr/share/zoneinfo
+    ├── sysroot/
+    │   ├── system/ark/                 （空；1.1 不加载镜像 etsstdlib）
+    │   ├── system/framework/{hapsim-bootstrap.abc, resources.index,...}
+    │   ├── system/fonts/
+    │   ├── system/etc/{param/, fonts/, ...}
+    │   └── etc/hapsim.para
+    ├── launcher/ui-native-classes.txt
+    ├── tools/hapsim                   Rust CLI
+    └── webview/arkweb.hap             可选
+```
+
+### 6.3 运行时实例
+
+```
+~/.hapsim/run/<instance>/
+├── launcher.conf
+├── .lock
+├── control.sock
+├── persist.para
+├── cache/
+├── data/
+│   ├── bundles/<bundle>/<module>-<hash>/base.hap
+│   ├── bundles/<bundle>/bundle.json
+│   ├── app/<bundle>-<hash>/lib/x86_64/*.so
+│   ├── app/el2/<user>/base/<bundle>/        （应用私有数据）
+│   ├── storage/el2/<user>/base/<bundle>/
+│   ├── param/persist.para
+│   └── log/
+├── sdcard/                                 （Download/DCIM/...）
+├── storage/emulated/0 -> ../sdcard
+├── storage/self/primary -> ../sdcard
+└── mnt/expand/
+```
+
+与 apksim 的差异：
+- 用 `bundles/` 而不是 `app/<pkg>-<hash>/base.apk`，符合 HAP/module 语义；
+- 用 `el2`（HarmonyOS 应用沙箱目录）语义映射应用私有数据；
+- `persist.para` 代替 `data/property/persistent_properties`。
+
+---
+
+## 7. 模块设计
+
+### 7.1 Rust CLI
+
+| crate | 职责 |
+|---|---|
+| `hapsim-cli` | 顶层命令、help、completion、版本 |
+| `hapsim-run` | 预检→安装→生成 conf→exec engine→等待退出→转发事件 |
+| `hapsim-plan` | profile/instance/ability/want 参数解析，生成启动计划 |
+| `hapsim-pm` | install/uninstall/list/reset/path |
+| `hapsim-instances` | 实例枚举、锁、大小、running（control.sock 存活） |
+| `hapsim-hapinfo` | HAP ZIP 解析、`module.json5`/`pack.info`、签名块、ABI/API 检查 |
+| `hapsim-launch` | launcher.conf 模板/变量替换/env/param 生成 |
+| `hapsim-profile` | 内建 profile、用户 profile、参数派生 |
+| `hapsim-ctl` | Unix socket 客户端、命令格式化、JSON 输出 |
+| `hapsim-hdc` | hdc 端点（transport/shell/sync/install/log） |
+| `hapsim-instrument` | `uitest`/`aa test` 兼容 |
+| 基础库 | `json5`、`zip`、`sha256`、`regex`、`shlex`、`dscore` |
+
+CLI 设计要点：
+- 所有输出默认人类可读；`--json` 输出稳定 schema；
+- 所有失败给可操作建议；
+- `--instance` 缺省为 bundleName；若同名实例正在运行，则自动派生
+  `<bundleName>-2`、`-3`…（避免共享 launcher.conf/control.sock/.lock）；
+- 事件流写 stdout；日志写 stderr（便于 agent 解析）。
+
+### 7.2 C++ engine
+
+| 模块 | 职责 |
+|---|---|
+| `launcher.c` | 配置解析、实例创建、参数灌入、运行时 dlopen、ArkVM 创建、Bootstrap 调用（P1–P3 为 C；presenter/runtime-shim 接 C++ ABI 时再拆分） |
+| `controlLoop` | Unix socket、命令转发、响应回写 |
+| `logbuf` | hilog 环形缓冲（默认 2 万行）、crash report、`logcat` 请求 |
+| `presenter` | 离屏 CPU 帧（Rosen 录制 + Skia 回放，P0.6 已验证）、输入、剪贴板、vsync；窗口后端可选（SDL2 需 musl 交叉编译） |
+| `runtime-shim` | 对宿主 OpenHarmony 库的 ABI 适配（不同 SDK 版本符号可能变化） |
+| `inspector` | ArkUI 树遍历的 native 侧辅助（Node 指针/属性读取） |
+
+设计约束：
+- engine 不直接理解 HAP；只理解 `launcher.conf` 与 `args`；
+- 所有平台差异集中到 `runtime-shim`；
+- 所有未实现/版本不匹配统一 `die(2, ...)` 并输出可操作错误。
+
+### 7.3 host runtime 初始化（runtime-shim）
+
+`runtime_api.h` 定义一组稳定接口：
+
+```cpp
+struct HapsimRuntimeConfig {
+  const char* sysroot;
+  /* 无 boot_abc：1.1 内建对象在 libark_jsruntime 内，镜像 etsstdlib 不兼容 */
+  const char* classpath_abc;
+  const char* main_module;
+  const char* main_function;
+  const char* instance_dir;
+  const char* native_modules;   // 逗号分隔
+  const char* vm_options;       // 换行分隔
+  bool        jit;
+  int         api_version;
+  void*       display;          // DisplayInfo
+  void*       callbacks;        // log/input/clipboard/vsync
+};
+
+int hapsim_runtime_start(const HapsimRuntimeConfig*);
+int hapsim_runtime_shutdown();
+const char* hapsim_runtime_api_version();
+```
+
+实现策略（按工程量从低到高）：
+
+0. **模拟器镜像运行时（当前选型，P0/P0.5 已验证）**
+   直接使用 Huawei HarmonyOS 模拟器镜像里的 x86_64 用户态作为宿主运行时：
+   `system.img`/`vendor.img`/`sys_prod.img` 中的 `libark_jsruntime.so`、
+   ArkUI、AbilityRuntime、字体、资源与系统 abc，与目标设备同源。
+   - 镜像为 OHOS musl x86_64，用 `debugfs` 无 root 提取（`tools/image/extract_sysroot.py`）；
+   - `hapsim_engine` 用 OHOS SDK 的 `x86_64-unknown-linux-ohos-clang` 编译，
+     以镜像的 `/system/lib/ld-musl-x86_64.so.1` 为解释器；
+   - 库搜索顺序必须严格采用镜像
+     `/etc/ld-musl-namespace-x86_64.ini` 的 `namespace.default.lib.paths`
+     （`/system/lib64` → `chipset-pub-sdk` → `platformsdk` → … →
+     `chipset-sdk-sp` → `ndk`），否则会拿到同名不同 ABI 的库；
+   - 已验证：`dlopen(libark_jsruntime.so)`、`CreateJSVM`、执行 `.abc`
+     （`print` 输出、死循环超时、未捕获异常 → exit 1）、`DestroyJSVM`；
+     按 `@bundle:` 记录执行 HAP 的 `ets/modules.abc`（fixture 干净通过；
+     真实 HAP 记录执行成功，但缺少 ArkNativeEngine 注入的 `console` 等全局，
+     未捕获异常按设计上报 exit 1），见 `spikes/p0/hap_host.c`、
+     `spikes/p0/selftest-p05.sh`；
+   - 细节与 ABI（`RuntimeOption` 偏移、`std::__h` 字符串布局）见
+     [docs/RUNTIME-FROM-IMAGE.md](docs/RUNTIME-FROM-IMAGE.md)。
+   优点：运行时与真机一致、无须构建 OpenHarmony host；
+   缺点：需要 native shim 补齐 param/hilog/samgr，镜像版本强绑定。
+
+1. **AbilitySimulator-first（预览器路线，降级为对照）**
+   OpenHarmony 源码树中已经存在一套“宿主上跑 HAP abc + 模拟 Ability 生命周期”的
+   实现：`foundation/ability/ability_runtime/frameworks/simulator/`。
+   它包含：
+   - `ability_simulator/src/simulator.cpp`：`SimulatorImpl::Initialize/StartAbility/
+     LoadScript/DispatchStartLifecycle/CreateJsWindowStage`；
+   - `ability_simulator/src/js_runtime.cpp`：ArkVM 初始化、`modules.abc` 加载；
+   - `ability_simulator/src/bundle_parser/*`：`module.json`/`hap_module_info` 解析；
+   - `napi_module/uiability/ability.js`：UIAbility 的 JS 侧桥；
+   - `common/include/options.h`：bundle/module/resource/device/configuration 参数。
+   预览器组件 `ide/tools/previewer` 正是通过这套 simulator 渲染页面。
+   （方案 A）若复用这套 simulator：把它从 `is_mingw || is_mac` 扩展到 Linux，
+   再在外面包一层 hapsim_engine + 伪 SA 层。
+   优点：不需要从零实现 Ability 生命周期与 abc 加载；
+   缺点：simulator 目前只覆盖“页面预览”所需的最小 Ability 语义，
+   需要补 Want 分发、生命周期完整性、控制面、伪 SA。
+   **当前选型是方案 0（镜像运行时），本路线只作行为对照，不在启动链上。**
+
+2. **Previewer window 复用**
+   `foundation/window/window_manager/previewer` 已经支持 Linux
+   （`BUILD.gn`：`if (is_mingw || is_mac || is_linux) ispreview = true`），
+   提供 `WindowImpl`/`WindowScene`/`WindowDisplay`/`VsyncStation` 等 mock。
+   hapsim 的 `WindowHost` 直接复用这套 mock，而不是重写一套窗口系统。
+   `ide/tools/previewer` 的命令行/命名管道/JSON 控制协议也可作为
+   `ControlServer` 的参考实现。
+
+3. **Full host sysroot（长期）**
+   从 OpenHarmony 源码用 host toolchain 构建
+   `arkcompiler/ets_runtime`、`foundation/arkui/ace_engine`、
+   `foundation/ability/ability_runtime`、`foundation/bundlemanager/bundle_framework`、
+   `foundation/graphic/graphic_2d`、`foundation/window/window_manager`、
+   `base/startup/init`（param）、`base/hiviewdfx/hilog`、
+   `foundation/systemabilitymgr/samgr`。
+   优点：生命周期/SA 完整；缺点：工程量大、SDK/abc 版本绑定。
+
+4. 路线收敛：P0–P2 直接基于镜像运行时（方案 0）；P3 起在同一运行时上
+   补 native shim 与伪 SA；AbilitySimulator/previewer（方案 A）只作行为
+   对照，不再位于启动链上。
+
+#### 7.3.1 可复用源码清单（以本机源码树 `/home/frankq/openharmony` 为准）
+
+本机 `build/version.gni` 为：
+
+```gn
+sdk_version = "26.0.0.21"
+api_version = "26"
+release_type = "Beta"
+```
+
+因此 hapsim 的 `DIST` 分两套版本：`sdk=26.0.0.21`、`api=26`（构建工具，
+以 `build/version.gni` 为唯一源）；运行时版本以镜像 manifest 为唯一源
+（`version=7.0.0.130`、`api=26`、`abi=x86_64`、各 image 的 SHA-256）。
+两者必须分别记录，不能互相推导。
+
+| 源路径 | 作用 | Linux 可构建性 | hapsim 用法 |
+|---|---|---|---|
+| `arkcompiler/ets_runtime` | 方舟 VM（`libark_jsruntime`） | 是 | 直接作为运行时 |
+| `arkcompiler/ets_frontend` | `es2abc`/`ark_disasm` | 是（host 工具） | 编译 bootstrap.abc / 校验 app abc |
+| `foundation/arkui/ace_engine` | ArkUI 声明式 UI/布局/绘制 | 是（adapter/preview） | 直接复用 |
+| `foundation/ability/ability_runtime/frameworks/simulator` | Ability 模拟器、abc 加载、JSAbilityContext | **目前仅 mingw/mac** | 方案 A 的移植参考；当前启动链不用 |
+| `foundation/window/window_manager/previewer` | Window/WindowScene/Display/Vsync mock | **是**（`is_mingw \|\| is_mac \|\| is_linux`） | WindowHost 行为参考 |
+| `foundation/graphic/graphic_2d` | Rosen/RenderService/Drawing/PixelMap | 是 | 渲染/截图 |
+| `foundation/bundlemanager/bundle_framework` | BundleManager 服务/数据库 | 部分 | 参考 bundle_parser；主要用 simulator 自带解析 |
+| `base/startup/init` | param（`libbegetutil`） | 是 | ParamStore 参考/复用 |
+| `base/hiviewdfx/hilog` | `libhilog` | 是 | 日志环形缓冲 |
+| `foundation/systemabilitymgr/samgr` | SA 管理/IPC | 是（可替换） | `libsamgr_proxy.z.so` 同 SONAME shim |
+| `foundation/communication/ipc` | `IRemoteObject`/`MessageParcel` | 是 | 本地 IPC 语义 |
+| `developtools/hdc` | hdc 客户端/服务端 | 是 | P10 的 hdc 端点 |
+| `test/uitest` | dumpLayout/uiInput | 是（设备侧） | P14 的兼容后端 |
+| `ide/tools/previewer` | 预览器组件（命名管道/JSON/帧输出） | 是（Linux window mock） | ControlServer/呈现参考 |
+
+关键证据：
+
+- `ability_simulator/BUILD.gn`：
+  `if (is_mingw || is_mac)` 才构建 `ability_simulator_inner`；
+  其 `external_deps` 已包含 `ets_runtime:libark_jsruntime`、
+  `napi:ace_napi`、`previewer:ide_extension`、
+  `resource_management:resmgr_napi_core_preview`、
+  `ace_engine:ace_uicontent`、`window_manager:previewer_window`。
+  **移植到 Linux 的主要工作：** 增加 `is_linux` 分支、
+  提供 Linux `resmgr` 目标、替换 `ARK_DEBUGGER_LIB_PATH` 的平台分支
+  （当前 `#error "Unsupported platform"`）、适配 `postTask`/uv 事件循环。
+- `window_manager/previewer/BUILD.gn`：Linux 已进入 preview 分支，
+  输出 `previewer_window` / `previewer_window_napi`。
+- `simulator.cpp` 的入口参数（`Options`）已经覆盖：
+  `modulePath/resourcePath/assetPath/systemResourcePath/appResourcePath/
+  containerSdkPath/url/language/region/script/themeId/deviceWidth/deviceHeight/
+  isRound/previewPath/configuration/moduleJsonBuffer`，
+  与 hapsim 的 profile/launcher.conf 字段高度同构。
+- `simulator.cpp` 的 `StartAbility` 已经做：
+  `LoadScript(modules.abc)` → `CreateJsWindowStage(windowScene)` →
+  `DispatchStartLifecycle`。hap 的 `AbilityHost` 可以直接包在它外面。
+
+**结论：** 当前第一阶段（方案 0）直接使用模拟器镜像运行时，自身只写
+engine、native shim 与伪 SA 的薄层；Previewer/AbilitySimulator 保留为
+行为对照与差分测试的实现，不再作为“首要移植对象”或启动链的一环。
+
+### 7.4 ArkTS 伪框架（hapsim-bootstrap.abc）
+
+模块划分：
+
+| 模块 | 职责 |
+|---|---|
+| `com.hapsim.Bootstrap` | 入口；按顺序初始化各 Host |
+| `com.hapsim.ParamStore` | 参数读写/监听/persist |
+| `com.hapsim.SamgrHost` | `SystemAbilityManager` 本地实现；SA 注册/查询 |
+| `com.hapsim.FakeSAs` | 53 个手写 SA + 空壳注册 |
+| `com.hapsim.BundleDb` | bundle.json 读写、组件查询 |
+| `com.hapsim.HapInstaller` | HAP 解压/校验/原生库布局（与 Rust 预检互补） |
+| `com.hapsim.AbilityHost` | `AbilityStage`/`UIAbility` 生命周期调度 |
+| `com.hapsim.AppRunner` | 入口解析、Want 构造、启动、退出码 |
+| `com.hapsim.WindowHost` | WindowStage/WindowState/Surface/DisplayInfo |
+| `com.hapsim.InputHost` | Pointer/Key 注入、焦点、触摸模式 |
+| `com.hapsim.ImeHost` | 宿主 IME 组合输入 |
+| `com.hapsim.NetHost` | 宿主网络/HostNetwork |
+| `com.hapsim.AudioHost` | 宿主音频 |
+| `com.hapsim.ControlServer` | ctl 命令分发、UI 线程执行 |
+| `com.hapsim.Inspector` | ArkUI 树导出、组件属性读取 |
+| `com.hapsim.LogBuffer` | hilog 环形缓冲桥 |
+| `com.hapsim.Watchdog` | ANR/超时/崩溃 |
+| `com.hapsim.Quit` | finish-all / exit |
+
+实现语言：ArkTS；编译成 `.abc` 与 app 的 abc 同版本。
+如果 ArkTS 无法直接实现某些系统接口，用 NAPI（C++）实现
+（`HostWindow`/`HostIme`/`HostAudio`/`HostNetwork`/`ControlServer`/`Inspector`）。
+
+### 7.5 伪 System Ability（核心）
+
+#### 7.5.1 注册模型
+
+```
+framework 代码
+  SystemAbilityManagerClient.getInstance().getSystemAbilityManager()
+        ↓
+  SamgrHost（host 实现，替换 libsamgr_proxy）
+        ↓  saId/name → IRemoteObject
+  LocalRemoteObject（实现 IRemoteObject::SendRequest）
+        ↓  MessageParcel 反序列化
+  FakeSA stub（ArkTS 或 C++）
+        ↓  返回结果写入 reply parcel
+  framework 继续执行
+```
+
+关键点：
+- **保留 MessageParcel 编解码**，让 framework 的代理/桩代码路径保持真实；
+- **不跨进程**：`SendRequest` 直接调用本地 stub；
+- **不做权限检查**，但记录调用者（用于 trace）；
+- **未实现方法**：返回默认值 + `HAPSIM-UNIMPL sa=<id> method=<n>`。
+
+#### 7.5.2 首批手写 SA（对标 apksim 的 53 个）
+
+| 域 | SA |
+|---|---|
+| Ability | `ABILITY_MGR_SERVICE_ID`、`ABILITY_MGR_CLIENT_ID`、`APP_MGR_SERVICE_ID` |
+| Bundle | `BUNDLE_MGR_SERVICE_ID`、`BUNDLE_MGR_SERVICE_SYS_ABILITY_ID` |
+| Window | `WINDOW_MANAGER_SERVICE_ID`、`DISPLAY_MANAGER_SERVICE_ID`、`SCREENLOCK_SERVICE_ID` |
+| UI | `ACE_UI_SERVICE_ID`（ArkUI） |
+| 输入 | `MULTIMODAL_INPUT_SERVICE_ID`、`INPUT_METHOD_SYSTEM_ABILITY_ID` |
+| 事件 | `COMMON_EVENT_SERVICE_ID` |
+| 通知 | `NOTIFICATION_SERVICE_ID` |
+| 参数 | `PARAMETER_SERVICE_ID`（常驻 host） |
+| 权限 | `ACCESS_TOKEN_SERVICE_ID`、`PRIVACY_SERVICE_ID` |
+| 包/资源 | `RESOURCE_SCHEDULE_SERVICE_ID`、`RESOURCE_MANAGER_SERVICE_ID`（库内） |
+| 媒体 | `AVSESSION_SERVICE_ID`、`MEDIA_SERVICE_ID`、`AUDIO_POLICY_SERVICE_ID`、`AUDIO_DISTRIBUTED_SERVICE_ID` |
+| 网络 | `NETMANAGER_SERVICE_ID`、`NET_CONN_MANAGER_SERVICE_ID`、`NET_STATS_SERVICE_ID` |
+| 设备 | `DEVICE_INFO_SERVICE_ID`、`SENSOR_SERVICE_ID`、`VIBRATOR_SERVICE_ID`、`POWER_MGR_SERVICE_ID`、`BATTERY_SERVICE_ID`、`THERMAL_SERVICE_ID` |
+| 存储 | `DISTRIBUTED_KV_DATA_SERVICE_ID`（本地）、`STORAGE_MANAGER_SERVICE_ID` |
+| 安全 | `KEYSTORE_SERVICE_ID`、`HUks_SERVICE_ID`（host 适配） |
+| 调试 | `HIDUMPER_SERVICE_ID`、`HIVIEW_FAULTLOGGER_ID` |
+| 分布式 | `DMS_SERVICE_ID`、`DISTRIBUTED_SCHEDULE_SERVICE_ID`（stub） |
+| 其他 | 账号、剪贴板、壁纸、主题、应用市场（stub）等 |
+
+数量目标：**首批 40–60 个手写 + 其余空壳**，与 apksim 的 53+210 结构对齐。
+空壳统一返回默认值，`capabilities`/`trace-sa` 明确标记。
+
+#### 7.5.3 SA trace 与 UNIMPL
+
+- 每次 `SendRequest` 记录：saId、saName、interface、method、调用者、
+  耗时、结果（ok/default/unimpl）；
+- `--trace-sa[=FILE]` 退出时写 TSV + 汇总报告；
+- `HAPSIM-UNIMPL` 日志行由 native 层统一格式；
+- `capabilities --json` 输出每个 SA 的 `hand-written|empty` 与已实现方法数。
+
+### 7.6 Bundle 管理与安装
+
+#### 7.6.1 输入格式
+
+- `.hap`（单个 module）
+- `.app`/多 HAP 目录（entry + feature）
+- 未来支持 `.har`/`.hsp`（共享包）——先标记为 unsupported。
+
+#### 7.6.2 解析
+
+`module.json5`（JSON5）关键字段：
+
+```json5
+{
+  "app": {
+    "bundleName": "com.example.app",
+    "vendor": "example",
+    "versionCode": 1000000,
+    "versionName": "1.0.0",
+    "minAPIVersion": 12,
+    "targetAPIVersion": 26,
+    "apiReleaseType": "Release"
+  },
+  "module": {
+    "name": "entry",
+    "type": "entry",
+    "deviceTypes": ["phone", "tablet", "2in1"],
+    "mainElement": "EntryAbility",
+    "srcEntry": "./ets/entryability/EntryAbility.ets",
+    "pages": "$profile:main_pages",
+    "abilities": [{
+      "name": "EntryAbility",
+      "srcEntry": "./ets/entryability/EntryAbility.ets",
+      "exported": true,
+      "skills": [{ "actions": ["action.system.home"], "entities": ["entity.system.home"] }]
+    }],
+    "requestPermissions": [{ "name": "ohos.permission.INTERNET" }]
+  }
+}
+```
+
+#### 7.6.3 安装
+
+```
+data/bundles/<bundle>/<module>-<sha8>/base.hap
+data/bundles/<bundle>/bundle.json
+data/app/<bundle>-<sha8>/lib/x86_64/*.so
+```
+
+`bundle.json` 记录：bundle/module/ability/extension、versionCode、
+targetAPIVersion、deviceTypes、permissions、installTime、signatureDigest、sourceSha256。
+
+#### 7.6.4 兼容性门禁
+
+- `deviceTypes` 与 profile 的 deviceType 不匹配 → exit 2，给允许值；
+- `minAPIVersion` > SDK API → exit 2；
+- ABI：HAP 只含 `arm64-v8a` 且宿主 x86_64 → exit 2，
+  提示构建 x86_64 HAP / 使用 `libs/x86_64`；
+- `module.type` 非 entry 且无 entry → exit 2；
+- `mainElement` 不存在于 `abilities` → exit 2；
+- 签名：默认不强制；`--verify-signature` 时调用 `hap-sign-tool` 或内置校验。
+
+### 7.7 窗口 / ArkUI / Inspector
+
+#### 7.7.1 窗口模型
+
+`WindowHost` 维护：
+
+```ts
+interface DisplayInfo {
+  id: number;
+  width: number; height: number;        // px
+  densityDpi: number;
+  refreshRate: number;
+  rotation: 0 | 90 | 180 | 270;
+  locale: string;
+  colorMode: 'light' | 'dark';
+  fontScale: number;
+  statusBarHeight: number;
+  navigationBarHeight: number;
+}
+
+interface WindowState {
+  id: number;
+  bundleName: string;
+  abilityName: string;
+  bounds: Rect;
+  visible: boolean;
+  focused: boolean;
+  systemBars: boolean;
+}
+```
+
+与 ArkUI/RenderService 的对接：
+- 创建 host `RSurface`/`Window`；
+- `windowStage.loadContent(page)` 后，ArkUI 的 root node 挂到 surface；
+- presenter 每帧读取 surface 并呈现；
+- `--headless` 时仍渲染到离屏 surface，截图可用。
+
+#### 7.7.2 Inspector
+
+`Inspector.dumpTree()` 输出：
+
+```json
+{
+  "schemaVersion": 1,
+  "display": { "width": 1080, "height": 2400, "densityDpi": 420, "rotation": 0 },
+  "windows": [{
+    "id": 1,
+    "bundleName": "com.example.app",
+    "abilityName": "EntryAbility",
+    "bounds": { "left": 0, "top": 0, "right": 1080, "bottom": 2400 },
+    "focused": true,
+    "nodes": [{
+      "id": "node-1",
+      "type": "Button",
+      "resourceId": "submit_button",
+      "text": "Submit",
+      "description": "",
+      "bounds": { "left": 100, "top": 200, "right": 500, "bottom": 300 },
+      "visible": true,
+      "enabled": true,
+      "clickable": true,
+      "focused": false,
+      "checked": false,
+      "selected": false,
+      "password": false,
+      "children": []
+    }]
+  }]
+}
+```
+
+实现路径优先级：
+1. ArkUI Inspector/ace_engine 的调试接口（若可用）；
+2. 从 root node 遍历 `FrameNode`，读取 layout/props；
+3. 可选接入 OpenHarmony `uitest` 的 `dumpLayout` 作为兼容后端。
+
+#### 7.7.3 截图
+
+- 从 RenderService/PixelMap 读回 BGRA；
+- 编码 PNG（Rust 侧或 native 侧）；
+- `screenshot -` 写 stdout；
+- headless 下仍可用。
+
+### 7.8 输入与 IME
+
+- 触摸：tap/swipe/down/move/up/cancel/scroll/pinch；
+- 按键：BACK/HOME（模拟）、DPAD、ENTER、DEL、字母数字、组合键；
+- 文本：宿主 IME `commitText`、`setComposingText`、`finishComposingText`、
+  `deleteSurroundingText`；
+- 输入注入路径：
+  `presenter`（SDL2）或 `ControlServer` →
+  `InputHost` → `WindowManager`/`MultimodalInput` 本地代理 → ArkUI。
+- `input state`/`input ime` 返回 JSON，供 agent grounding。
+
+### 7.9 媒体 / 网络 / Web
+
+- **音频**：`AudioHost` 基于宿主 SDL2/ALSA/PulseAudio；支持 `auto|host|null`；
+  先实现 PCM 输出与音频焦点，编解码后置。
+- **网络**：`NetHost` 直接使用宿主 socket；`@ohos.net.http`/`socket` 走宿主；
+  `netmanager` SA 返回宿主网卡信息；不做 NAT/虚拟网卡。
+- **Web**：`ArkWeb`（Chromium）作为可选 pack（类似 `webview.apk`）；
+  默认 `--no-webview` 可用；提供 `WebHost` 适配层；
+  单进程、`--jitless` 等参数按需注入。
+- **相机/电话/NFC/蓝牙/UWB**：默认 `none`/空壳；capabilities 明确标记 unsupported。
+
+### 7.10 参数系统
+
+`ParamStore`：
+
+- 加载顺序：`system.para` → `hapsim.para` → `launcher.conf` 的 `param` →
+  `persist.para`；
+- 支持 `ro.*` 只读语义（boot 后写入失败/忽略）；
+- 支持监听（`@ohos.systemParameter`/`param`）；
+- 派生：
+  - `const.product.devicetype`（profile）
+  - `const.product.model`（profile）
+  - `const.ohos.apiversion`（SDK）
+  - `const.product.cpu.abilist=x86_64`
+  - `const.hapsim.*`（实例、显示、locale、colorMode、fontScale、sensors、location）
+- 与 apksim 一样刻意声明“不是模拟器”：
+  - `const.hapsim=1`
+  - 不伪造 `const.product.devicetype=emulator`。
+
+### 7.11 控制面
+
+协议与 apksim 同构：
+
+```
+请求：  <command> [args...]\n
+响应：  OK <payload>\n              或
+        ERR <message>\n
+
+`payload` 为单行 JSON（不嵌入换行），与 apksim 的控制协议一致；
+不做长度前缀，避免同一工具链出现两套 framing。
+```
+
+命令集：
+
+```
+ping
+help
+dump-views                  JSON ArkUI 树
+windows                     JSON 窗口状态
+window                      宿主窗口信息
+layers / vsync / gpu        合成/vsync/GPU 计数
+back
+screenshot [FILE|-]
+input tap|swipe|down|move|up|cancel|scroll|pinch|key|keydown|keyup|text|compose|finish-compose|delete|ime|state
+rotate 0|90|180|270|left|right
+resize W H
+display
+night on|off|auto
+sensor list|get|set NAME VALUE
+location set LAT LON | route FILE | clear
+am start|broadcast|force-stop|instrument
+dumpsys ability|window|bundle|param|power|connectivity|notification|audio|...
+logcat [-s] [-t N] [-f] [TAG:P]
+capabilities                JSON 能力边界
+quit
+```
+
+执行模型：
+- 命令在 ArkUI/UI 线程执行（`onUiThread`），保证视图状态一致；
+- 默认 UI 超时 5 s，超时返回 ERR；
+- 输出统一 UTF-8，JSON 使用稳定 schema。
+
+### 7.12 HDC 兼容端点
+
+目标：让现有 `hdc` 客户端和脚本尽量零改造。
+
+阶段 1（P9）：
+- `hapsim hdc` 子命令，提供 `list targets`、`install`、`file send/recv`、
+  `shell`、`hilog`；
+- 内部复用 control.sock 与 CLI。
+
+阶段 2（P10）：
+- 基于 OpenHarmony `developtools/hdc` 的 host 构建，或 Rust 实现 hdc 传输协议，
+  监听 TCP 端口，注册为 `hapsim-<port>`；
+- 支持 `hdc shell aa start -a EntryAbility -b com.example.app`、
+  `hdc shell uitest dumpLayout -p /data/local/tmp/tree.json`、
+  `hdc install app.hap`；
+- 沙箱路径：`/data/local/tmp`、`/sdcard`。
+
+### 7.13 事件与退出码
+
+事件前缀：`HAPSIM-RUN `，`key=value` 形式，stdout 行缓冲。
+
+首批事件：
+
+```
+HAPSIM-RUN bound bundle= process= pid= uid=
+HAPSIM-RUN ability-launched bundle= module= ability=
+HAPSIM-RUN ability-resumed bundle= ability= launch_ms=
+HAPSIM-RUN ability-paused / stopped / destroyed
+HAPSIM-RUN page-idle ability= state= idle_ms=
+HAPSIM-RUN window-first-frame width= height= frame_ms=
+HAPSIM-RUN window-closed how=
+HAPSIM-RUN want-start bundle= ability= params=
+HAPSIM-RUN want-result resultCode= 
+HAPSIM-RUN common-event-publish action=
+HAPSIM-RUN common-event-receive action=
+HAPSIM-RUN service-connect component=
+HAPSIM-RUN notification-posted bundle= id=
+HAPSIM-RUN permission-request bundle= permission=
+HAPSIM-RUN clipboard-set source=
+HAPSIM-RUN open-url opener= url=
+HAPSIM-RUN config-changed width= density= locale= colorMode=
+HAPSIM-RUN uimode-changed colorMode=
+HAPSIM-RUN renderer=gpu|software
+HAPSIM-RUN webview=available|unavailable
+HAPSIM-RUN crash thread= type=
+HAPSIM-RUN anr process= ms=
+HAPSIM-RUN timeout seconds=
+HAPSIM-RUN exit status=
+```
+
+退出码：
+
+| 码 | 语义 |
+|---:|---|
+| 0 | 正常结束/窗口关闭/`ctl quit` |
+| 1 | 应用崩溃（未捕获异常或致命信号） |
+| 2 | 无法启动（坏 HAP/ABI/API/无入口/安装失败/坏参数/无显示） |
+| 3 | ANR（UI 线程无响应） |
+| 124 | `--timeout` 到期 |
+
+---
+
+## 8. CLI 规格
+
+```
+hapsim <hap> [options] [-- want-params]
+hapsim run <bundleName> [options] [-- want-params]
+
+hapsim install [--instance X] [-d] [-v] <hap>
+hapsim uninstall [--instance X] [-v] <bundle>
+hapsim list [--instance X] [--json] [-v]
+hapsim reset [--instance X] [bundle]
+hapsim instances [--json]
+hapsim path [--instance X]
+
+hapsim ctl <instance> <command>
+hapsim logcat [instance] [-s] [-t N] [-f] [TAG:P]
+hapsim screenshot [instance] FILE|-
+hapsim input [instance] ...
+hapsim rotate [instance] ...
+hapsim am [--instance X] start|broadcast|force-stop|instrument ...
+hapsim dumpsys [--instance X] ...
+hapsim hdc [--port N] [--instance X] ...
+
+hapsim profiles [--names|NAME]
+hapsim completion bash|zsh
+hapsim capabilities <hap> [--json]
+hapsim inspect <hap> [--json]
+hapsim version
+```
+
+运行选项：
+
+| 选项 | 说明 |
+|---|---|
+| `--profile NAME\|FILE` | phone（默认）/phone-small/foldable/tablet/tv/wear/car/2in1/JSON |
+| `--device-type TYPE` | phone/tablet/2in1/tv/wear/car |
+| `--instance NAME` | 数据沙箱 `~/.hapsim/run/NAME`。省略时用 bundleName；若该名已被运行中的实例占用，则派生 `<bundleName>-2`、`-3`…，避免多个实例争用同一 launcher.conf/control.sock/.lock |
+| `--fresh` | 清应用数据 |
+| `--headless` / `--window` | 无窗口/强制窗口 |
+| `--scale F\|dp\|auto` | 窗口缩放 |
+| `--ability NAME` | 指定入口 UIAbility |
+| `--system-bars` | 伪造状态栏/导航栏 |
+| `--timeout SEC` | 超时，exit 124 |
+| `--debug[=suspend]` | Ark 调试器/调试端口 |
+| `--trace-sa[=FILE]` | SA 调用轨迹 + UNIMPL 报告 |
+| `--anr-timeout SEC` | UI 线程看门狗，默认 5，0 关闭 |
+| `--renderer auto\|gpu\|software` | 渲染后端 |
+| `--audio auto\|host\|null` | 音频后端 |
+| `--fixed-size` | 固定窗口大小 |
+| `--boot-events` | 补发 COMMON_EVENT_BOOT_COMPLETED 等 |
+| `--deny-permissions[=P,...]` | 默认全授予；可全部/指定拒绝 |
+| `--desktop-notifications` | 通知桥到宿主桌面 |
+| `--no-webview` | 不加载 ArkWeb |
+| `--verify-signature` | 校验 HAP 签名 |
+| `--json` | 机器可读输出 |
+
+**P1–P3 已实现**：`run`（真实 exec，含 `--config-only`、`--dry-run`、
+`--profile`、`--instance`、`--module`、`--ability`、`--hap`、`--fresh`、
+`--headless/--window`、`--system-bars`、`--anr-timeout`、`--timeout`、
+`--renderer`、`--audio`、`--json`、`--host/--sysroot/--data-root/--engine`
+与 want 参数）、`profiles`、`instances [--json]`、`path [--instance]`、
+`completion bash|zsh`、`version`。其余命令与选项在 P4+ 实现。
+
+Want 参数（`--` 之后）：
+
+```
+--ps KEY VALUE        string
+--pi KEY N            int
+--pb KEY true|false   boolean
+--psn KEY V1,V2       string array
+--pp KEY VALUE        parcelable（JSON）
+```
+
+---
+
+## 9. 数据格式
+
+### 9.1 profile JSON
+
+见 `config/profiles/*.json`。字段：
+
+```json
+{
+  "name": "phone",
+  "description": "A phone in portrait",
+  "deviceType": "phone",
+  "width": 1080,
+  "height": 2400,
+  "densityDpi": 420,
+  "locale": "en-US",
+  "colorMode": "light",
+  "fontScale": 1.0,
+  "refreshRate": 60,
+  "model": "hapsim Phone",
+  "systemBars": false,
+  "statusBarHeight": 0,
+  "navigationBarHeight": 0,
+  "round": false,
+  "foldStatus": "unfolded",
+  "sensors": {
+    "accelerometer": [0, 9.80665, 0],
+    "gyroscope": [0, 0, 0],
+    "light": 300
+  },
+  "location": {
+    "enabled": true,
+    "latitude": 37.4220,
+    "longitude": -122.0841,
+    "altitude": 10,
+    "accuracy": 5
+  },
+  "camera": "none"
+}
+```
+
+### 9.2 bundle.json（实例包数据库）
+
+```json
+{
+  "schemaVersion": 1,
+  "bundleName": "com.example.app",
+  "versionCode": 1000000,
+  "versionName": "1.0.0",
+  "targetAPIVersion": 26,
+  "minAPIVersion": 12,
+  "deviceTypes": ["phone", "tablet"],
+  "installTime": "2026-12-18T15:00:00Z",
+  "sourceSha256": "3b1f9c0d4e5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e",
+  "signatureDigest": "9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0",
+  "modules": [{
+    "name": "entry",
+    "type": "entry",
+    "mainElement": "EntryAbility",
+    "abilities": [{
+      "name": "EntryAbility",
+      "srcEntry": "./ets/entryability/EntryAbility.ets",
+      "exported": true
+    }],
+    "permissions": ["ohos.permission.INTERNET"]
+  }]
+}
+```
+
+### 9.3 capabilities JSON
+
+```json
+{
+  "schemaVersion": 1,
+  "tool": { "name": "hapsim", "version": "0.1.0" },
+  "package": {
+    "bundleName": "com.example.app",
+    "module": "entry",
+    "versionCode": 1000000,
+    "targetAPIVersion": 26,
+    "deviceTypes": ["phone"],
+    "abis": ["x86_64"]
+  },
+  "backend": {
+    "kind": "host-arkui",
+    "renderer": "gpu",
+    "arkApiVersion": 26,
+    "hostAbi": "x86_64"
+  },
+  "supported": {
+    "abilities": true,
+    "arkui": true,
+    "web": false,
+    "nativeLibs": true,
+    "hdc": true,
+    "uitest": "partial",
+    "audio": true,
+    "network": true,
+    "notifications": "partial"
+  },
+  "fakeSAs": [
+    { "id": 401, "name": "window_manager", "level": "hand-written", "methods": 42 },
+    { "id": 999, "name": "example_stub", "level": "empty", "methods": 0 }
+  ],
+  "unsupported": [
+    { "feature": "arm64 native libraries", "reason": "host ABI is x86_64" },
+    { "feature": "distributed softbus", "reason": "single-device simulation" }
+  ]
+}
+```
+
+### 9.4 控制协议
+
+见 §7.11。所有 JSON 输出带 `schemaVersion`，便于 agent 稳定解析。
+
+---
+
+## 10. Agent-first 接口
+
+1. **事件流**：`HAPSIM-RUN` 行流，agent 无需解析人类日志。
+2. **退出码**：0/1/2/3/124 语义固定。
+3. **JSON 观测面**：`dump-views`、`windows`、`input state`、`capabilities`、
+   `list --json`。
+4. **能力自披露**：`--trace-sa` + `HAPSIM-UNIMPL` + `capabilities.unsupported`。
+5. **零交互**：`--headless --timeout --exit-after-launch` 无显示/无 hdc 也能跑。
+6. **可操作错误**：预检错误包含修复建议（构建 x86_64、补 mainElement、
+   提高 minAPIVersion 等）。
+7. **MCP sidecar（后续）**：`hapsim mcp --stdio` 暴露
+   `run/install/ctl/screenshot/dump_views` 等工具，供 IDE/agent 直接调用。
+
+---
+
+## 11. 构建与分发
+
+### 11.1 构建
+
+- **Rust CLI**：`cargo build --release`，vendored 依赖，静态链接。
+- **C++ engine/presenter**：CMake 或 GN；只依赖 libc/libdl/pthread。
+  P0.6 已验证离屏首帧可以完全用镜像自带的 Rosen/Skia 完成
+  （`RSRecordCmdUtils` 录制 + `SkiaSurface` CPU 回放 + PNG 编码），
+  不依赖 SDL2/Mesa/EGL。若以后需要真实窗口，SDL2 必须用 OHOS musl
+  工具链交叉编译——宿主 glibc 版不能被这个 musl 引擎加载；镜像的
+  GLES 又依赖模拟器专用 `/dev/teleport_express`，所以窗口路线优先级低于
+  离屏控制面（screenshot/dump-views）。
+- **宿主运行时**（本机源码树：`/home/frankq/openharmony`，
+  `build/version.gni`：sdk `26.0.0.21`、api `26`、Beta）：
+  - 方案 0（当前，P0/P0.5 已验证）：从 HarmonyOS 模拟器镜像提取
+    `system.img`/`vendor.img`/`sys_prod.img` 的 `/system/lib64` 运行时，
+    用 OHOS SDK `x86_64-unknown-linux-ohos-clang` 构建引擎、镜像 musl loader
+    启动；详见 [docs/RUNTIME-FROM-IMAGE.md](docs/RUNTIME-FROM-IMAGE.md)。
+  - 方案 A（快）：复用 Previewer/AbilitySimulator 的 host 产物
+    （`ide/tools/previewer` + `foundation/ability/ability_runtime/frameworks/simulator`），
+    先补 Linux 构建分支；
+  - 方案 B（全）：OpenHarmony 源码 + host toolchain 构建
+    （GN/ninja，`target_os="linux"`、`target_cpu="x64"`），
+    重点模块：`arkcompiler/ets_runtime`、`foundation/arkui/ace_engine`、
+    `foundation/ability/ability_runtime`、`foundation/window/window_manager`、
+    `foundation/graphic/graphic_2d`、`base/startup/init`、`base/hiviewdfx/hilog`。
+- **ArkTS 伪框架**：用 SDK `es2abc` 编译为 `.abc`，与 app abc 同版本。
+- **sysroot**：从 OpenHarmony `out/x86_64/hapsim` 裁剪：
+  fonts、param、资源、系统库。**不含** `etsstdlib.abc`/boot abc——
+  1.1 内建对象编译在 `libark_jsruntime` 内（镜像的同名文件是静态 1.2，
+  1.1 运行时拒绝）。
+  若改从模拟器镜像提取，则 DIST 只记录 `runtime-manifest.json` 的版本与
+  SHA-256，由安装步骤在用户本机提取；镜像 so 默认不随包分发，直到确认
+  Huawei 镜像的再分发许可。
+- **打包**：`hapsim_dist` 目标生成 `hapsim-<version>-linux-x86_64.tar.zst`，
+  写 `DIST`（version/tag/sdk/api/commit），计算 SHA-256。
+  运行时库按 `extract_sysroot.py manifest` 生成的闭包清单打包：
+  保留 `/system/lib64/...` 目录结构与符号链接，**不扁平化**
+  （ArkUI 闭包有 51 组重复 basename）。
+
+### 11.2 分发
+
+- DevEco/ohpm/CLI 按需下载 pack；
+- `~/.hapsim/packs/<version>/hapsim`；
+- 版本锁定文件 + 并发锁（防止两个进程同时解包）；
+- 校验 SHA-256；
+- 可选 `hapsim doctor` 检查 SDK/显示/hdc/签名工具。
+
+### 11.3 版本策略
+
+- `DIST` 记录 OpenHarmony tag、SDK API、host ABI、abc 版本；
+- HAP 预检拒绝 abc/API 不匹配的包，并给出版本要求；
+- 宿主运行时与 bootstrap.abc 必须同版本发布。
+
+---
+
+## 12. 实施阶段（P0–P15）
+
+| 阶段 | 目标 | 验收 |
+|---|---|---|
+| P0 | **镜像运行时**：提取模拟器镜像 sysroot + OHOS musl 引擎跑 hello abc（已完成）/ 备选：移植 `ability_simulator` | x86_64 上加载 abc、打印 hello、退出 0 ✅ |
+| P0.5 | HAP 模块记录执行：按 `@bundle:` 记录运行 `ets/modules.abc`。注：镜像的 `etsstdlib.abc` 是 ArkTS 静态 1.2 格式，1.1 运行时会拒绝；1.1 内建对象已编译在 `libark_jsruntime` 内，故无需加载 | 能按 `@bundle:` 记录执行 entry abc：fixture 干净通过；真实 HAP 的记录执行到 `func_main_0`，未注入 `console`/`ViewPU` 前其未捕获异常按 exit 1 上报 ✅ |
+| P0.6 | 运行时框架加载 + 离屏首帧：`libruntime.z.so` / `libace_compatible.z.so` 的 dlopen、同 SONAME shim 注入、镜像 Rosen/Skia 录制回放 | `libruntime`/ArkUI 闭包均可 dlopen（ArkUI 需导出 `GetHardwareModel`/`GetProductModel`）；`spikes/p06/first-frame.c` 用 `RSRecordCmdUtils` + CPU Skia 产出并校验 `out/first-frame.png` ✅；空 samgr/ipc shim 仍需初始化符号子集（P3）；RenderService/GPU 在无模拟器设备的 WSL2 不可用；声明式页面 layout 留到 P6 |
+| P1 | engine + launcher.conf + 实例/param | `--config-only` 生成可读配置；`--dry-run` 通过 ✅；`hapsim_engine` 解析 argv/conf，创建实例目录树、锁、`control.sock`，按 persist.para → param_file → conf param 灌参并写回；CLI exec engine 并转发退出码/`--timeout`（124） |
+| P2 | CLI run/plan/profile/instances | `hapsim profiles`、`instances`、`path`、`completion`、`run --headless`（含 `--fresh`、`--engine`）✅；HAP 预检/安装仍属 P4 |
+| P3 | Bootstrap + SamgrHost + 空壳 SA | 53 个 SA 注册并逐个查询通过，bootstrap 在镜像 ArkVM 上由 engine 执行 ✅；native samgr/ipc 同 SONAME shim（拦截 framework 调用）留到 P5 |
+| P4 | HAP 预检 + BundleDb + 安装 | 安装/卸载/列表/去重；错误码正确 |
+| P5 | AbilityHost + 入口解析（镜像运行时；`libruntime.z.so`/`libappkit_native.z.so`/`libabilityms.z.so`，samgr/ipc native shim 先行） | UIAbility onCreate/onForeground 被调用 |
+| P6 | ArkUI（`libace_compatible.z.so`）+ 离屏 surface + 首帧 | 最小页面渲染，`window-first-frame` 事件 |
+| P7 | 控制面 + dump-views + screenshot | JSON 树/PNG 可用；UI 线程一致 |
+| P8 | 输入 + IME | tap/key/text 能改变 UI 状态 |
+| P9 | 日志/事件/退出码/ANR/超时 | 0/1/2/3/124 全部可复现 |
+| P10 | hdc 兼容 + am + dumpsys | `hdc shell aa start`、`hdc install` |
+| P11 | 通知/权限/音频/网络/剪贴板 | 宿主桥接；deny-permissions 生效 |
+| P12 | 原生库 + NDK 垫片 + ElfFixup | x86_64 HAP 的 so 能 dlopen |
+| P13 | Web（ArkWeb，可选） | `--no-webview` 与可用两种路径 |
+| P14 | uitest/aa test 兼容 | `uitest dumpLayout`/`uiInput` |
+| P15 | 打包/分发/doctor/文档 | pack + SHA-256 + CI 无显示运行 |
+
+每个阶段都必须有：
+- 自动化测试（unit/integration/fixture HAP）；
+- 一个 `docs/` 页面；
+- 一个 `capabilities` 断言（新增/移除的能力必须显式记录）。
+
+---
+
+## 13. 风险与对策
+
+| 风险 | 影响 | 对策 |
+|---|---|---|
+| samgr/ipc 在 native 层被直接调用 | 纯 ArkTS 伪 SA 拦不住，P3/P5 失败 | 先做同 SONAME ELF shim（`libsamgr_proxy.z.so`/`libipc_single.z.so`），放在 `LD_LIBRARY_PATH` 前部或 `LD_PRELOAD` |
+| ArkUI/AbilityRuntime 初始化未验证 | 首帧延期 | P0.6 已打通 `libace_compatible.z.so` dlopen + `RSRecordCmdUtils` 离屏 CPU 首帧；剩余风险是声明式页面的 `RunPage/FlushBuild/FlushLayout` 依赖 `UIContent`/窗口/伪 SA，留到 P1/P6 验证 |
+| 镜像 GLES 绑定模拟器设备 | GPU 渲染不可用 | `libdgles.z.so` 依赖 `/dev/teleport_express`；headless/WSL2 走 CPU Skia 录制回放，GPU/窗口仅作可选后端 |
+| abc/API 版本强绑定 | HAP 不能跨 SDK | `DIST` 固定 SDK；预检拒绝不匹配；bootstrap 与 sysroot 同版发布 |
+| musl/glibc ABI 差异 | 应用 so 无法加载 | host 运行时用 musl 构建；提供 OHOS NDK 垫片；只支持 x86_64 HAP |
+| samgr/IPC 拦截不完整 | 某些框架路径崩溃 | 先覆盖 Ability/Bundle/Window/Input/Event 五个域；其余空壳 + UNIMPL |
+| ArkUI Inspector 非公开 | dump-views 受限 | native FrameNode 遍历 + 可选 uitest 后端 |
+| hdc 协议复杂 | 工具链兼容延期 | 先 CLI shim，再基于 OpenHarmony hdc 源码实现传输 |
+| ArkWeb 体积大 | pack 过大 | 可选子包；默认 `--no-webview` |
+| 窗口/GPU 依赖 | CI 无显示 | headless 离屏渲染；软件渲染 fallback |
+| 伪服务行为与真机不同 | 结论不可迁移 | capabilities/UNIMPL 自披露；文档明确边界 |
+| 分布式能力缺失 | 多设备场景不可测 | 先单设备；后续两个 hapsim 实例通过本地 socket 桥接软总线 |
+
+---
+
+## 14. 验证计划
+
+### 14.1 最小 HAP fixture
+
+```
+com.hapsim.fixture/
+├── module.json5
+├── ets/
+│   ├── entryability/EntryAbility.ets
+│   └── pages/Index.ets
+├── resources/
+└── resources.index
+```
+
+页面包含：一个文本、一个按钮、一个输入框。
+测试用例：
+
+1. 启动 → `HAPSIM-RUN ability-launched/resumed/page-idle`；
+2. `dump-views` 含文本/按钮/输入框；
+3. `input tap` 按钮 → 文本变化；
+4. `input text` → 输入框值变化；
+5. `screenshot` 输出非空 PNG；
+6. `--timeout 5` → exit 124；
+7. 故意抛异常 → exit 1；
+8. UI 线程死循环 → exit 3（`--anr-timeout 2`）；
+9. 坏 HAP/arm64 → exit 2；
+10. `ctl quit` → exit 0。
+
+### 14.2 兼容性矩阵
+
+| 场景 | 期望 |
+|---|---|
+| 纯 ArkTS/ArkUI 页面 | 通过 |
+| 多页面 router/Navigation | 通过 |
+| 后台任务/Worker | 通过（同进程） |
+| 原生 x86_64 so | 通过 |
+| arm64 so | exit 2 + 建议 |
+| Web 页面 | 可选通过 |
+| 权限拒绝 | 记录/返回 denied，不崩溃 |
+| 多实例并行 | 数据隔离、control.sock 独立 |
+| 无显示 CI | headless 通过 |
+| 两个实例互连 | P15 后实验 |
+
+### 14.3 证据与可观测性
+
+- 每次运行输出 `HAPSIM-RUN` 事件；
+- `--trace-sa` 产出 TSV + 汇总；
+- `capabilities` 与实际 trace 对账；
+- 日志保留 hilog 环形缓冲，崩溃时 dump 最近 N 行。
+
+---
+
+## 15. 能力边界声明（产品文案）
+
+> hapsim 在宿主进程内运行**一个** HarmonyOS HAP，
+> 使用宿主编译的方舟运行时、ArkUI 与 AbilityRuntime，
+> 并用进程内伪 System Ability 替代真实系统服务。
+> 它不是 OpenHarmony 模拟器，不提供内核、桌面、多应用、
+> 分布式软总线、真实权限隔离或设备认证。
+> 它的结论适用于 UI 逻辑、业务代码、ArkTS/ArkUI 行为与单应用集成；
+> 性能、安全、分布式与硬件能力必须回到真机/模拟器验证。
+
+`--trace-sa` / `capabilities` 必须如实列出：
+- 手写 SA 与空壳 SA；
+- 未实现方法；
+- 不支持的 ABI/API/设备类型/特性；
+- 渲染与音频后端。
+
+---
+
+## 16. 与 apksim 的目录/命名对照
+
+| apksim | hapsim | 说明 |
+|---|---|---|
+| `bin/apksim` | `bin/hapsim` | 入口符号链接 |
+| `tools/apksim` | `tools/hapsim` | Rust CLI |
+| `host/bin/apksim_engine` | `host/bin/hapsim_engine` | C++ launcher |
+| `host/lib64/droidsim/libandroid_runtime.so` | `host/lib64/hapsim/libhap_runtime.so` | runtime 初始化/NAPI |
+| `host/lib64/droidsim/bionic` | `host/lib64/hapsim/ndk` | ABI 垫片 |
+| `sysroot/system/framework/droidsim-bootstrap.jar` | `sysroot/system/framework/hapsim-bootstrap.abc` | 伪框架 |
+| `sysroot/droidsim.prop` | `sysroot/etc/hapsim.para` | 设备身份/覆盖 |
+| `config/profiles/*.json` | `config/profiles/*.json` | 同构 |
+| `~/.apksim/run/<instance>` | `~/.hapsim/run/<instance>` | 实例沙箱 |
+| `control.sock` | `control.sock` | 同协议 |
+| `DROIDSIM-RUN` | `HAPSIM-RUN` | 事件流 |
+| `adbd` | `hdc` | 工具链兼容 |
+| `--trace-services` | `--trace-sa` | 能力边界 |
+
+---
+
+## 17. 交付物清单
+
+1. 本设计文档（`DESIGN.md`）。
+2. 设备 profile（`config/profiles/*.json`）。
+3. 控制协议/能力/UI 树 schema（`schemas/*.json`）。
+4. CLI 规格（§8）与阶段计划（§12）。
+5. 验证 fixture 设计（§14）。
+6. 风险登记（§13）。
+
+后续实现从 P0（host ArkVM hello abc）开始，
+每通过一个阶段更新 `capabilities` 与 `docs/`。

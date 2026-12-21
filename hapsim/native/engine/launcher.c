@@ -1,0 +1,660 @@
+/*
+ * hapsim_engine — launcher.conf front half + optional ArkVM bootstrap.
+ *
+ * Built twice:
+ *   host cc  -DHAPSIM_NO_RUNTIME : config check, instance tree, params
+ *   OHOS clang (default)         : additionally dlopen libark_jsruntime and
+ *                                  execute classpath_abc (the bootstrap abc).
+ *
+ * Usage:
+ *   hapsim_engine <launcher.conf> [--instance NAME] [--bundle NAME]
+ *                 [--module NAME] [--ability NAME] [--hap FILE]
+ *                 [--headless] [--check]
+ *                 [--ps KEY VALUE | --pi KEY N | --pb KEY true|false
+ *                  | --psn KEY V1,V2 | --pp KEY JSON]
+ *
+ * Exit codes: 0 ok, 1 uncaught ArkTS exception, 2 config/usage error.
+ */
+
+#define _POSIX_C_SOURCE 200809L
+
+#include "conf.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/file.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#ifndef HAPSIM_NO_RUNTIME
+#include <dlfcn.h>
+#endif
+
+static const char *g_instance = NULL;
+
+/* ------------------------------------------------------------------ */
+/* small string/map helpers                                           */
+
+static char *xstrdup(const char *s)
+{
+    size_t n = strlen(s) + 1;
+    char *out = malloc(n);
+    if (out == NULL)
+        hapsim_die("out of memory");
+    memcpy(out, s, n);
+    return out;
+}
+
+static char *join_path(const char *a, const char *b)
+{
+    size_t n = strlen(a) + strlen(b) + 2;
+    char *out = malloc(n);
+    if (out == NULL)
+        hapsim_die("out of memory");
+    snprintf(out, n, "%s/%s", a, b);
+    return out;
+}
+
+static void mkdir_p(const char *path)
+{
+    char *copy = xstrdup(path);
+    for (char *p = copy + 1; *p; p++) {
+        if (*p != '/')
+            continue;
+        *p = '\0';
+        if (mkdir(copy, 0755) != 0 && errno != EEXIST)
+            hapsim_die("mkdir %s: %s", copy, strerror(errno));
+        *p = '/';
+    }
+    if (mkdir(copy, 0755) != 0 && errno != EEXIST)
+        hapsim_die("mkdir %s: %s", copy, strerror(errno));
+    free(copy);
+}
+
+typedef struct {
+    char *key;
+    char *value;
+} Pair;
+
+typedef struct {
+    Pair *items;
+    size_t len;
+    size_t cap;
+} ParamMap;
+
+static void param_set(ParamMap *map, const char *key, const char *value)
+{
+    for (size_t i = 0; i < map->len; i++) {
+        if (strcmp(map->items[i].key, key) == 0) {
+            free(map->items[i].value);
+            map->items[i].value = xstrdup(value);
+            return;
+        }
+    }
+    if (map->len == map->cap) {
+        map->cap = map->cap ? map->cap * 2 : 64;
+        map->items = realloc(map->items, map->cap * sizeof(*map->items));
+        if (map->items == NULL)
+            hapsim_die("out of memory");
+    }
+    map->items[map->len].key = xstrdup(key);
+    map->items[map->len].value = xstrdup(value);
+    map->len++;
+}
+
+static void param_free(ParamMap *map)
+{
+    for (size_t i = 0; i < map->len; i++) {
+        free(map->items[i].key);
+        free(map->items[i].value);
+    }
+    free(map->items);
+    memset(map, 0, sizeof(*map));
+}
+
+/* Parse "key=value" lines from one file into the map.  Missing files are a
+ * warning, not an error: a dev sysroot may not ship every param file. */
+static void param_load_file(ParamMap *map, const char *path)
+{
+    FILE *fp = fopen(path, "r");
+    if (fp == NULL) {
+        fprintf(stderr, "engine: warning: param_file %s: %s\n", path, strerror(errno));
+        return;
+    }
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t n;
+    while ((n = getline(&line, &cap, fp)) >= 0) {
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r'))
+            line[--n] = '\0';
+        char *text = line;
+        while (*text && isspace((unsigned char)*text))
+            text++;
+        if (*text == '\0' || *text == '#')
+            continue;
+        char *eq = strchr(text, '=');
+        if (eq == NULL) {
+            fprintf(stderr, "engine: warning: %s: ignoring '%s' (no '=')\n", path, text);
+            continue;
+        }
+        *eq = '\0';
+        char *key = text;
+        char *end = key + strlen(key);
+        while (end > key && isspace((unsigned char)end[-1]))
+            *--end = '\0';
+        char *value = eq + 1;
+        while (*value && isspace((unsigned char)*value))
+            value++;
+        if (*key)
+            param_set(map, key, value);
+    }
+    free(line);
+    fclose(fp);
+}
+
+/* `key=value` from a launcher.conf `param` entry. */
+static void param_from_conf(ParamMap *map, const char *pair)
+{
+    char *copy = xstrdup(pair);
+    char *eq = strchr(copy, '=');
+    if (eq == NULL) {
+        fprintf(stderr, "engine: warning: ignoring param '%s' (no '=')\n", pair);
+        free(copy);
+        return;
+    }
+    *eq = '\0';
+    if (*copy)
+        param_set(map, copy, eq + 1);
+    free(copy);
+}
+
+/* ------------------------------------------------------------------ */
+/* instance tree, lock and control socket                             */
+
+static void validate_instance(const char *instance)
+{
+    size_t len = strlen(instance);
+    if (len == 0 || len > 64 || strcmp(instance, ".") == 0 || strcmp(instance, "..") == 0)
+        hapsim_die("instance: invalid name '%s'", instance);
+    for (const char *p = instance; *p; p++) {
+        if (!(isalnum((unsigned char)*p) || *p == '.' || *p == '_' || *p == '-'))
+            hapsim_die("instance: invalid character '%c' in '%s'", *p, instance);
+    }
+}
+
+/* Atomic instance lock: an advisory flock held for the process lifetime.
+ * The fd is deliberately never closed; the kernel drops the lock when the
+ * process exits, so a crashed engine cannot leave a stale lock behind. */
+static void acquire_lock(const char *dir)
+{
+    char *path = join_path(dir, ".lock");
+    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0)
+        hapsim_die("cannot open %s: %s", path, strerror(errno));
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        if (errno == EWOULDBLOCK || errno == EAGAIN) {
+            char buf[64];
+            ssize_t n = pread(fd, buf, sizeof(buf) - 1, 0);
+            long pid = 0;
+            if (n > 0) {
+                buf[n] = '\0';
+                pid = strtol(buf, NULL, 10);
+            }
+            if (pid > 0)
+                hapsim_die("instance '%s' is already running (pid %ld)", g_instance, pid);
+            hapsim_die("instance '%s' is already running", g_instance);
+        }
+        hapsim_die("flock %s: %s", path, strerror(errno));
+    }
+    if (ftruncate(fd, 0) != 0)
+        hapsim_die("cannot truncate %s: %s", path, strerror(errno));
+    char line[32];
+    int len = snprintf(line, sizeof(line), "%ld\n", (long)getpid());
+    ssize_t wrote = len < 0 ? -1 : write(fd, line, (size_t)len);
+    if (wrote != (ssize_t)len)
+        hapsim_die("cannot write %s: %s", path, strerror(errno));
+    free(path);
+}
+
+/* 1 = a listener accepted the connection, 0 = stale/dead, -1 = unknown. */
+static int socket_is_live(const char *path)
+{
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0)
+        return -1;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof(addr.sun_path)) {
+        close(fd);
+        return -1;
+    }
+    strcpy(addr.sun_path, path);
+    int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    int err = errno;
+    close(fd);
+    if (rc == 0)
+        return 1;
+    if (err == ECONNREFUSED || err == ENOENT || err == ENOTSOCK)
+        return 0;
+    return -1;
+}
+
+static int bind_control_socket(const char *dir)
+{
+    char *path = join_path(dir, "control.sock");
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof(addr.sun_path))
+        hapsim_die("control.sock path is too long: %s", path);
+    strcpy(addr.sun_path, path);
+
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0)
+        hapsim_die("socket: %s", strerror(errno));
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        if (errno != EADDRINUSE)
+            hapsim_die("bind %s: %s", path, strerror(errno));
+        /* Probe before unlinking: a live engine's socket must survive. */
+        int live = socket_is_live(path);
+        if (live > 0)
+            hapsim_die("instance '%s' is already running (control.sock %s)", g_instance,
+                       path);
+        if (live < 0)
+            hapsim_die("bind %s: socket exists but cannot be probed", path);
+        if (unlink(path) != 0 && errno != ENOENT)
+            hapsim_die("unlink %s: %s", path, strerror(errno));
+        if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0)
+            hapsim_die("bind %s: %s", path, strerror(errno));
+    }
+    if (listen(fd, SOMAXCONN) != 0)
+        hapsim_die("listen %s: %s", path, strerror(errno));
+    free(path);
+    return fd;
+}
+
+static void create_instance(const char *root, const char *instance, ParamMap *params,
+                            const HapsimConf *conf)
+{
+    char *dir = join_path(root, instance);
+    mkdir_p(dir);
+
+    static const char *subdirs[] = {
+        "cache", "files", "data/param", "data/app", "data/bundles",
+        "storage/emulated/0", "mnt/expand",
+    };
+    for (size_t i = 0; i < sizeof(subdirs) / sizeof(subdirs[0]); i++) {
+        char *p = join_path(dir, subdirs[i]);
+        mkdir_p(p);
+        free(p);
+    }
+
+    /* sdcard -> storage/emulated/0, like a device. */
+    char *sdcard = join_path(dir, "sdcard");
+    char *emulated = join_path(dir, "storage/emulated/0");
+    if (symlink(emulated, sdcard) != 0 && errno != EEXIST)
+        fprintf(stderr, "engine: warning: symlink %s: %s\n", sdcard, strerror(errno));
+    free(sdcard);
+    free(emulated);
+
+    acquire_lock(dir);
+
+    /* seed order: persist.para < param_file < launcher.conf param */
+    char *persist = join_path(dir, "data/param/persist.para");
+    if (access(persist, F_OK) == 0)
+        param_load_file(params, persist);
+
+    for (size_t i = 0; i < conf->len; i++) {
+        if (strcmp(conf->items[i].key, "param_file") != 0)
+            continue;
+        char *p = conf_subst(conf, "param_file", conf->items[i].value);
+        param_load_file(params, p);
+        free(p);
+    }
+    for (size_t i = 0; i < conf->len; i++) {
+        if (strcmp(conf->items[i].key, "param") != 0)
+            continue;
+        param_from_conf(params, conf->items[i].value);
+    }
+
+    FILE *fp = fopen(persist, "w");
+    if (fp == NULL)
+        hapsim_die("cannot write %s: %s", persist, strerror(errno));
+    for (size_t i = 0; i < params->len; i++)
+        fprintf(fp, "%s=%s\n", params->items[i].key, params->items[i].value);
+    fclose(fp);
+    free(persist);
+
+    int sock = bind_control_socket(dir);
+    (void)sock; /* P3 keeps the socket open for the process lifetime. */
+    free(dir);
+}
+
+static void print_params(const ParamMap *params)
+{
+    for (size_t i = 0; i < params->len; i++)
+        fprintf(stderr, "engine: param %s=%s\n", params->items[i].key,
+                params->items[i].value);
+}
+
+/* ------------------------------------------------------------------ */
+/* optional ArkVM bootstrap                                           */
+
+#ifndef HAPSIM_NO_RUNTIME
+typedef void *(*CreateJSVM)(const void *option);
+typedef void (*ExecBuffer)(void *vm, const unsigned char *buf, int size,
+                           const void *filename, const void *entry,
+                           int needUpdate, void *data);
+typedef int (*HasPendingFn)(const void *vm);
+typedef void (*EnableUncaughtFn)(void *vm);
+typedef void (*PrintExceptionFn)(const void *vm);
+typedef void *(*GetAndClearFn)(const void *vm);
+typedef void (*DestroyJSVM)(void *vm);
+
+#define SYM_CREATE "_ZN5panda6JSNApi10CreateJSVMERKNS_13RuntimeOptionE"
+#define SYM_EXEC                                                                     \
+    "_ZN5panda6JSNApi7ExecuteEPNS_10ecmascript6EcmaVMEPKhiRKNSt3__h12basic_stringIcNS6_11char_traitsIcEENS6_9allocatorIcEEEESE_bPv"
+#define SYM_PENDING "_ZN5panda6JSNApi19HasPendingExceptionEPKNS_10ecmascript6EcmaVME"
+#define SYM_ENABLE_UNCAUGHT                                                          \
+    "_ZN5panda6JSNApi30EnableUserUncaughtErrorHandlerEPNS_10ecmascript6EcmaVME"
+#define SYM_PRINTEX "_ZN5panda6JSNApi18PrintExceptionInfoEPKNS_10ecmascript6EcmaVME"
+#define SYM_CLEAREX                                                                  \
+    "_ZN5panda6JSNApi28GetAndClearUncaughtExceptionEPKNS_10ecmascript6EcmaVME"
+#define SYM_DESTROY "_ZN5panda6JSNApi11DestroyJSVMEPNS_10ecmascript6EcmaVME"
+
+typedef struct {
+    unsigned char b[24];
+} hstr;
+
+static void hstr_init(hstr *s, const char *str)
+{
+    size_t n = strlen(str);
+    memset(s, 0, sizeof(*s));
+    if (n <= 22) {
+        s->b[0] = (unsigned char)(n << 1);
+        memcpy(s->b + 1, str, n);
+    } else {
+        char *heap = xstrdup(str);
+        unsigned long long head = ((unsigned long long)n + 1) * 2 + 1;
+        memcpy(s->b + 0, &head, 8);
+        memcpy(s->b + 8, &n, 8);
+        memcpy(s->b + 16, &heap, 8);
+    }
+}
+
+static unsigned char *read_file(const char *path, long *size)
+{
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL)
+        return NULL;
+    fseek(fp, 0, SEEK_END);
+    *size = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (*size <= 0) {
+        fclose(fp);
+        return NULL;
+    }
+    unsigned char *buf = malloc((size_t)*size);
+    if (buf == NULL || fread(buf, 1, (size_t)*size, fp) != (size_t)*size) {
+        free(buf);
+        fclose(fp);
+        return NULL;
+    }
+    fclose(fp);
+    return buf;
+}
+
+static int run_bootstrap(const char *ark_lib, const char *abc_path)
+{
+    void *h = dlopen(ark_lib, RTLD_NOW | RTLD_GLOBAL);
+    if (h == NULL) {
+        fprintf(stderr, "engine: dlopen %s: %s\n", ark_lib, dlerror());
+        return 2;
+    }
+    CreateJSVM create = (CreateJSVM)dlsym(h, SYM_CREATE);
+    ExecBuffer exec = (ExecBuffer)dlsym(h, SYM_EXEC);
+    HasPendingFn pending = (HasPendingFn)dlsym(h, SYM_PENDING);
+    EnableUncaughtFn enable = (EnableUncaughtFn)dlsym(h, SYM_ENABLE_UNCAUGHT);
+    PrintExceptionFn print_ex = (PrintExceptionFn)dlsym(h, SYM_PRINTEX);
+    GetAndClearFn clear_ex = (GetAndClearFn)dlsym(h, SYM_CLEAREX);
+    DestroyJSVM destroy = (DestroyJSVM)dlsym(h, SYM_DESTROY);
+    if (create == NULL || exec == NULL) {
+        fprintf(stderr, "engine: missing JSNApi symbols in %s\n", ark_lib);
+        return 3;
+    }
+
+    void *option = calloc(1, 64 * 1024);
+    if (option == NULL)
+        hapsim_die("out of memory");
+    void *vm = create(option);
+    if (vm == NULL) {
+        fprintf(stderr, "engine: CreateJSVM failed\n");
+        return 3;
+    }
+
+    long size = 0;
+    unsigned char *abc = read_file(abc_path, &size);
+    if (abc == NULL) {
+        fprintf(stderr, "engine: cannot read %s\n", abc_path);
+        if (destroy)
+            destroy(vm);
+        return 2;
+    }
+    if (size < 16 || memcmp(abc, "PANDA", 5) != 0) {
+        fprintf(stderr, "engine: %s is not a panda abc file\n", abc_path);
+        free(abc);
+        if (destroy)
+            destroy(vm);
+        return 2;
+    }
+
+    hstr filename, entry;
+    hstr_init(&filename, abc_path);
+    hstr_init(&entry, abc_path);
+    if (enable)
+        enable(vm);
+    exec(vm, abc, (int)size, &filename, &entry, 0, NULL);
+
+    int failed = 0;
+    if (pending && pending(vm)) {
+        fprintf(stderr, "engine: uncaught exception in %s\n", abc_path);
+        if (print_ex)
+            print_ex(vm);
+        if (clear_ex)
+            clear_ex(vm);
+        failed = 1;
+    }
+    if (destroy)
+        destroy(vm);
+    free(abc);
+    return failed ? 1 : 0;
+}
+#endif /* HAPSIM_NO_RUNTIME */
+
+/* ------------------------------------------------------------------ */
+/* argv                                                               */
+
+typedef struct {
+    const char *conf;
+    const char *instance;
+    const char *bundle;
+    const char *module;
+    const char *ability;
+    const char *hap;
+    int headless;
+    int check;
+} Options;
+
+static void usage(const char *argv0)
+{
+    fprintf(stderr,
+            "usage: %s <launcher.conf> [--instance NAME] [--bundle NAME]\n"
+            "       [--module NAME] [--ability NAME] [--hap FILE] [--headless]\n"
+            "       [--check] [--ps/--pi/--pb/--psn/--pp KEY VALUE]\n",
+            argv0);
+    exit(2);
+}
+
+static void parse_args(int argc, char **argv, Options *opt)
+{
+    memset(opt, 0, sizeof(*opt));
+    for (int i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
+            usage(argv[0]);
+        } else if (strcmp(a, "--instance") == 0 && i + 1 < argc) {
+            opt->instance = argv[++i];
+        } else if (strcmp(a, "--bundle") == 0 && i + 1 < argc) {
+            opt->bundle = argv[++i];
+        } else if (strcmp(a, "--module") == 0 && i + 1 < argc) {
+            opt->module = argv[++i];
+        } else if (strcmp(a, "--ability") == 0 && i + 1 < argc) {
+            opt->ability = argv[++i];
+        } else if (strcmp(a, "--hap") == 0 && i + 1 < argc) {
+            opt->hap = argv[++i];
+        } else if (strcmp(a, "--headless") == 0) {
+            opt->headless = 1;
+        } else if (strcmp(a, "--check") == 0) {
+            opt->check = 1;
+        } else if ((strcmp(a, "--ps") == 0 || strcmp(a, "--pi") == 0 ||
+                    strcmp(a, "--pb") == 0 || strcmp(a, "--psn") == 0 ||
+                    strcmp(a, "--pp") == 0) &&
+                   i + 2 < argc) {
+            fprintf(stderr, "engine: want %s %s %s\n", a + 2, argv[i + 1], argv[i + 2]);
+            i += 2;
+        } else if (a[0] == '-') {
+            fprintf(stderr, "engine: unknown option '%s'\n", a);
+            usage(argv[0]);
+        } else if (opt->conf == NULL) {
+            opt->conf = a;
+        } else {
+            fprintf(stderr, "engine: unexpected argument '%s'\n", a);
+            usage(argv[0]);
+        }
+    }
+    if (opt->conf == NULL)
+        usage(argv[0]);
+}
+
+int main(int argc, char **argv)
+{
+    /* Event stream is stdout and must flush per line for agents. */
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    Options opt;
+    parse_args(argc, argv, &opt);
+
+    HapsimConf conf;
+    conf_load(opt.conf, &conf);
+
+    conf_require(&conf, "var.H");
+    conf_require(&conf, "var.SYSROOT");
+    conf_require(&conf, "ark_lib");
+    conf_require(&conf, "ui_lib");
+    conf_require(&conf, "ability_lib");
+    conf_require(&conf, "bundle_lib");
+    conf_require(&conf, "window_lib");
+    conf_require(&conf, "samgr_lib");
+    conf_require(&conf, "instance_root");
+    conf_require(&conf, "instance");
+    conf_require(&conf, "env");
+    conf_require(&conf, "classpath_abc");
+    conf_require(&conf, "main_module");
+    conf_require(&conf, "main_function");
+    conf_require(&conf, "param_file");
+    conf_require(&conf, "param");
+    conf_require(&conf, "anr_timeout_ms");
+
+    const char *instance = conf_first(&conf, "instance");
+    validate_instance(instance);
+    g_instance = instance;
+    if (conf_count(&conf, "instance") > 1)
+        hapsim_die("instance is specified more than once");
+    if (opt.instance != NULL && strcmp(opt.instance, instance) != 0)
+        hapsim_die("--instance '%s' does not match launcher.conf instance '%s'",
+                   opt.instance, instance);
+    const char *conf_bundle = conf_first(&conf, "bundle");
+    if (opt.bundle != NULL && conf_bundle != NULL && strcmp(opt.bundle, conf_bundle) != 0)
+        hapsim_die("--bundle '%s' does not match launcher.conf bundle '%s'", opt.bundle,
+                   conf_bundle);
+
+    char *v;
+    fprintf(stderr, "engine: mode %s\n", opt.check ? "config-check" : "launch");
+    v = conf_join(&conf, "var.H", "");
+    fprintf(stderr, "engine: var.H %s\n", v);
+    free(v);
+    v = conf_join(&conf, "var.SYSROOT", "");
+    fprintf(stderr, "engine: var.SYSROOT %s\n", v);
+    free(v);
+    v = conf_join(&conf, "ark_lib", ":");
+    fprintf(stderr, "engine: ark_lib %s\n", v);
+    free(v);
+    v = conf_join(&conf, "ui_lib", ":");
+    fprintf(stderr, "engine: ui_lib %s\n", v);
+    free(v);
+    v = conf_join(&conf, "ability_lib", ":");
+    fprintf(stderr, "engine: ability_lib %s\n", v);
+    free(v);
+    v = conf_join(&conf, "classpath_abc", "");
+    fprintf(stderr, "engine: classpath_abc %s\n", v);
+    free(v);
+    v = conf_join(&conf, "instance_root", "");
+    fprintf(stderr, "engine: instance_root %s\n", v);
+    free(v);
+    fprintf(stderr, "engine: instance %s\n", instance);
+    conf_print(&conf, "env");
+    conf_print(&conf, "param_file");
+    conf_print(&conf, "param");
+
+    const char *anr = conf_first(&conf, "anr_timeout_ms");
+    char *anr_end = NULL;
+    long anr_ms = strtol(anr, &anr_end, 10);
+    if (anr_end == anr || *anr_end != '\0' || anr_ms < 0)
+        hapsim_die("anr_timeout_ms: '%s' is not a non-negative integer", anr);
+
+    if (opt.check) {
+        printf("HAPSIM-ENGINE-CONFIG-OK conf=%s instance=%s params=%zu envs=%zu "
+               "anr_timeout_ms=%ld\n",
+               opt.conf, instance, conf_count(&conf, "param"),
+               conf_count(&conf, "env"), anr_ms);
+        conf_free(&conf);
+        return 0;
+    }
+
+    /* Instance tree + param seeding. */
+    char *root = conf_join(&conf, "instance_root", "");
+    char *instance_dir = join_path(root, instance);
+    ParamMap params = {0};
+    create_instance(root, instance, &params, &conf);
+    free(root);
+    print_params(&params);
+
+    /* The bootstrap is optional on the host build. */
+    char *abc_path = conf_join(&conf, "classpath_abc", "");
+    char *ark_lib = conf_join(&conf, "ark_lib", "");
+    int rc = 0;
+#ifndef HAPSIM_NO_RUNTIME
+    if (access(abc_path, R_OK) != 0)
+        hapsim_die("classpath_abc not found: %s", abc_path);
+    rc = run_bootstrap(ark_lib, abc_path);
+    if (rc == 0)
+        printf("HAPSIM-BOOTSTRAP-OK instance=%s abc=%s\n", instance, abc_path);
+#else
+    printf("HAPSIM-ENGINE-READY instance=%s dir=%s params=%zu runtime=stub\n", instance,
+           instance_dir, params.len);
+#endif
+    free(instance_dir);
+    free(abc_path);
+    free(ark_lib);
+    param_free(&params);
+    conf_free(&conf);
+    return rc;
+}

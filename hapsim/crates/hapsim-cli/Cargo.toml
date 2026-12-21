@@ -1,0 +1,18 @@
+[package]
+name = "hapsim-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "hapsim command line (DESIGN §8)"
+
+[[bin]]
+name = "hapsim"
+path = "src/main.rs"
+
+[dependencies]
+hapsim-dscore = { workspace = true }
+hapsim-launch = { workspace = true }
+hapsim-plan = { workspace = true }
+hapsim-profile = { workspace = true }
+hapsim-run = { workspace = true }

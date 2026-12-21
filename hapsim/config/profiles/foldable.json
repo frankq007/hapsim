@@ -1,0 +1,32 @@
+{
+  "name": "foldable",
+  "description": "A book-style foldable, unfolded (tablet layouts)",
+  "deviceType": "phone",
+  "width": 2208,
+  "height": 1840,
+  "densityDpi": 420,
+  "locale": "en-US",
+  "colorMode": "light",
+  "fontScale": 1.0,
+  "refreshRate": 120,
+  "model": "hapsim Foldable",
+  "systemBars": false,
+  "statusBarHeight": 0,
+  "navigationBarHeight": 0,
+  "round": false,
+  "foldStatus": "unfolded",
+  "foldStatuses": ["folded", "unfolded"],
+  "sensors": {
+    "accelerometer": [0, 9.80665, 0],
+    "gyroscope": [0, 0, 0],
+    "light": 300
+  },
+  "location": {
+    "enabled": true,
+    "latitude": 37.422,
+    "longitude": -122.0841,
+    "altitude": 10,
+    "accuracy": 5
+  },
+  "camera": "none"
+}

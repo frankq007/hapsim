@@ -1,0 +1,79 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://hapsim.dev/schemas/profile.schema.json",
+  "title": "hapsim device profile",
+  "type": "object",
+  "required": ["name", "deviceType", "width", "height", "densityDpi", "locale", "colorMode"],
+  "additionalProperties": false,
+  "properties": {
+    "name": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" },
+    "description": { "type": "string" },
+    "deviceType": {
+      "type": "string",
+      "enum": ["phone", "tablet", "2in1", "tv", "wear", "car", "default"]
+    },
+    "width": { "type": "integer", "minimum": 1, "maximum": 16384 },
+    "height": { "type": "integer", "minimum": 1, "maximum": 16384 },
+    "densityDpi": { "type": "integer", "minimum": 72, "maximum": 1280 },
+    "locale": { "type": "string" },
+    "colorMode": { "type": "string", "enum": ["light", "dark"] },
+    "fontScale": { "type": "number", "minimum": 0.5, "maximum": 3.0 },
+    "refreshRate": { "type": "number", "minimum": 1, "maximum": 240 },
+    "model": { "type": "string" },
+    "systemBars": { "type": "boolean" },
+    "statusBarHeight": { "type": "integer", "minimum": 0 },
+    "navigationBarHeight": { "type": "integer", "minimum": 0 },
+    "round": { "type": "boolean" },
+    "foldStatus": { "type": "string", "enum": ["folded", "unfolded", "half-folded"] },
+    "foldStatuses": {
+      "type": "array",
+      "items": { "type": "string", "enum": ["folded", "unfolded", "half-folded"] }
+    },
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "keyboard": { "type": "boolean" },
+        "mouse": { "type": "boolean" },
+        "touch": { "type": "boolean" },
+        "dpad": { "type": "boolean" }
+      }
+    },
+    "sensors": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accelerometer": {
+          "oneOf": [
+            { "type": "boolean" },
+            { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }
+          ]
+        },
+        "gyroscope": {
+          "oneOf": [
+            { "type": "boolean" },
+            { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }
+          ]
+        },
+        "light": {
+          "oneOf": [
+            { "type": "boolean" },
+            { "type": "number" }
+          ]
+        }
+      }
+    },
+    "location": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "latitude": { "type": "number", "minimum": -90, "maximum": 90 },
+        "longitude": { "type": "number", "minimum": -180, "maximum": 180 },
+        "altitude": { "type": "number" },
+        "accuracy": { "type": "number", "minimum": 0 }
+      }
+    },
+    "camera": { "type": "string", "enum": ["none", "test-pattern"] }
+  }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "hapsim-run"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Run orchestration: plan -> launcher.conf -> engine (DESIGN §7.1)"
+
+[dependencies]
+hapsim-dscore = { workspace = true }
+hapsim-launch = { workspace = true }
+hapsim-plan = { workspace = true }
+
+[dev-dependencies]
+hapsim-profile = { workspace = true }
