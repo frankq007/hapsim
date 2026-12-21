@@ -147,8 +147,10 @@ pub struct Outcome {
     pub runtime: String,
     /// True only when the engine reported that it actually started the app.
     pub app_started: bool,
-    /// True when the engine only ran the bootstrap (P1-P3; appStarted=false).
+    /// True when the engine actually ran the bootstrap (P1-P3; appStarted=false).
     pub bootstrap_only: bool,
+    /// Engine failure token (`abc-missing`, `config-error`, ...), if any.
+    pub failure_reason: Option<String>,
 }
 
 /// Terminal status the engine wrote to fd 3 (preferred) or that was recovered
@@ -158,6 +160,18 @@ struct Status {
     runtime: String,
     app_started: bool,
     bootstrap_only: bool,
+    reason: Option<String>,
+}
+
+/// What the private fd 3 channel told us.  The three cases are deliberately
+/// distinct: an empty channel may fall back to the engine's event lines, but a
+/// channel that carried an unparseable line is `Invalid` and yields `unknown`
+/// — it must never fall back to stdout, which an app controls.
+#[derive(Debug)]
+enum StatusChannel {
+    Absent,
+    Invalid,
+    Valid(Status),
 }
 
 fn unknown_status() -> Status {
@@ -165,6 +179,7 @@ fn unknown_status() -> Status {
         runtime: "unknown".to_string(),
         app_started: false,
         bootstrap_only: false,
+        reason: None,
     }
 }
 
@@ -203,13 +218,19 @@ pub fn execute(
                 runtime: "none".to_string(),
                 app_started: false,
                 bootstrap_only: false,
+                reason: None,
             },
         ),
         Mode::Launch => {
             let run = run_engine(&plan, paths, events)?;
-            let status = run
-                .status
-                .unwrap_or_else(|| status_from_events(&run.stdout));
+            // An unparseable fd 3 line is a failed engine status, not an
+            // invitation to trust stdout; only an absent/empty channel falls
+            // back to the HAPSIM-ENGINE- event lines.
+            let status = match run.status {
+                StatusChannel::Valid(status) => status,
+                StatusChannel::Invalid => unknown_status(),
+                StatusChannel::Absent => status_from_events(&run.stdout),
+            };
             (run.code, run.stdout, status)
         }
     };
@@ -224,6 +245,7 @@ pub fn execute(
         runtime: status.runtime,
         app_started: status.app_started,
         bootstrap_only: status.bootstrap_only,
+        failure_reason: status.reason,
     })
 }
 
@@ -237,14 +259,27 @@ fn parse_bool(token: Option<&str>) -> Option<bool> {
     }
 }
 
-/// Parse `runtime=`, `appStarted=` and `bootstrapOnly=` tokens.  `runtime`
-/// must be one the engine contract allows and the booleans must be literal
-/// `true`/`false`; anything else (e.g. app-controlled `runtime=evil`) fails
-/// the whole parse and yields an explicit unknown status.
+/// A failure token is lower-case kebab (e.g. `abc-missing`).  Anything else
+/// fails the whole status parse rather than being echoed into JSON.
+fn valid_reason(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= 64
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Parse `runtime=`, `appStarted=`, `bootstrapOnly=` and `reason=` tokens.
+/// `runtime` must be one the engine contract allows, the booleans must be
+/// literal `true`/`false`, and the reason token must be kebab-case; anything
+/// else (e.g. app-controlled `runtime=evil`) fails the whole parse and yields
+/// an explicit unknown status.  `appStarted=true` with `bootstrapOnly=true` is
+/// a contradiction: the CLI normalizes it to unknown/false here.
 fn parse_status(text: &str) -> Option<Status> {
     let mut runtime = None;
     let mut app_started = None;
     let mut bootstrap_only = None;
+    let mut reason = None;
     for token in text.split_whitespace() {
         if let Some(value) = token.strip_prefix("runtime=") {
             runtime = Some(value);
@@ -252,16 +287,29 @@ fn parse_status(text: &str) -> Option<Status> {
             app_started = Some(value);
         } else if let Some(value) = token.strip_prefix("bootstrapOnly=") {
             bootstrap_only = Some(value);
+        } else if let Some(value) = token.strip_prefix("reason=") {
+            reason = Some(value);
         }
     }
     let runtime = runtime?;
     if !matches!(runtime, "stub" | "arkvm" | "none") {
         return None;
     }
+    let app_started = parse_bool(app_started)?;
+    let bootstrap_only = parse_bool(bootstrap_only)?;
+    if app_started && bootstrap_only {
+        return None;
+    }
+    if let Some(token) = reason {
+        if !valid_reason(token) {
+            return None;
+        }
+    }
     Some(Status {
         runtime: runtime.to_string(),
-        app_started: parse_bool(app_started)?,
-        bootstrap_only: parse_bool(bootstrap_only)?,
+        app_started,
+        bootstrap_only,
+        reason: reason.map(str::to_string),
     })
 }
 
@@ -285,7 +333,7 @@ fn status_from_events(engine_stdout: &str) -> Status {
 struct EngineRun {
     code: i32,
     stdout: String,
-    status: Option<Status>,
+    status: StatusChannel,
 }
 
 struct BoundedLine {
@@ -533,7 +581,18 @@ fn run_engine(plan: &Plan, paths: &LaunchPaths, events: EventStream) -> Result<E
     } else {
         None
     };
-    let status = status_text.as_deref().and_then(parse_status);
+    let status = match status_text {
+        // No channel, no bytes, or no line before the bound: empty, so the
+        // caller may fall back to the event lines.
+        None => StatusChannel::Absent,
+        Some(text) if text.trim().is_empty() => StatusChannel::Absent,
+        Some(text) => match parse_status(&text) {
+            Some(status) => StatusChannel::Valid(status),
+            // Present but invalid: never a trusted value, and never a reason
+            // to fall back to app-controlled stdout.
+            None => StatusChannel::Invalid,
+        },
+    };
 
     // Short bounded drain for the tee; never wait for stdout EOF.
     std::thread::sleep(Duration::from_millis(150));
@@ -918,6 +977,85 @@ exit 2",
         assert!(outcome
             .engine_stdout
             .contains("HAPSIM-EVENT-TRUNCATED stream=stdout limit=line"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn parses_failure_reason_from_fd3() {
+        let root = std::env::temp_dir().join(format!("hapsim-run16-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let engine = script(
+            &root,
+            "engine-abc-missing",
+            r"printf 'status runtime=arkvm appStarted=false bootstrapOnly=false reason=abc-missing\n' >&3
+exit 2",
+        );
+        let outcome =
+            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+        assert_eq!(outcome.exit_code, 2);
+        assert_eq!(outcome.runtime, "arkvm");
+        assert!(!outcome.app_started);
+        assert!(!outcome.bootstrap_only);
+        assert_eq!(outcome.failure_reason.as_deref(), Some("abc-missing"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn invalid_fd3_line_is_unknown_not_a_stdout_fallback() {
+        let root = std::env::temp_dir().join(format!("hapsim-run17-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        // The private channel carried a line, so it is authoritative even
+        // though it is invalid: the plausible event line on stdout must not
+        // rescue it.
+        let engine = script(
+            &root,
+            "engine-bad-fd3",
+            r"printf 'status runtime=evil appStarted=true bootstrapOnly=true reason=spoof\n' >&3
+printf 'HAPSIM-ENGINE-START-FAILED runtime=stub appStarted=false bootstrapOnly=true reason=runtime-stub\n'
+exit 2",
+        );
+        let outcome =
+            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+        assert_eq!(outcome.runtime, "unknown");
+        assert!(!outcome.app_started);
+        assert!(!outcome.bootstrap_only);
+        assert_eq!(outcome.failure_reason, None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn contradictory_app_started_and_bootstrap_only_is_unknown() {
+        let root = std::env::temp_dir().join(format!("hapsim-run18-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let engine = script(
+            &root,
+            "engine-contradiction",
+            r"printf 'status runtime=arkvm appStarted=true bootstrapOnly=true reason=ok\n' >&3
+exit 0",
+        );
+        let outcome =
+            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+        assert_eq!(outcome.runtime, "unknown");
+        assert!(!outcome.app_started);
+        assert!(!outcome.bootstrap_only);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn parses_failure_reason_from_events_when_fd3_is_silent() {
+        let root = std::env::temp_dir().join(format!("hapsim-run19-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let engine = script(
+            &root,
+            "engine-config-error",
+            r"printf 'HAPSIM-ENGINE-START-FAILED runtime=none appStarted=false bootstrapOnly=false reason=config-error\n'
+exit 2",
+        );
+        let outcome =
+            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+        assert_eq!(outcome.runtime, "none");
+        assert!(!outcome.bootstrap_only);
+        assert_eq!(outcome.failure_reason.as_deref(), Some("config-error"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

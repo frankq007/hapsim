@@ -130,13 +130,14 @@ set +e
 live_code=$?
 set -e
 [ "$live_code" -eq 2 ] || { cat "$tmp/live.txt"; fail "stub run: expected exit 2, got $live_code"; }
-grep -q 'HAPSIM-ENGINE-START-FAILED instance=live .*runtime=stub appStarted=false bootstrapOnly=true reason=runtime-stub' "$tmp/live.txt" \
+# No bootstrap ran, so bootstrapOnly is a fact: false, not a mode constant.
+grep -q 'HAPSIM-ENGINE-START-FAILED instance=live .*runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub' "$tmp/live.txt" \
     || fail "engine did not report a stub START-FAILED event"
 if grep -q 'HAPSIM-ENGINE-READY' "$tmp/live.txt"; then
     fail "the stub start path emitted READY"
 fi
-grep -q 'HAPSIM-RUN exit status=2 instance=live .*runtime=stub appStarted=false' "$tmp/live.txt" \
-    || fail "run did not report the stub exit status/runtime"
+grep -q 'HAPSIM-RUN exit status=2 instance=live .*runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub' "$tmp/live.txt" \
+    || fail "run did not report the stub exit status/runtime/reason"
 live_dir=$data/run/live
 for sub in data/param data/app cache files storage/emulated/0 mnt/expand \
            data/storage/el1/bundle data/storage/el2/base; do
@@ -151,12 +152,12 @@ fi
 echo "== persist precedence / profile switch"
 # A user value in persist.para is the highest layer (DESIGN §7.10): it is
 # applied last, wins over the conf param, and survives a profile switch.
-user_persist=$(printf 'const.hapsim.userKey=keep-me\nconst.product.model=Persisted Model')
+user_persist=$(printf 'hapsim.userKey=keep-me\nconst.product.model=Persisted Model')
 printf '%s\n' "$user_persist" >"$live_dir/data/param/persist.para"
 # --check observes persist.para as the highest layer.
 "$engine" "$live_dir/launcher.conf" --check >"$tmp/check.txt" 2>&1 \
     || { cat "$tmp/check.txt"; fail "--check failed for the live instance"; }
-grep -qx 'HAPSIM-ENGINE-PARAM const.hapsim.userKey=keep-me' "$tmp/check.txt" \
+grep -qx 'HAPSIM-ENGINE-PARAM hapsim.userKey=keep-me' "$tmp/check.txt" \
     || fail "persist.para user key is missing from --check"
 grep -qx 'HAPSIM-ENGINE-PARAM const.product.model=Persisted Model' "$tmp/check.txt" \
     || fail "persist.para did not win over the conf param in --check"
@@ -176,7 +177,7 @@ for profile_name in phone tablet; do
     persist_code=$?
     set -e
     [ "$persist_code" -eq 2 ] || { cat "$tmp/persist-$profile_name.txt"; fail "persist run ($profile_name): expected stub exit 2, got $persist_code"; }
-    grep -qx 'engine: param const.hapsim.userKey=keep-me' "$tmp/persist-$profile_name.txt" \
+    grep -qx 'engine: param hapsim.userKey=keep-me' "$tmp/persist-$profile_name.txt" \
         || fail "persist.para user key was not applied ($profile_name)"
     grep -qx 'engine: param const.product.model=Persisted Model' "$tmp/persist-$profile_name.txt" \
         || fail "persist.para did not win over the conf param ($profile_name)"
@@ -188,6 +189,46 @@ for profile_name in phone tablet; do
         fail "derived const.hapsim.instance leaked into persist.para"
     fi
 done
+
+echo "== reserved persist keys"
+# persist.para is the highest layer, but not absolute: derived const.* facts
+# and the ro.* namespace stay read-only.  Only the two product keys may be
+# overridden.
+reserved_dir=$data/run/reserved
+"$cli" run com.example.app --config-only --profile tablet --instance reserved \
+    --data-root "$data" --host "$host" --sysroot "$sysroot" >"$tmp/reserved-conf.txt" \
+    || fail "reserved: --config-only failed"
+reserved_conf=$(sed -n 's/^HAPSIM-CONFIG-OK //p' "$tmp/reserved-conf.txt")
+mkdir -p "$reserved_dir/data/param"
+cat >"$reserved_dir/data/param/persist.para" <<'EOF'
+const.hapsim.instance=evil
+const.ohos.apiversion=99
+const.product.model=USER_MODEL
+ro.x=y
+hapsim.userKey=keep-me
+EOF
+"$engine" "$reserved_conf" --check >"$tmp/reserved.txt" 2>&1 \
+    || { cat "$tmp/reserved.txt"; fail "reserved: --check failed"; }
+grep -qx 'HAPSIM-ENGINE-PARAM const.hapsim.instance=reserved' "$tmp/reserved.txt" \
+    || fail "persist.para overrode the derived instance"
+if grep -qx 'HAPSIM-ENGINE-PARAM const.hapsim.instance=evil' "$tmp/reserved.txt"; then
+    fail "a reserved const.hapsim.instance reached the merged table"
+fi
+grep -q 'warning: reserved param const.hapsim.instance' "$tmp/reserved.txt" \
+    || fail "no warning for a reserved instance key"
+grep -qx 'HAPSIM-ENGINE-PARAM const.ohos.apiversion=26' "$tmp/reserved.txt" \
+    || fail "persist.para overrode const.ohos.apiversion"
+grep -q 'warning: reserved param const.ohos.apiversion' "$tmp/reserved.txt" \
+    || fail "no warning for a reserved apiversion key"
+grep -qx 'HAPSIM-ENGINE-PARAM const.product.model=USER_MODEL' "$tmp/reserved.txt" \
+    || fail "const.product.model is not overridable via persist.para"
+grep -qx 'HAPSIM-ENGINE-PARAM hapsim.userKey=keep-me' "$tmp/reserved.txt" \
+    || fail "a non-const user key was not applied"
+if grep -q 'HAPSIM-ENGINE-PARAM ro\.' "$tmp/reserved.txt"; then
+    fail "a read-only ro.* key reached the merged table"
+fi
+grep -q 'warning: reserved param ro.x' "$tmp/reserved.txt" \
+    || fail "no warning for a reserved ro.* key"
 
 echo "== fresh"
 mkdir -p "$live_dir/data/app/marker-dir"
@@ -210,7 +251,7 @@ set -e
 [ -d "$live_dir/data/storage/el2/base" ] || fail "--fresh did not recreate data/storage/el2/base"
 [ -e "$live_dir/data/bundles/installed.hap" ] || fail "--fresh deleted installed bundles"
 [ -e "$live_dir/data/param/persist.para" ] || fail "--fresh deleted persist.para"
-grep -qx 'const.hapsim.userKey=keep-me' "$live_dir/data/param/persist.para" \
+grep -qx 'hapsim.userKey=keep-me' "$live_dir/data/param/persist.para" \
     || fail "--fresh corrupted the user persist.para"
 
 echo "== storage layout / sdcard / permissions"
@@ -283,6 +324,13 @@ grep -q 'HAPSIM-CONFIG-OK .* not written (instance is running)' "$tmp/live-confi
     || fail "config-only did not say the conf was not written"
 cmp -s "$live_dir/launcher.conf" "$tmp/conf-before-live" \
     || fail "config-only overwrote a live instance's launcher.conf"
+# shellcheck disable=SC2086
+"$cli" run com.example.app --config-only --json $live >"$tmp/live-config.json" 2>/dev/null \
+    || fail "config-only --json on a live instance returned nonzero"
+grep -q '"instanceRunning": true' "$tmp/live-config.json" \
+    || fail "config-only --json did not report instanceRunning=true"
+grep -q '"launcherConf": null' "$tmp/live-config.json" \
+    || fail "config-only --json did not null launcherConf on a live instance"
 # shellcheck disable=SC2086
 "$cli" run com.example.app --dry-run $live >"$tmp/live-dry.txt" 2>&1 \
     || fail "dry-run on a live instance returned nonzero"
@@ -403,10 +451,14 @@ set -e
 [ "$launch_code" -eq 2 ] || fail "--json launch: expected stub exit 2, got $launch_code"
 grep -q '"runtime": "stub"' "$tmp/launch.json" || fail "json runtime is missing"
 grep -q '"appStarted": false' "$tmp/launch.json" || fail "json appStarted is missing"
-grep -q '"bootstrapOnly": true' "$tmp/launch.json" || fail "json bootstrapOnly is missing"
+grep -q '"bootstrapOnly": false' "$tmp/launch.json" || fail "json bootstrapOnly is missing"
+grep -q '"instanceRunning": false' "$tmp/launch.json" || fail "json instanceRunning is missing"
+grep -q '"failureReason": "runtime-stub"' "$tmp/launch.json" || fail "json failureReason is missing"
+grep -q '"engineStdout": "HAPSIM-ENGINE-START-FAILED' "$tmp/launch.json" \
+    || fail "json engineStdout does not carry the failure event"
 grep -q '"schemaVersion": 1' "$tmp/launch.json" || fail "json schemaVersion missing"
-grep -q 'HAPSIM-RUN exit status=2 instance=live' "$tmp/launch.err" \
-    || fail "--json did not emit the exit event on stderr"
+grep -q 'HAPSIM-RUN exit status=2 instance=live .*bootstrapOnly=false reason=runtime-stub' "$tmp/launch.err" \
+    || fail "--json did not emit bootstrapOnly/reason in the exit event on stderr"
 
 echo "== conf value escaping"
 # A newline in a user-controlled value must not become a second conf line.
@@ -480,6 +532,33 @@ set -e
 [ "$hint_code" -eq 2 ] || fail "top-level .hap hint: expected exit 2, got $hint_code"
 grep -qF -- '--hap is rejected today' "$tmp/hap-hint.txt" \
     || fail "top-level .hap hint still points at the rejected --hap flag"
+
+echo "== failure reason / fd3 status"
+# Every hapsim_die path is a structured failure: conf error -> exit 2,
+# START-FAILED reason=config-error, and bootstrapOnly=false (no bootstrap ran).
+bad_conf=$tmp/bad.conf
+grep -v '^main_function' "$conf" >"$bad_conf"
+mkfifo "$tmp/status.fifo"
+cat "$tmp/status.fifo" >"$tmp/status.line" &
+reader=$!
+set +e
+"$engine" "$bad_conf" --check >"$tmp/bad-engine.txt" 2>&1 3>"$tmp/status.fifo"
+bad_code=$?
+set -e
+wait "$reader"
+[ "$bad_code" -eq 2 ] || { cat "$tmp/bad-engine.txt"; fail "conf error: expected exit 2, got $bad_code"; }
+grep -q 'HAPSIM-ENGINE-START-FAILED runtime=none appStarted=false bootstrapOnly=false reason=config-error' \
+    "$tmp/bad-engine.txt" || fail "conf error did not emit START-FAILED reason=config-error"
+grep -q 'status runtime=none appStarted=false bootstrapOnly=false reason=config-error' \
+    "$tmp/status.line" || fail "conf error did not write the fd3 status line"
+# Usage errors use their own token and are still structured.
+set +e
+"$engine" >"$tmp/usage.txt" 2>&1
+usage_code=$?
+set -e
+[ "$usage_code" -eq 2 ] || fail "usage error: expected exit 2, got $usage_code"
+grep -q 'HAPSIM-ENGINE-START-FAILED runtime=none appStarted=false bootstrapOnly=false reason=usage-error' \
+    "$tmp/usage.txt" || fail "usage error did not emit START-FAILED reason=usage-error"
 
 echo "== removed watchdog surface"
 # HISTORICAL-REMOVED: the UI-watchdog option/key was deleted in batch B (exit 3

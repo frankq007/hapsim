@@ -68,6 +68,7 @@ if [ ! -e "$host_pack/lib64/libffrt.so" ] && [ -e "$host_pack/lib64/ndk/libffrt.
         ln -s "$entry" "$host_pack/lib64/${entry##*/}"
     done
     ln -s "$sysroot/system/lib64/ndk/libffrt.so" "$host_pack/lib64/libffrt.so"
+    echo "p3: dev-sysroot libffrt host overlay active: $host_pack/lib64/libffrt.so -> $sysroot/system/lib64/ndk/libffrt.so" >&2
 fi
 
 echo "== launcher.conf"
@@ -97,7 +98,7 @@ case ":$libpath:" in
 esac
 
 # A user value in persist.para is the highest layer and must survive the run.
-user_persist='const.hapsim.userKey=keep-me'
+user_persist='hapsim.userKey=keep-me'
 mkdir -p "$tmp/data/run/p3/data/param"
 printf '%s\n' "$user_persist" >"$tmp/data/run/p3/data/param/persist.para"
 
@@ -148,7 +149,7 @@ dir=$tmp/data/run/p3
 # persist.para holds only what the user set; derived params are not written.
 [ "$(cat "$dir/data/param/persist.para")" = "$user_persist" ] \
     || fail "the engine rewrote persist.para"
-grep -qx 'engine: param const.hapsim.userKey=keep-me' "$tmp/engine.txt" \
+grep -qx 'engine: param hapsim.userKey=keep-me' "$tmp/engine.txt" \
     || fail "persist.para user value was not applied"
 if grep -q '^const.hapsim.instance=' "$dir/data/param/persist.para"; then
     fail "derived const.hapsim.instance leaked into persist.para"
@@ -167,5 +168,28 @@ grep -q 'HAPSIM-ENGINE-READY .*runtime=arkvm appStarted=false bootstrapOnly=true
 grep -q '"runtime": "arkvm"' "$tmp/p3.json" || fail "JSON runtime is not arkvm"
 grep -q '"appStarted": false' "$tmp/p3.json" || fail "JSON appStarted is not false"
 grep -q '"bootstrapOnly": true' "$tmp/p3.json" || fail "JSON bootstrapOnly is not true"
+
+echo "== missing abc failure reason"
+# A missing classpath_abc is a pre-bootstrap failure: exit 2, START-FAILED
+# reason=abc-missing, bootstrapOnly=false, and the event is captured even
+# though the engine only wrote it to stdout.
+no_abc=$tmp/no-abc-sysroot
+mkdir -p "$no_abc/system/etc/param" "$no_abc/etc"
+: >"$no_abc/system/etc/param/system.para"
+set +e
+LD_LIBRARY_PATH="$libpath" "$cli" run com.hapsim.bootstrap --headless --instance no-abc \
+    --host "$host_pack" --sysroot "$no_abc" --data-root "$tmp/data" \
+    --engine "$engine" --json >"$tmp/no-abc.json" 2>"$tmp/no-abc.err"
+no_abc_code=$?
+set -e
+[ "$no_abc_code" -eq 2 ] || { tail -30 "$tmp/no-abc.err"; fail "missing abc: expected exit 2, got $no_abc_code"; }
+grep -q 'HAPSIM-ENGINE-START-FAILED .*appStarted=false bootstrapOnly=false reason=abc-missing' \
+    "$tmp/no-abc.err" || fail "missing abc did not emit START-FAILED reason=abc-missing on stderr"
+grep -q '"failureReason": "abc-missing"' "$tmp/no-abc.json" \
+    || fail "JSON failureReason is not abc-missing"
+grep -q '"bootstrapOnly": false' "$tmp/no-abc.json" \
+    || fail "a pre-bootstrap failure reported bootstrapOnly=true"
+grep -q '"engineStdout": "HAPSIM-ENGINE-START-FAILED' "$tmp/no-abc.json" \
+    || fail "engineStdout is empty or missing the failure event"
 
 echo "P3-INTEGRATION-OK"

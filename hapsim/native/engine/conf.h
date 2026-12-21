@@ -22,8 +22,17 @@ typedef struct {
     size_t cvars;
 } HapsimConf;
 
-/* Print "hapsim_engine: ..." to stderr and exit 2. */
+/* Called just before a fatal parse/IO path exits, so the launcher can emit its
+ * terminal status line and START-FAILED event.  `code` is the process exit
+ * code the failure would have used. */
+typedef void (*HapsimFailHook)(const char *reason, int code);
+void conf_set_fail_hook(HapsimFailHook hook);
+
+/* Print "hapsim_engine: ..." to stderr and exit 2.  The default reason token
+ * is `config-error`; call hapsim_die_reason() to name a different one. */
 void hapsim_die(const char *fmt, ...) __attribute__((format(printf, 1, 2), noreturn));
+void hapsim_die_reason(const char *reason, const char *fmt, ...)
+    __attribute__((format(printf, 2, 3), noreturn));
 
 void conf_load(const char *path, HapsimConf *conf);
 void conf_free(HapsimConf *conf);

@@ -43,6 +43,10 @@
 #endif
 
 static const char *g_instance = NULL;
+/* Filled in once the instance tree is resolved; lets a late failure event
+ * still name the instance it failed on.  NULL means "not resolved yet". */
+static const char *g_instance_dir = NULL;
+static size_t g_param_count = 0;
 
 /* ------------------------------------------------------------------ */
 /* terminal status over the private fd 3 channel                       */
@@ -61,8 +65,10 @@ typedef struct {
 } EngineStatus;
 
 /* P1-P3 never start an application: only the bootstrap runs.  P4's AppRunner
- * is the only place allowed to set app_started and clear bootstrap_only. */
-static EngineStatus g_status = {"none", 0, 1, "engine-error"};
+ * is the only place allowed to set app_started.  `bootstrap_only` is a fact,
+ * not a mode constant: it stays false until the bootstrap has actually started
+ * (run_bootstrap sets it), so a pre-bootstrap failure reports false. */
+static EngineStatus g_status = {"none", 0, 0, "engine-error"};
 static int g_status_fd = -1;
 
 static void status_open(void)
@@ -104,6 +110,48 @@ static void status_emit(void)
     }
 }
 
+/* Emit the failure event on stdout (the engine event stream).  Instance and
+ * dir are only included once known, so a usage/config failure before the tree
+ * is resolved still produces a parseable line. */
+static void event_start_failed(void)
+{
+    const char *app = "false";
+    const char *boot = g_status.bootstrap_only ? "true" : "false";
+    if (g_instance != NULL && g_instance_dir != NULL) {
+        printf("HAPSIM-ENGINE-START-FAILED instance=%s dir=%s params=%zu runtime=%s "
+               "appStarted=%s bootstrapOnly=%s reason=%s\n",
+               g_instance, g_instance_dir, g_param_count, g_status.runtime, app, boot,
+               g_status.reason);
+    } else if (g_instance != NULL) {
+        printf("HAPSIM-ENGINE-START-FAILED instance=%s runtime=%s appStarted=%s "
+               "bootstrapOnly=%s reason=%s\n",
+               g_instance, g_status.runtime, app, boot, g_status.reason);
+    } else {
+        printf("HAPSIM-ENGINE-START-FAILED runtime=%s appStarted=%s bootstrapOnly=%s "
+               "reason=%s\n",
+               g_status.runtime, app, boot, g_status.reason);
+    }
+    fflush(stdout);
+}
+
+/* The one failure exit: record the token, write the fd 3 status line, emit
+ * HAPSIM-ENGINE-START-FAILED, then exit.  hapsim_die paths reach this through
+ * the hook installed in main(). */
+static void status_fail(const char *reason, int code) __attribute__((noreturn));
+static void status_fail(const char *reason, int code)
+{
+    g_status.reason = reason;
+    status_emit(); /* exactly one fd 3 line; atexit's writer becomes a no-op */
+    event_start_failed();
+    exit(code);
+}
+
+/* conf.c calls this for every fatal parse/IO path. */
+static void fail_hook(const char *reason, int code)
+{
+    status_fail(reason, code);
+}
+
 /* ------------------------------------------------------------------ */
 /* small string/map helpers                                           */
 
@@ -112,7 +160,7 @@ static char *xstrdup(const char *s)
     size_t n = strlen(s) + 1;
     char *out = malloc(n);
     if (out == NULL)
-        hapsim_die("out of memory");
+        hapsim_die_reason("internal-error", "out of memory");
     memcpy(out, s, n);
     return out;
 }
@@ -122,7 +170,7 @@ static char *join_path(const char *a, const char *b)
     size_t n = strlen(a) + strlen(b) + 2;
     char *out = malloc(n);
     if (out == NULL)
-        hapsim_die("out of memory");
+        hapsim_die_reason("internal-error", "out of memory");
     snprintf(out, n, "%s/%s", a, b);
     return out;
 }
@@ -137,7 +185,7 @@ static char *absolute_path(const char *path)
         return xstrdup(path);
     char *cwd = getcwd(NULL, 0);
     if (cwd == NULL)
-        hapsim_die("getcwd: %s", strerror(errno));
+        hapsim_die_reason("internal-error", "getcwd: %s", strerror(errno));
     char *out = join_path(cwd, path);
     free(cwd);
     return out;
@@ -151,11 +199,11 @@ static void mkdir_p_mode(const char *path, mode_t mode)
             continue;
         *p = '\0';
         if (mkdir(copy, mode) != 0 && errno != EEXIST)
-            hapsim_die("mkdir %s: %s", copy, strerror(errno));
+            hapsim_die_reason("internal-error", "mkdir %s: %s", copy, strerror(errno));
         *p = '/';
     }
     if (mkdir(copy, mode) != 0 && errno != EEXIST)
-        hapsim_die("mkdir %s: %s", copy, strerror(errno));
+        hapsim_die_reason("internal-error", "mkdir %s: %s", copy, strerror(errno));
     free(copy);
 }
 
@@ -188,7 +236,7 @@ static void param_set(ParamMap *map, const char *key, const char *value)
         map->cap = map->cap ? map->cap * 2 : 64;
         map->items = realloc(map->items, map->cap * sizeof(*map->items));
         if (map->items == NULL)
-            hapsim_die("out of memory");
+            hapsim_die_reason("internal-error", "out of memory");
     }
     map->items[map->len].key = xstrdup(key);
     map->items[map->len].value = xstrdup(value);
@@ -205,9 +253,24 @@ static void param_free(ParamMap *map)
     memset(map, 0, sizeof(*map));
 }
 
+/* A persist.para value may override user-facing keys, but not the derived
+ * const.* facts or the read-only ro.* namespace.  `const.product.model` and
+ * `const.product.devicetype` are the two derived product keys the owner ruled
+ * overridable; every other const.* stays read-only. */
+static int param_reserved(const char *key)
+{
+    if (strncmp(key, "ro.", 3) == 0)
+        return 1;
+    if (strncmp(key, "const.", 6) != 0)
+        return 0;
+    return strcmp(key, "const.product.model") != 0 &&
+           strcmp(key, "const.product.devicetype") != 0;
+}
+
 /* Parse "key=value" lines from one file into the map.  Missing files are a
- * warning, not an error: a dev sysroot may not ship every param file. */
-static void param_load_file(ParamMap *map, const char *path)
+ * warning, not an error: a dev sysroot may not ship every param file.
+ * `persist_layer` enables the reserved-key rule for persist.para. */
+static void param_load_file_layer(ParamMap *map, const char *path, int persist_layer)
 {
     FILE *fp = fopen(path, "r");
     if (fp == NULL) {
@@ -238,11 +301,24 @@ static void param_load_file(ParamMap *map, const char *path)
         char *value = eq + 1;
         while (*value && isspace((unsigned char)*value))
             value++;
-        if (*key)
+        if (*key) {
+            if (persist_layer && param_reserved(key)) {
+                fprintf(stderr,
+                        "engine: warning: reserved param %s ignored "
+                        "(persist.para cannot override a derived or read-only key)\n",
+                        key);
+                continue;
+            }
             param_set(map, key, value);
+        }
     }
     free(line);
     fclose(fp);
+}
+
+static void param_load_file(ParamMap *map, const char *path)
+{
+    param_load_file_layer(map, path, 0);
 }
 
 /* `key=value` from a launcher.conf `param` entry. */
@@ -268,10 +344,11 @@ static void validate_instance(const char *instance)
 {
     size_t len = strlen(instance);
     if (len == 0 || len > 64 || strcmp(instance, ".") == 0 || strcmp(instance, "..") == 0)
-        hapsim_die("instance: invalid name '%s'", instance);
+        hapsim_die_reason("config-error", "instance: invalid name '%s'", instance);
     for (const char *p = instance; *p; p++) {
         if (!(isalnum((unsigned char)*p) || *p == '.' || *p == '_' || *p == '-'))
-            hapsim_die("instance: invalid character '%c' in '%s'", *p, instance);
+            hapsim_die_reason("config-error", "instance: invalid character '%c' in '%s'", *p,
+                              instance);
     }
 }
 
@@ -283,10 +360,10 @@ static void acquire_lock(const char *dir)
     char *path = join_path(dir, ".lock");
     int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (fd < 0)
-        hapsim_die("cannot open %s: %s", path, strerror(errno));
+        hapsim_die_reason("internal-error", "cannot open %s: %s", path, strerror(errno));
     /* Tighten a lock file created by an older build. */
     if (fchmod(fd, 0600) != 0)
-        hapsim_die("cannot chmod %s: %s", path, strerror(errno));
+        hapsim_die_reason("internal-error", "cannot chmod %s: %s", path, strerror(errno));
     if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
         if (errno == EWOULDBLOCK || errno == EAGAIN) {
             char buf[64];
@@ -297,18 +374,21 @@ static void acquire_lock(const char *dir)
                 pid = strtol(buf, NULL, 10);
             }
             if (pid > 0)
-                hapsim_die("instance '%s' is already running (pid %ld)", g_instance, pid);
-            hapsim_die("instance '%s' is already running", g_instance);
+                hapsim_die_reason("instance-locked",
+                                  "instance '%s' is already running (pid %ld)", g_instance,
+                                  pid);
+            hapsim_die_reason("instance-locked", "instance '%s' is already running",
+                              g_instance);
         }
-        hapsim_die("flock %s: %s", path, strerror(errno));
+        hapsim_die_reason("internal-error", "flock %s: %s", path, strerror(errno));
     }
     if (ftruncate(fd, 0) != 0)
-        hapsim_die("cannot truncate %s: %s", path, strerror(errno));
+        hapsim_die_reason("internal-error", "cannot truncate %s: %s", path, strerror(errno));
     char line[32];
     int len = snprintf(line, sizeof(line), "%ld\n", (long)getpid());
     ssize_t wrote = len < 0 ? -1 : write(fd, line, (size_t)len);
     if (wrote != (ssize_t)len)
-        hapsim_die("cannot write %s: %s", path, strerror(errno));
+        hapsim_die_reason("internal-error", "cannot write %s: %s", path, strerror(errno));
     free(path);
 }
 
@@ -325,17 +405,17 @@ static int bind_control_socket(const char *dir)
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
     if (strlen(path) >= sizeof(addr.sun_path))
-        hapsim_die("control.sock path is too long: %s", path);
+        hapsim_die_reason("socket-error", "control.sock path is too long: %s", path);
     strcpy(addr.sun_path, path);
 
     if (unlink(path) != 0 && errno != ENOENT)
-        hapsim_die("unlink %s: %s", path, strerror(errno));
+        hapsim_die_reason("socket-error", "unlink %s: %s", path, strerror(errno));
 
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0)
-        hapsim_die("socket: %s", strerror(errno));
+        hapsim_die_reason("socket-error", "socket: %s", strerror(errno));
     if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0)
-        hapsim_die("bind %s: %s", path, strerror(errno));
+        hapsim_die_reason("socket-error", "bind %s: %s", path, strerror(errno));
     free(path);
     return fd;
 }
@@ -347,16 +427,16 @@ static void remove_tree(const char *path)
     if (lstat(path, &st) != 0) {
         if (errno == ENOENT)
             return;
-        hapsim_die("lstat %s: %s", path, strerror(errno));
+        hapsim_die_reason("internal-error", "lstat %s: %s", path, strerror(errno));
     }
     if (!S_ISDIR(st.st_mode)) {
         if (unlink(path) != 0 && errno != ENOENT)
-            hapsim_die("unlink %s: %s", path, strerror(errno));
+            hapsim_die_reason("internal-error", "unlink %s: %s", path, strerror(errno));
         return;
     }
     DIR *d = opendir(path);
     if (d == NULL)
-        hapsim_die("opendir %s: %s", path, strerror(errno));
+        hapsim_die_reason("internal-error", "opendir %s: %s", path, strerror(errno));
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL) {
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
@@ -367,7 +447,7 @@ static void remove_tree(const char *path)
     }
     closedir(d);
     if (rmdir(path) != 0 && errno != ENOENT)
-        hapsim_die("rmdir %s: %s", path, strerror(errno));
+        hapsim_die_reason("internal-error", "rmdir %s: %s", path, strerror(errno));
 }
 
 /* --fresh: clear application data only; bundles, the param store and the
@@ -408,7 +488,7 @@ static void seed_params(ParamMap *params, const HapsimConf *conf,
 
     char *persist = join_path(instance_dir, "data/param/persist.para");
     if (access(persist, F_OK) == 0)
-        param_load_file(params, persist);
+        param_load_file_layer(params, persist, 1);
     free(persist);
 }
 
@@ -421,9 +501,11 @@ static void create_instance(const char *root, const char *instance, ParamMap *pa
      * conf's instance_root (or --data-root) was relative. */
     char *dir = absolute_path(rel);
     free(rel);
+    /* Remembered for a failure event emitted after the tree exists. */
+    g_instance_dir = xstrdup(dir);
     /* The sandbox is user-private (0700); a pre-existing 0755 dir is fixed. */
     if (chmod(dir, 0700) != 0)
-        hapsim_die("chmod %s: %s", dir, strerror(errno));
+        hapsim_die_reason("internal-error", "chmod %s: %s", dir, strerror(errno));
 
     /* Lock before touching any app data: --fresh must never delete a live
      * instance's data.  The lock fd lives for the process lifetime. */
@@ -554,7 +636,7 @@ static int run_bootstrap(const char *ark_lib, const char *abc_path)
 
     void *option = calloc(1, 64 * 1024);
     if (option == NULL)
-        hapsim_die("out of memory");
+        hapsim_die_reason("internal-error", "out of memory");
     void *vm = create(option);
     if (vm == NULL) {
         fprintf(stderr, "engine: CreateJSVM failed\n");
@@ -566,20 +648,23 @@ static int run_bootstrap(const char *ark_lib, const char *abc_path)
     unsigned char *abc = read_file(abc_path, &size);
     if (abc == NULL) {
         fprintf(stderr, "engine: cannot read %s\n", abc_path);
-        g_status.reason = "bootstrap-missing";
+        g_status.reason = "abc-missing";
         if (destroy)
             destroy(vm);
         return 2;
     }
     if (size < 16 || memcmp(abc, "PANDA", 5) != 0) {
         fprintf(stderr, "engine: %s is not a panda abc file\n", abc_path);
-        g_status.reason = "bootstrap-invalid";
+        g_status.reason = "abc-invalid";
         free(abc);
         if (destroy)
             destroy(vm);
         return 2;
     }
 
+    /* From here the bootstrap is actually starting: it is no longer a
+     * pre-bootstrap failure, so bootstrapOnly becomes true. */
+    g_status.bootstrap_only = 1;
     hstr filename, entry;
     hstr_init(&filename, abc_path);
     hstr_init(&entry, abc_path);
@@ -626,7 +711,7 @@ static void usage(const char *argv0)
             "       [--module NAME] [--ability NAME] [--hap FILE] [--headless]\n"
             "       [--fresh] [--check] [--ps/--pi/--pb/--psn/--pp KEY VALUE]\n",
             argv0);
-    exit(2);
+    status_fail("usage-error", 2);
 }
 
 static void parse_args(int argc, char **argv, Options *opt)
@@ -681,6 +766,9 @@ int main(int argc, char **argv)
 
     /* Event stream is stdout and must flush per line for agents. */
     setvbuf(stdout, NULL, _IOLBF, 0);
+    /* Every fatal path (usage, conf parse, lock, socket, ...) emits the fd 3
+     * status line and START-FAILED event through the launcher hook. */
+    conf_set_fail_hook(fail_hook);
     Options opt;
     parse_args(argc, argv, &opt);
 
@@ -708,14 +796,16 @@ int main(int argc, char **argv)
     validate_instance(instance);
     g_instance = instance;
     if (conf_count(&conf, "instance") > 1)
-        hapsim_die("instance is specified more than once");
+        hapsim_die_reason("config-error", "instance is specified more than once");
     if (opt.instance != NULL && strcmp(opt.instance, instance) != 0)
-        hapsim_die("--instance '%s' does not match launcher.conf instance '%s'",
-                   opt.instance, instance);
+        hapsim_die_reason("config-error",
+                          "--instance '%s' does not match launcher.conf instance '%s'",
+                          opt.instance, instance);
     const char *conf_bundle = conf_first(&conf, "bundle");
     if (opt.bundle != NULL && conf_bundle != NULL && strcmp(opt.bundle, conf_bundle) != 0)
-        hapsim_die("--bundle '%s' does not match launcher.conf bundle '%s'", opt.bundle,
-                   conf_bundle);
+        hapsim_die_reason("config-error",
+                          "--bundle '%s' does not match launcher.conf bundle '%s'", opt.bundle,
+                          conf_bundle);
 
     char *v;
     fprintf(stderr, "engine: mode %s\n", opt.check ? "config-check" : "launch");
@@ -776,48 +866,44 @@ int main(int argc, char **argv)
     ParamMap params = {0};
     create_instance(root, instance, &params, &conf, opt.fresh);
     free(root);
+    g_param_count = params.len;
     print_params(&params);
 
     /* The bootstrap is optional on the host build. */
     char *abc_path = conf_join(&conf, "classpath_abc", "");
     char *ark_lib = conf_join(&conf, "ark_lib", "");
-    int rc = 0;
 #ifndef HAPSIM_NO_RUNTIME
     g_status.runtime = "arkvm";
     if (access(abc_path, R_OK) != 0) {
-        g_status.reason = "bootstrap-missing";
-        hapsim_die("classpath_abc not found: %s", abc_path);
+        fprintf(stderr, "engine: classpath_abc not found: %s\n", abc_path);
+        status_fail("abc-missing", 2);
     }
-    rc = run_bootstrap(ark_lib, abc_path);
+    int rc = run_bootstrap(ark_lib, abc_path);
     if (rc == 0) {
         /* P1-P3 ran only the bootstrap: the application did not start. */
         g_status.reason = "ok";
         printf("HAPSIM-ENGINE-READY instance=%s dir=%s params=%zu runtime=arkvm "
-               "appStarted=false bootstrapOnly=true\n",
-               instance, instance_dir, params.len);
+               "appStarted=false bootstrapOnly=%s\n",
+               instance, instance_dir, params.len,
+               g_status.bootstrap_only ? "true" : "false");
         printf("HAPSIM-BOOTSTRAP-OK instance=%s abc=%s\n", instance, abc_path);
     } else {
-        printf("HAPSIM-ENGINE-START-FAILED instance=%s dir=%s params=%zu "
-               "runtime=arkvm appStarted=false bootstrapOnly=true reason=%s\n",
-               instance, instance_dir, params.len, g_status.reason);
+        status_fail(g_status.reason, rc);
     }
 #else
     /* Host build has no runtime: nothing ran.  Report a failed start (exit 2,
-     * "cannot start") so an agent can never mistake it for a normal exit. */
+     * "cannot start") so an agent can never mistake it for a normal exit.  No
+     * bootstrap started, so bootstrapOnly stays false. */
     g_status.runtime = "stub";
-    g_status.reason = "runtime-stub";
     fprintf(stderr,
             "engine: HAPSIM-UNIMPL runtime-stub (host build has no ArkVM; the "
             "application did not start)\n");
-    printf("HAPSIM-ENGINE-START-FAILED instance=%s dir=%s params=%zu runtime=stub "
-           "appStarted=false bootstrapOnly=true reason=runtime-stub\n",
-           instance, instance_dir, params.len);
-    rc = 2;
+    status_fail("runtime-stub", 2);
 #endif
     free(instance_dir);
     free(abc_path);
     free(ark_lib);
     param_free(&params);
     conf_free(&conf);
-    return rc;
+    return 0;
 }

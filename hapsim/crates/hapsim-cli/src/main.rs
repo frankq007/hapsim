@@ -695,14 +695,19 @@ fn run_cmd(args: &[String]) -> Result<u8> {
 }
 
 fn run_exit_line(outcome: &hapsim_run::Outcome) -> String {
-    format!(
-        "HAPSIM-RUN exit status={} instance={} conf={} runtime={} appStarted={}",
+    let mut line = format!(
+        "HAPSIM-RUN exit status={} instance={} conf={} runtime={} appStarted={} bootstrapOnly={}",
         outcome.exit_code,
         outcome.plan.instance,
         outcome.plan.launcher_conf.display(),
         outcome.runtime,
-        outcome.app_started
-    )
+        outcome.app_started,
+        outcome.bootstrap_only
+    );
+    if let Some(reason) = &outcome.failure_reason {
+        line.push_str(&format!(" reason={reason}"));
+    }
+    line
 }
 
 fn run_json(outcome: &hapsim_run::Outcome, paths: &LaunchPaths) -> Json {
@@ -747,6 +752,15 @@ fn run_json(outcome: &hapsim_run::Outcome, paths: &LaunchPaths) -> Json {
     root.insert("appStarted".into(), Json::Bool(outcome.app_started));
     // P1-P3 only run the bootstrap; a real app start (P4) clears this.
     root.insert("bootstrapOnly".into(), Json::Bool(outcome.bootstrap_only));
+    // Structured failure token, or null when the engine did not report one.
+    root.insert(
+        "failureReason".into(),
+        outcome
+            .failure_reason
+            .as_ref()
+            .map(|reason| Json::Str(reason.clone()))
+            .unwrap_or(Json::Null),
+    );
     root.insert(
         "engine".into(),
         Json::Str(paths.engine_binary().display().to_string()),

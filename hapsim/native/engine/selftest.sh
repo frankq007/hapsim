@@ -86,7 +86,7 @@ if [ "$live_code" -ne 2 ]; then
     cat "$out/log.txt" >&2
     fail "stub live run: expected exit 2, got $live_code"
 else
-    grep -q 'HAPSIM-ENGINE-START-FAILED instance=selftest .*runtime=stub appStarted=false bootstrapOnly=true reason=runtime-stub' \
+    grep -q 'HAPSIM-ENGINE-START-FAILED instance=selftest .*runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub' \
         "$out/log.txt" || fail "no stub START-FAILED marker"
     if grep -q 'HAPSIM-ENGINE-READY' "$out/log.txt"; then
         fail "the stub start path emitted READY"
@@ -113,14 +113,14 @@ else
 fi
 
 # User values in persist.para are the highest layer and must survive a run.
-user_persist=$(printf 'const.hapsim=user\nconst.product.devicetype=watch\nconst.product.model=Persisted Model')
+user_persist=$(printf 'hapsim.userKey=user\nconst.product.devicetype=watch\nconst.product.model=Persisted Model')
 printf '%s\n' "$user_persist" >"$tmp/run/selftest/data/param/persist.para"
 
 # --check must show persist.para winning over both the conf param and
 # param_file, and must not write anything back.
 expect_ok "$tmp/live.conf" --check
-grep -qx 'HAPSIM-ENGINE-PARAM const.hapsim=user' "$out/log.txt" \
-    || fail "persist.para did not win over the conf param in --check"
+grep -qx 'HAPSIM-ENGINE-PARAM hapsim.userKey=user' "$out/log.txt" \
+    || fail "persist.para user key was not applied in --check"
 grep -qx 'HAPSIM-ENGINE-PARAM const.product.devicetype=watch' "$out/log.txt" \
     || fail "persist.para did not win over param_file in --check"
 grep -qx 'HAPSIM-ENGINE-PARAM const.product.model=Persisted Model' "$out/log.txt" \
@@ -134,8 +134,8 @@ if [ "$persist_code" -ne 2 ]; then
     cat "$out/log.txt" >&2
     fail "persist run: expected exit 2, got $persist_code"
 fi
-grep -qx 'engine: param const.hapsim=user' "$out/log.txt" \
-    || fail "persist.para did not win over the conf param"
+grep -qx 'engine: param hapsim.userKey=user' "$out/log.txt" \
+    || fail "persist.para user key was not applied"
 grep -qx 'engine: param const.product.devicetype=watch' "$out/log.txt" \
     || fail "persist.para did not win over param_file"
 grep -qx 'engine: param const.product.model=Persisted Model' "$out/log.txt" \

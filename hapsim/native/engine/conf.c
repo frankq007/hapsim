@@ -23,23 +23,46 @@
 #include <string.h>
 
 static const char *g_conf_path = "launcher.conf";
+static HapsimFailHook g_fail_hook;
+
+void conf_set_fail_hook(HapsimFailHook hook)
+{
+    g_fail_hook = hook;
+}
+
+static void die_v(const char *reason, int code, const char *fmt, va_list ap)
+    __attribute__((noreturn));
+static void die_v(const char *reason, int code, const char *fmt, va_list ap)
+{
+    fprintf(stderr, "hapsim_engine: ");
+    vfprintf(stderr, fmt, ap);
+    fputc('\n', stderr);
+    /* Every fatal path goes through the launcher's hook, which writes the fd 3
+     * status line and the START-FAILED event before exiting. */
+    if (g_fail_hook != NULL)
+        g_fail_hook(reason, code);
+    exit(code);
+}
 
 void hapsim_die(const char *fmt, ...)
 {
     va_list ap;
-    fprintf(stderr, "hapsim_engine: ");
     va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
-    va_end(ap);
-    fputc('\n', stderr);
-    exit(2);
+    die_v("config-error", 2, fmt, ap);
+}
+
+void hapsim_die_reason(const char *reason, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    die_v(reason, 2, fmt, ap);
 }
 
 static void *xrealloc(void *ptr, size_t size)
 {
     void *out = realloc(ptr, size);
     if (out == NULL)
-        hapsim_die("out of memory");
+        hapsim_die_reason("internal-error", "out of memory");
     return out;
 }
 
