@@ -246,6 +246,14 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
   `reason=ok` 也不带 `reason=`）；`--json` 模式把同一
   事件写到 **stderr**，stdout 仍只有一个 JSON 文档，退出码同时出现在
   文档的 `exitCode` 字段里。
+- 非 `--json` 的 `run --config-only` / `run --dry-run` 各以一条 CLI 令牌
+  收尾，都写 **stdout**：`HAPSIM-CONFIG-OK <conf 路径>` 与
+  `HAPSIM-DRY-RUN-OK instance=<i> conf=<conf 路径>`。落在存活实例上、conf
+  未落盘时分别变为
+  `HAPSIM-CONFIG-OK <conf 路径> not written (instance is running)` 与
+  `HAPSIM-DRY-RUN-OK instance=<i> conf=<conf 路径> not written (instance is running)`。
+  `--json` 下这两条都不出现（stdout 只有 JSON 文档）；集成脚本靠
+  `sed -n 's/^HAPSIM-CONFIG-OK //p'` 从写入形态取 conf 路径。
 
 ### 锁、并发与控制面
 

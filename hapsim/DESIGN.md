@@ -1342,8 +1342,9 @@ deadline 仍无法表示则报错，绝不关闭看门狗。该毫秒值写进�
 `timeoutMs` 不出现。示例值：`0` = 1 ms 看门狗，`300000` = 5 分钟，
 `31536000000` = 365 天上限。
 
-**P1–P3 现状**：上面列出的生命周期事件都还没有发射。实际可见的
-engine 行是：`HAPSIM-ENGINE-CONFIG-OK`（`--check`，stdout）、
+**P1–P3 现状**：上面列出的生命周期事件都还没有发射。实际可见的行分
+engine 行与 CLI 行两类。engine 行是：
+`HAPSIM-ENGINE-CONFIG-OK`（`--check`，stdout）、
 `HAPSIM-ENGINE-PARAM key=value`（`--check`，stderr）、
 `HAPSIM-ENGINE-READY` 或 `HAPSIM-ENGINE-START-FAILED`、
 `HAPSIM-BOOTSTRAP-OK`、`HAPSIM-SA-HANDWRITTEN-OK`、
@@ -1356,6 +1357,16 @@ engine 行是：`HAPSIM-ENGINE-CONFIG-OK`（`--check`，stdout）、
 JSNApi 符号缺失时也只向 stderr 打印
 `HAPSIM-WARN bootstrap-symbol-missing symbol=<name> <consequence>`（每个
 缺失符号一行，见 §7.13 的 `symbols` 行），不写 stdout，也不改变退出码。
+CLI 行里，`run --config-only` 与 `run --dry-run` 各以一条机器可读令牌收尾，
+都写 **stdout**：`HAPSIM-CONFIG-OK <conf 路径>` 与
+`HAPSIM-DRY-RUN-OK instance=<i> conf=<conf 路径>`。两者各有两种形态：
+conf 写入时就是上面这样；落在存活实例上、conf 未落盘时分别变成
+`HAPSIM-CONFIG-OK <conf 路径> not written (instance is running)` 与
+`HAPSIM-DRY-RUN-OK instance=<i> conf=<conf 路径> not written (instance is running)`。
+`--json` 下这两条都不打印（那时 stdout 只有 JSON 文档，计数为 0）；集成
+脚本把 `HAPSIM-CONFIG-OK ` 前缀当机器可读契约，用
+`sed -n 's/^HAPSIM-CONFIG-OK //p'` 从写入形态取 conf 路径（见
+`hapsim/tests/integration/p1.sh`、`p3.sh`）。
 launch 模式结尾由 CLI
 追加
 `HAPSIM-RUN exit status=<code> instance=... conf=... runtime=...
