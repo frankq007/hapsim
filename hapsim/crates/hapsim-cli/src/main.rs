@@ -16,6 +16,7 @@ const NOTE: &str = "P1-P3: plan + launcher.conf + engine exec + ArkVM bootstrap 
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let wants_json = json_requested(&args);
     match dispatch(&args) {
         Ok(code) => ExitCode::from(code),
         Err(err) => {
@@ -23,9 +24,31 @@ fn main() -> ExitCode {
             if matches!(err, Error::Usage(_)) {
                 eprintln!("try 'hapsim --help'");
             }
+            // Keep stdout parseable for agents: when --json was requested,
+            // failures use the same one-document contract as success.
+            if wants_json {
+                println!("{}", json::to_string(&error_json(&err)));
+            }
             ExitCode::from(err.exit_code() as u8)
         }
     }
+}
+
+/// True when `--json` appears before the `--` want-parameter separator.
+fn json_requested(args: &[String]) -> bool {
+    args.iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| arg == "--json")
+}
+
+fn error_json(err: &Error) -> Json {
+    let mut error = std::collections::BTreeMap::new();
+    error.insert("code".to_string(), Json::Str(err.code().to_string()));
+    error.insert("message".to_string(), Json::Str(err.to_string()));
+    let mut root = std::collections::BTreeMap::new();
+    root.insert("schemaVersion".to_string(), Json::Num(1.0));
+    root.insert("error".to_string(), Json::Obj(error));
+    Json::Obj(root)
 }
 
 fn dispatch(args: &[String]) -> Result<u8> {
@@ -83,12 +106,12 @@ RUN OPTIONS
   --host DIR            host pack root (var.H); default $HAPSIM_HOST or ./host
   --sysroot DIR         image root (var.SYSROOT); default $HAPSIM_SYSROOT or ./sysroot
   --engine FILE         engine binary; default $HAPSIM_ENGINE or <host>/bin/hapsim_engine
-  --config-only         write launcher.conf, print it, and stop
+  --config-only         write launcher.conf, print it, and stop (print-only
+                        when the instance is running)
   --dry-run             resolve everything, write launcher.conf, print the plan
   --json                machine-readable output
   --headless/--window   sets const.hapsim.headless (no presenter yet: inert)
   --system-bars         fake status/navigation bars
-  --anr-timeout SEC     UI watchdog; default 5, 0 disables (nonzero still exit 2)
   --timeout SEC         overall timeout (engine is killed, exit 124)
   --renderer auto|software   (gpu rejected: exit 2; auto resolves to software)
   --audio auto|null          (host rejected: exit 2)
@@ -233,7 +256,7 @@ fn instances_cmd(args: &[String]) -> Result<u8> {
             let pid = std::fs::read_to_string(path.join(".lock"))
                 .ok()
                 .and_then(|text| text.trim().parse::<i64>().ok());
-            let running = hapsim_run::instance_alive(&path);
+            let running = hapsim_plan::instance_alive(&path)?;
             rows.push((name, running, pid, dir_size(&path)));
         }
     }
@@ -398,8 +421,6 @@ struct ParsedRun {
     headless: bool,
     fresh: bool,
     system_bars: bool,
-    anr_timeout_ms: u64,
-    anr_timeout_explicit: bool,
     timeout_ms: Option<u64>,
     renderer: Renderer,
     audio: AudioBackend,
@@ -452,8 +473,6 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
         headless: false,
         fresh: false,
         system_bars: false,
-        anr_timeout_ms: 5000,
-        anr_timeout_explicit: false,
         timeout_ms: None,
         renderer: Renderer::Auto,
         audio: AudioBackend::Auto,
@@ -504,11 +523,6 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
             "--audio" => {
                 parsed.audio = AudioBackend::parse(&take_value(head, &mut i, "--audio", inline)?)?
             }
-            "--anr-timeout" => {
-                let secs = take_value(head, &mut i, "--anr-timeout", inline)?;
-                parsed.anr_timeout_ms = parse_seconds(&secs, "--anr-timeout")?;
-                parsed.anr_timeout_explicit = true;
-            }
             "--timeout" => {
                 let secs = take_value(head, &mut i, "--timeout", inline)?;
                 parsed.timeout_ms = Some(parse_seconds(&secs, "--timeout")?);
@@ -554,15 +568,8 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
             "HAPSIM-UNIMPL audio-host (no host audio backend in P1-P3; use --audio auto|null)",
         ));
     }
-    // DESIGN §8: `--anr-timeout SEC` defaults to 5 and 0 disables it.  There is
-    // no watchdog yet, so 0 is honored (no watchdog == disabled) while a
-    // nonzero value is still an unimplemented request.
-    if parsed.anr_timeout_explicit && parsed.anr_timeout_ms != 0 {
-        return Err(Error::unsupported(
-            "HAPSIM-UNIMPL anr-watchdog (no UI watchdog in P1-P3; \
-             use --anr-timeout 0 to disable, or omit it)",
-        ));
-    }
+    // There is no UI watchdog.  Exit 3 is a JSVM/runtime-init failure, kept
+    // distinct from the config/usage exit 2 used for rejected flags.
     if parsed.bundle.is_empty() {
         return Err(Error::usage("run: missing <bundleName>"));
     }
@@ -592,7 +599,6 @@ fn run_cmd(args: &[String]) -> Result<u8> {
         headless: parsed.headless,
         fresh: parsed.fresh,
         system_bars: parsed.system_bars,
-        anr_timeout_ms: parsed.anr_timeout_ms,
         renderer: parsed.renderer,
         audio: parsed.audio,
         timeout_ms: parsed.timeout_ms,
@@ -641,10 +647,24 @@ fn run_cmd(args: &[String]) -> Result<u8> {
     match mode {
         hapsim_run::Mode::ConfigOnly => {
             print!("{}", outcome.conf_text);
-            println!("HAPSIM-CONFIG-OK {}", outcome.plan.launcher_conf.display());
+            if outcome.conf_written.is_some() {
+                println!("HAPSIM-CONFIG-OK {}", outcome.plan.launcher_conf.display());
+            } else {
+                // A live instance keeps its launcher.conf; the conf above is
+                // print-only and must say so.
+                println!(
+                    "HAPSIM-CONFIG-OK {} not written (instance is running)",
+                    outcome.plan.launcher_conf.display()
+                );
+            }
         }
         hapsim_run::Mode::DryRun => {
             print!("{}", outcome.plan.render_text());
+            if outcome.conf_written.is_none() {
+                // The conf was not written, so emit it for inspection the
+                // same way config-only does.
+                print!("{}", outcome.conf_text);
+            }
             let engine = paths.engine_binary();
             println!(
                 "engine        {} ({})",
@@ -655,11 +675,19 @@ fn run_cmd(args: &[String]) -> Result<u8> {
                     "not built yet"
                 }
             );
-            println!(
-                "HAPSIM-DRY-RUN-OK instance={} conf={}",
-                outcome.plan.instance,
-                outcome.plan.launcher_conf.display()
-            );
+            if outcome.conf_written.is_some() {
+                println!(
+                    "HAPSIM-DRY-RUN-OK instance={} conf={}",
+                    outcome.plan.instance,
+                    outcome.plan.launcher_conf.display()
+                );
+            } else {
+                println!(
+                    "HAPSIM-DRY-RUN-OK instance={} conf={} not written (instance is running)",
+                    outcome.plan.instance,
+                    outcome.plan.launcher_conf.display()
+                );
+            }
         }
         hapsim_run::Mode::Launch => println!("{}", run_exit_line(&outcome)),
     }
@@ -699,6 +727,20 @@ fn run_json(outcome: &hapsim_run::Outcome, paths: &LaunchPaths) -> Json {
         ),
     );
     root.insert("exitCode".into(), Json::Num(outcome.exit_code as f64));
+    root.insert(
+        "instanceRunning".into(),
+        Json::Bool(outcome.instance_running),
+    );
+    // `launcherConf` points at a path only when one was actually written; a
+    // live instance is never overwritten, so the field is null and the text
+    // is available in `launcherConfText` (config-only).
+    root.insert(
+        "launcherConfWritten".into(),
+        Json::Bool(outcome.conf_written.is_some()),
+    );
+    if outcome.conf_written.is_none() {
+        root.insert("launcherConf".into(), Json::Null);
+    }
     // Explicitly distinguish "nothing ran" from "the app exited normally":
     // the host stub reports runtime=stub / appStarted=false and exits 2.
     root.insert("runtime".into(), Json::Str(outcome.runtime.clone()));
@@ -715,7 +757,7 @@ fn run_json(outcome: &hapsim_run::Outcome, paths: &LaunchPaths) -> Json {
     );
     root.entry("schemaVersion".into())
         .or_insert(Json::Num(1.0));
-    if outcome.mode == hapsim_run::Mode::ConfigOnly {
+    if outcome.mode == hapsim_run::Mode::ConfigOnly || outcome.conf_written.is_none() {
         root.insert(
             "launcherConfText".into(),
             Json::Str(outcome.conf_text.clone()),

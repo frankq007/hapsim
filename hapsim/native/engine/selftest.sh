@@ -73,7 +73,11 @@ grep -q 'HAPSIM-ENGINE-CONFIG-OK .* merged=[1-9]' "$out/log.txt" \
 echo "ok: --check merged parameter table"
 
 # The host build is a stub: it creates the instance but starts nothing, so it
-# must exit 2 and label the run as a failed start (never READY).
+# must exit 2 and label the run as a failed start (never READY).  Pre-create an
+# empty .lock: the probe may leave one behind, and the engine must still be
+# able to acquire, truncate and write its pid into it.
+mkdir -p "$tmp/run/selftest"
+: >"$tmp/run/selftest/.lock"
 set +e
 "$engine" "$tmp/live.conf" --bundle com.example --headless >"$out/log.txt" 2>&1
 live_code=$?
@@ -88,18 +92,28 @@ else
         fail "the stub start path emitted READY"
     fi
     dir=$tmp/run/selftest
-    for sub in data/param data/app data/bundles cache files storage/emulated/0 mnt/expand; do
+    for sub in data/param data/app data/bundles cache files storage/emulated/0 mnt/expand \
+               data/storage/el1/bundle data/storage/el2/base; do
         [ -d "$dir/$sub" ] || fail "missing instance dir $sub"
     done
     [ -L "$dir/sdcard" ] || fail "sdcard is not a symlink"
+    [ "$(readlink "$dir/sdcard")" = "$dir/storage/emulated/0" ] \
+        || fail "sdcard target is not absolute: $(readlink "$dir/sdcard")"
+    [ ! -L "$dir/storage/emulated/0" ] || fail "storage/emulated/0 is itself a symlink"
+    [ -d "$dir/storage/emulated/0" ] || fail "storage/emulated/0 is not a directory"
     [ -S "$dir/control.sock" ] || fail "control.sock is not a socket"
+    # The engine acquired the lock over the pre-existing empty file and wrote
+    # its pid.  The sandbox is user-private.
+    [ -s "$dir/.lock" ] || fail "engine did not write its pid into the lock"
+    [ "$(stat -c %a "$dir")" = 700 ] || fail "instance dir is not 0700"
+    [ "$(stat -c %a "$dir/.lock")" = 600 ] || fail ".lock is not 0600"
     # persist.para is user state: the merged/derived set is not written back.
     [ ! -e "$dir/data/param/persist.para" ] || fail "fresh run wrote persist.para"
     echo "ok: instance tree and param seeding"
 fi
 
 # User values in persist.para are the highest layer and must survive a run.
-user_persist=$(printf 'const.hapsim=user\nconst.product.devicetype=watch')
+user_persist=$(printf 'const.hapsim=user\nconst.product.devicetype=watch\nconst.product.model=Persisted Model')
 printf '%s\n' "$user_persist" >"$tmp/run/selftest/data/param/persist.para"
 
 # --check must show persist.para winning over both the conf param and
@@ -109,6 +123,8 @@ grep -qx 'HAPSIM-ENGINE-PARAM const.hapsim=user' "$out/log.txt" \
     || fail "persist.para did not win over the conf param in --check"
 grep -qx 'HAPSIM-ENGINE-PARAM const.product.devicetype=watch' "$out/log.txt" \
     || fail "persist.para did not win over param_file in --check"
+grep -qx 'HAPSIM-ENGINE-PARAM const.product.model=Persisted Model' "$out/log.txt" \
+    || fail "persist.para did not win over the conf model in --check"
 
 set +e
 "$engine" "$tmp/live.conf" --bundle com.example --headless >"$out/log.txt" 2>&1
@@ -122,6 +138,8 @@ grep -qx 'engine: param const.hapsim=user' "$out/log.txt" \
     || fail "persist.para did not win over the conf param"
 grep -qx 'engine: param const.product.devicetype=watch' "$out/log.txt" \
     || fail "persist.para did not win over param_file"
+grep -qx 'engine: param const.product.model=Persisted Model' "$out/log.txt" \
+    || fail "persist.para did not win over the conf model"
 [ "$(cat "$tmp/run/selftest/data/param/persist.para")" = "$user_persist" ] \
     || fail "the engine rewrote persist.para"
 if grep -q '^const.hapsim.instance=' "$tmp/run/selftest/data/param/persist.para"; then

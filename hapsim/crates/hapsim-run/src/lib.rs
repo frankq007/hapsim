@@ -6,10 +6,9 @@
 //! code unchanged.
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -22,6 +21,12 @@ use hapsim_plan::Plan;
 /// engine writes exactly one line before exiting.  fd 3 is never used by the
 /// engine's own I/O, and FD_CLOEXEC keeps grandchildren out.
 const STATUS_FD: RawFd = 3;
+
+/// One event line is capped at 64 KiB and the whole captured engine stdout at
+/// 8 MiB.  Hitting a cap truncates visibly and emits one truncation event
+/// instead of growing memory without bound.
+const MAX_EVENT_LINE: usize = 64 * 1024;
+const MAX_ENGINE_STDOUT: usize = 8 * 1024 * 1024;
 
 mod sys {
     //! The few libc calls std does not wrap: `pipe` for the status channel and
@@ -129,6 +134,11 @@ pub struct Outcome {
     pub mode: Mode,
     pub plan: Plan,
     pub conf_text: String,
+    /// Path actually written, or `None` when a live instance was left alone
+    /// and the conf was only printed (config-only/dry-run).
+    pub conf_written: Option<std::path::PathBuf>,
+    /// True when a live engine/lock was found for this instance.
+    pub instance_running: bool,
     /// Engine stdout (events), tee'd live and kept whole for the caller.
     pub engine_stdout: String,
     /// Engine exit status (0 for config-only/dry-run).
@@ -164,17 +174,27 @@ pub fn execute(
     mode: Mode,
     events: EventStream,
 ) -> Result<Outcome> {
-    if mode == Mode::Launch {
+    // Liveness is the instance flock.  Fail closed: an unreadable lock is an
+    // error, never "not live" (that would allow a double start).
+    let instance_running = hapsim_plan::instance_alive(&plan.instance_dir())?;
+    if mode == Mode::Launch && instance_running {
         // Fail fast on an obviously live instance.  The authoritative lock and
         // the --fresh reset both live in the engine, after flock.
-        if instance_alive(&plan.instance_dir()) {
-            return Err(Error::config(format!(
-                "instance '{}' is already running",
-                plan.instance
-            )));
-        }
+        return Err(Error::config(format!(
+            "instance '{}' is already running",
+            plan.instance
+        )));
     }
-    let conf_text = hapsim_launch::generate(&plan, paths)?;
+    // Never overwrite a live instance's launcher.conf: render for stdout and
+    // leave the file alone.  The caller states that in its marker/JSON.
+    let (conf_text, conf_written) = if instance_running {
+        (hapsim_launch::render(&plan, paths), None)
+    } else {
+        (
+            hapsim_launch::generate(&plan, paths)?,
+            Some(plan.launcher_conf.clone()),
+        )
+    };
     let (exit_code, engine_stdout, status) = match mode {
         Mode::ConfigOnly | Mode::DryRun => (
             0,
@@ -197,6 +217,8 @@ pub fn execute(
         mode,
         plan,
         conf_text,
+        conf_written,
+        instance_running,
         engine_stdout,
         exit_code,
         runtime: status.runtime,
@@ -266,6 +288,73 @@ struct EngineRun {
     status: Option<Status>,
 }
 
+struct BoundedLine {
+    bytes: Vec<u8>,
+    terminated: bool,
+    truncated: bool,
+}
+
+/// Read one `\n`-terminated line with at most `cap` bytes retained.  The rest
+/// of an over-long line is consumed without being stored, so memory stays
+/// bounded even when the engine (or an app) never emits a newline.
+fn read_bounded_line<R: BufRead>(reader: &mut R, cap: usize) -> io::Result<Option<BoundedLine>> {
+    let mut bytes = Vec::new();
+    let mut truncated = false;
+    let mut saw_any = false;
+    loop {
+        let (consume_n, seen_newline, eof) = {
+            let buf = reader.fill_buf()?;
+            if buf.is_empty() {
+                (0, false, true)
+            } else {
+                saw_any = true;
+                let newline = buf.iter().position(|&b| b == b'\n');
+                let upto = newline.map_or(buf.len(), |pos| pos + 1);
+                if !truncated {
+                    let room = cap.saturating_sub(bytes.len());
+                    let take = upto.min(room);
+                    bytes.extend_from_slice(&buf[..take]);
+                    if take < upto {
+                        truncated = true;
+                    }
+                }
+                (upto, newline.is_some(), false)
+            }
+        };
+        if eof {
+            return Ok(if saw_any {
+                Some(BoundedLine {
+                    bytes,
+                    terminated: false,
+                    truncated,
+                })
+            } else {
+                None
+            });
+        }
+        reader.consume(consume_n);
+        if seen_newline {
+            return Ok(Some(BoundedLine {
+                bytes,
+                terminated: true,
+                truncated,
+            }));
+        }
+    }
+}
+
+/// Longest prefix of `s` no longer than `max` bytes, on a char boundary.
+fn str_prefix(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 /// Run the engine, teeing its stdout lines to `events` as they arrive while
 /// mirroring them into a shared buffer.  stderr stays inherited on purpose.
 ///
@@ -310,22 +399,82 @@ fn run_engine(plan: &Plan, paths: &LaunchPaths, events: EventStream) -> Result<E
         let capture = Arc::clone(&captured);
         std::thread::spawn(move || {
             let mut reader = BufReader::new(pipe);
-            let mut raw = Vec::new();
+            let mut total = 0usize;
+            let mut line_cap_noted = false;
+            let mut total_cap_noted = false;
             loop {
-                raw.clear();
                 // Read bytes, never a String: one invalid byte must not end
                 // the stream.  `\n` never appears inside a multibyte UTF-8
                 // sequence, so per-line lossy decoding is safe.
-                match reader.read_until(b'\n', &mut raw) {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        let text = String::from_utf8_lossy(&raw);
-                        if let Ok(mut buf) = capture.lock() {
-                            buf.push_str(&text);
-                        }
-                        events.emit_line(&text, raw.ends_with(b"\n"));
-                    }
+                let line = match read_bounded_line(&mut reader, MAX_EVENT_LINE) {
+                    Ok(Some(line)) => line,
+                    Ok(None) => break,
                     Err(_) => break,
+                };
+                let mut text = String::from_utf8_lossy(&line.bytes).into_owned();
+                let terminated = if line.truncated {
+                    text.push_str(&format!(" [truncated: {MAX_EVENT_LINE} byte line limit]"));
+                    true
+                } else {
+                    line.terminated
+                };
+
+                if line.truncated && !line_cap_noted {
+                    line_cap_noted = true;
+                    let note = format!(
+                        "HAPSIM-EVENT-TRUNCATED stream=stdout limit=line cap={MAX_EVENT_LINE}"
+                    );
+                    if let Ok(mut buf) = capture.lock() {
+                        buf.push_str(&note);
+                        buf.push('\n');
+                    }
+                    events.emit_line(&note, true);
+                }
+
+                if total >= MAX_ENGINE_STDOUT {
+                    // Keep draining the pipe so the engine never blocks, but
+                    // stop storing bytes.
+                    if !total_cap_noted {
+                        total_cap_noted = true;
+                        let note = format!(
+                            "HAPSIM-EVENT-TRUNCATED stream=stdout limit=total cap={MAX_ENGINE_STDOUT}"
+                        );
+                        if let Ok(mut buf) = capture.lock() {
+                            buf.push_str(&note);
+                            buf.push('\n');
+                        }
+                        events.emit_line(&note, true);
+                    }
+                    continue;
+                }
+
+                let room = MAX_ENGINE_STDOUT - total;
+                if text.len() <= room {
+                    total += text.len();
+                    if let Ok(mut buf) = capture.lock() {
+                        buf.push_str(&text);
+                    }
+                    events.emit_line(&text, terminated);
+                } else {
+                    // Split mid-line but on a UTF-8 boundary; report the total
+                    // cap once rather than growing past it.
+                    let partial = str_prefix(&text, room).to_string();
+                    total = MAX_ENGINE_STDOUT;
+                    if let Ok(mut buf) = capture.lock() {
+                        buf.push_str(&partial);
+                    }
+                    events.emit_line(&partial, true);
+                    if !total_cap_noted {
+                        total_cap_noted = true;
+                        let note = format!(
+                            "HAPSIM-EVENT-TRUNCATED stream=stdout limit=total cap={MAX_ENGINE_STDOUT}"
+                        );
+                        if let Ok(mut buf) = capture.lock() {
+                            buf.push_str(&note);
+                            buf.push('\n');
+                        }
+                        events.emit_line(&note, true);
+                    }
                 }
             }
         });
@@ -403,16 +552,12 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or(1)
 }
 
-/// True when an engine for this instance looks alive.
-pub fn instance_alive(dir: &Path) -> bool {
-    std::os::unix::net::UnixStream::connect(dir.join("control.sock")).is_ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use hapsim_plan::{AudioBackend, Options, Renderer};
     use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
 
     fn plan(root: &std::path::Path) -> Plan {
         Options {
@@ -425,7 +570,6 @@ mod tests {
             headless: true,
             fresh: false,
             system_bars: false,
-            anr_timeout_ms: 5000,
             renderer: Renderer::Auto,
             audio: AudioBackend::Null,
             timeout_ms: None,
@@ -454,6 +598,22 @@ mod tests {
         path
     }
 
+    /// Hold the instance lock as an engine would, for the test's lifetime.
+    fn hold_lock(dir: &Path) -> std::fs::File {
+        std::fs::create_dir_all(dir).unwrap();
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .open(dir.join(".lock"))
+            .unwrap();
+        extern "C" {
+            fn flock(fd: i32, operation: i32) -> i32;
+        }
+        assert_eq!(unsafe { flock(file.as_raw_fd(), 2 | 4) }, 0);
+        file
+    }
+
     #[test]
     fn config_only_writes_a_readable_conf() {
         let root = std::env::temp_dir().join(format!("hapsim-run-{}", std::process::id()));
@@ -461,7 +621,62 @@ mod tests {
             execute(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off).unwrap();
         assert!(outcome.conf_text.contains("var.H"));
         assert!(outcome.plan.launcher_conf.is_file());
+        assert_eq!(outcome.conf_written.as_deref(), Some(outcome.plan.launcher_conf.as_path()));
+        assert!(!outcome.instance_running);
         assert_eq!(outcome.exit_code, 0);
+        let conf_mode = std::fs::metadata(&outcome.plan.launcher_conf)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let dir_mode = std::fs::metadata(outcome.plan.launcher_conf.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(conf_mode, 0o600, "launcher.conf must be user-only");
+        assert_eq!(dir_mode, 0o700, "instance dir must be user-only");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn config_only_on_a_live_instance_prints_without_overwriting() {
+        let root = std::env::temp_dir().join(format!("hapsim-run-live-{}", std::process::id()));
+        let dir = root.join("run/p1-run");
+        std::fs::create_dir_all(&dir).unwrap();
+        let sentinel = "SENTINEL: the live instance owns this file\n";
+        std::fs::write(dir.join("launcher.conf"), sentinel).unwrap();
+        let lock = hold_lock(&dir);
+        let outcome =
+            execute(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off).unwrap();
+        assert_eq!(outcome.exit_code, 0, "config-only on a live instance is not an error");
+        assert!(outcome.instance_running);
+        assert!(outcome.conf_written.is_none(), "must not write a live conf");
+        assert!(outcome.conf_text.contains("var.H"));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("launcher.conf")).unwrap(),
+            sentinel
+        );
+        drop(lock);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn launch_on_a_live_instance_is_exit_2_and_keeps_the_conf() {
+        let root = std::env::temp_dir().join(format!("hapsim-run-live2-{}", std::process::id()));
+        let dir = root.join("run/p1-run");
+        std::fs::create_dir_all(&dir).unwrap();
+        let sentinel = "SENTINEL\n";
+        std::fs::write(dir.join("launcher.conf"), sentinel).unwrap();
+        let lock = hold_lock(&dir);
+        let err = execute(plan(&root), &paths(None), Mode::Launch, EventStream::Off).unwrap_err();
+        assert!(matches!(err, Error::Config(_)));
+        assert_eq!(err.exit_code(), 2);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("launcher.conf")).unwrap(),
+            sentinel
+        );
+        drop(lock);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -660,6 +875,71 @@ exit 2",
         assert_eq!(outcome.runtime, "unknown");
         assert!(!outcome.app_started);
         assert!(!outcome.bootstrap_only);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn fd3_status_ignores_a_trailing_stdout_spoof() {
+        let root = std::env::temp_dir().join(format!("hapsim-run13-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        // The private channel already has the terminal status; an app line
+        // appended to stdout must not change any field.
+        let engine = script(
+            &root,
+            "engine-fd3-spoof",
+            r"printf 'status runtime=stub appStarted=false bootstrapOnly=true reason=runtime-stub\n' >&3
+printf 'runtime=evil appStarted=true bootstrapOnly=false\n'
+exit 2",
+        );
+        let outcome =
+            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+        assert_eq!(outcome.runtime, "stub");
+        assert!(!outcome.app_started);
+        assert!(outcome.bootstrap_only);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn caps_a_single_event_line() {
+        let root = std::env::temp_dir().join(format!("hapsim-run14-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let engine = script(
+            &root,
+            "engine-longline",
+            r"dd if=/dev/zero bs=100000 count=1 2>/dev/null | tr '\0' a; echo",
+        );
+        let outcome =
+            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+        assert!(
+            outcome.engine_stdout.len() < MAX_EVENT_LINE + 256,
+            "a 100 KiB line grew the capture to {} bytes",
+            outcome.engine_stdout.len()
+        );
+        assert!(outcome
+            .engine_stdout
+            .contains("HAPSIM-EVENT-TRUNCATED stream=stdout limit=line"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn caps_total_engine_stdout() {
+        let root = std::env::temp_dir().join(format!("hapsim-run15-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let engine = script(
+            &root,
+            "engine-flood",
+            r"yes '0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz' | head -n 130000",
+        );
+        let outcome =
+            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+        assert!(
+            outcome.engine_stdout.len() <= MAX_ENGINE_STDOUT + 256,
+            "capture grew to {} bytes",
+            outcome.engine_stdout.len()
+        );
+        assert!(outcome
+            .engine_stdout
+            .contains("HAPSIM-EVENT-TRUNCATED stream=stdout limit=total"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -5,11 +5,20 @@
 //! turns the resulting [`Plan`] into `launcher.conf` plus engine argv.
 
 use std::fmt;
-use std::os::unix::net::UnixStream;
+use std::io;
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 
 use hapsim_dscore::{Error, Result};
 use hapsim_profile::Profile;
+
+extern "C" {
+    fn flock(fd: i32, operation: i32) -> i32;
+}
+
+const LOCK_EX: i32 = 2;
+const LOCK_NB: i32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Renderer {
@@ -166,7 +175,6 @@ pub struct Options {
     pub headless: bool,
     pub fresh: bool,
     pub system_bars: bool,
-    pub anr_timeout_ms: u64,
     pub renderer: Renderer,
     pub audio: AudioBackend,
     pub timeout_ms: Option<u64>,
@@ -224,7 +232,6 @@ impl Options {
             headless: self.headless,
             fresh: self.fresh,
             system_bars: self.system_bars || self.profile.system_bars,
-            anr_timeout_ms: self.anr_timeout_ms,
             renderer,
             audio: self.audio,
             timeout_ms: self.timeout_ms,
@@ -248,7 +255,6 @@ pub struct Plan {
     pub headless: bool,
     pub fresh: bool,
     pub system_bars: bool,
-    pub anr_timeout_ms: u64,
     pub renderer: Renderer,
     pub audio: AudioBackend,
     pub timeout_ms: Option<u64>,
@@ -341,7 +347,6 @@ impl Plan {
             self.renderer.as_str(),
             self.audio.as_str()
         ));
-        out.push_str(&format!("anr timeout   {} ms\n", self.anr_timeout_ms));
         if let Some(timeout) = self.timeout_ms {
             out.push_str(&format!("timeout       {timeout} ms\n"));
         }
@@ -388,7 +393,6 @@ impl Plan {
         root.insert("systemBars".into(), Json::Bool(self.system_bars));
         root.insert("renderer".into(), s(self.renderer.as_str()));
         root.insert("audio".into(), s(self.audio.as_str()));
-        root.insert("anrTimeoutMs".into(), Json::Num(self.anr_timeout_ms as f64));
         if let Some(timeout) = self.timeout_ms {
             root.insert("timeoutMs".into(), Json::Num(timeout as f64));
         }
@@ -421,10 +425,43 @@ pub fn validate_instance_name(name: &str) -> Result<()> {
     }
 }
 
-/// True when another engine looks alive for this instance.
-pub fn instance_alive(dir: &Path) -> bool {
-    let sock = dir.join("control.sock");
-    UnixStream::connect(&sock).is_ok()
+/// True when another engine holds this instance's `.lock` flock.
+///
+/// Liveness is the lock alone: `control.sock` is reserved for P7's control
+/// loop and is never probed.  The probe opens with `O_RDWR|O_CREAT|O_CLOEXEC`
+/// (std opens close-on-exec by default), tries `flock(LOCK_EX|LOCK_NB)`, and
+/// always closes the fd: closing releases the lock when the probe held it.
+///
+/// A missing file or directory reads as "not live"; any other unexpected
+/// errno is an error, never "not live" (treating an unknown failure as dead
+/// would let two engines start).
+pub fn instance_alive(dir: &Path) -> Result<bool> {
+    let path = dir.join(".lock");
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .open(&path)
+    {
+        Ok(file) => file,
+        // No directory or no file: nobody can be holding it.
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(Error::io(&path, err)),
+    };
+    let held = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0;
+    if held {
+        drop(file); // closing releases the probe's lock
+        return Ok(false);
+    }
+    let err = io::Error::last_os_error();
+    drop(file);
+    if err.kind() == io::ErrorKind::WouldBlock {
+        // EWOULDBLOCK/EAGAIN: another open file description holds the lock.
+        Ok(true)
+    } else {
+        Err(Error::io(&path, err))
+    }
 }
 
 fn absolutize(path: PathBuf) -> PathBuf {
@@ -469,7 +506,7 @@ pub fn pick_instance(instance_root: &Path, bundle: &str) -> Result<String> {
         };
         validate_instance_name(&candidate)?;
         let dir = instance_root.join(&candidate);
-        if !dir.exists() || !instance_alive(&dir) {
+        if !dir.exists() || !instance_alive(&dir)? {
             return Ok(candidate);
         }
     }
@@ -499,7 +536,6 @@ mod tests {
             headless: true,
             fresh: false,
             system_bars: false,
-            anr_timeout_ms: 5000,
             renderer: Renderer::Auto,
             audio: AudioBackend::Null,
             timeout_ms: None,
@@ -508,30 +544,62 @@ mod tests {
         }
     }
 
+    /// Hold the instance lock the way an engine does: one fd, LOCK_EX.
+    fn hold_lock(dir: &Path) -> std::fs::File {
+        std::fs::create_dir_all(dir).unwrap();
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .open(dir.join(".lock"))
+            .unwrap();
+        assert_eq!(unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) }, 0);
+        file
+    }
+
     #[test]
     fn picks_free_instance_names() {
         let dir = std::env::temp_dir().join(format!("hapsim-plan-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let name = pick_instance(&dir, "com.example.app").unwrap();
         assert_eq!(name, "com.example.app");
-        // A directory without a live control.sock is reusable.
+        // A directory whose lock has no holder is reusable.
         std::fs::create_dir_all(dir.join(&name)).unwrap();
+        std::fs::write(dir.join(&name).join(".lock"), "12345\n").unwrap();
         assert_eq!(pick_instance(&dir, "com.example.app").unwrap(), name);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn derives_a_suffix_when_the_socket_is_alive() {
-        use std::os::unix::net::UnixListener;
+    fn derives_a_suffix_when_the_lock_is_held() {
         let dir = std::env::temp_dir().join(format!("hapsim-plan3-{}", std::process::id()));
         let occupied = dir.join("com.example.app");
-        std::fs::create_dir_all(&occupied).unwrap();
-        let listener = UnixListener::bind(occupied.join("control.sock")).unwrap();
+        let lock = hold_lock(&occupied);
         assert_eq!(
             pick_instance(&dir, "com.example.app").unwrap(),
             "com.example.app-2"
         );
+        drop(lock);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn lock_probe_ignores_a_stale_socket_and_a_stale_lock_file() {
+        use std::os::unix::net::UnixListener;
+        let dir = std::env::temp_dir().join(format!("hapsim-plan5-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A listener on control.sock is not liveness any more.
+        let listener = UnixListener::bind(dir.join("control.sock")).unwrap();
+        assert!(!instance_alive(&dir).unwrap());
         drop(listener);
+        // A lock file with no holder is stale.
+        std::fs::write(dir.join(".lock"), "99999\n").unwrap();
+        assert!(!instance_alive(&dir).unwrap());
+        // A real holder is live.
+        let lock = hold_lock(&dir);
+        assert!(instance_alive(&dir).unwrap());
+        drop(lock);
+        assert!(!instance_alive(&dir).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

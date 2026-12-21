@@ -93,10 +93,15 @@ for line in \
     'const.hapsim.instance=p1' \
     'const.hapsim.locale=en-US' \
     'const.hapsim.renderer=software' \
-    'classpath_abc' \
-    'anr_timeout_ms'; do
+    'classpath_abc'; do
     grep -q "$line" "$conf" || fail "launcher.conf is missing '$line'"
 done
+# The conf carries the image's full search order, not a hand-built subset.
+grep -q '^env *= *LD_LIBRARY_PATH=${H}/lib64:${H}/../vendor/lib64:.*${H}/lib64/module/ani' "$conf" \
+    || fail "launcher.conf does not carry the documented library order"
+if grep -q '/ndk' "$conf"; then
+    fail "launcher.conf library order contains ndk"
+fi
 
 echo "== engine validation"
 "$engine" "$conf" --check >"$tmp/engine.txt" 2>&1 || { cat "$tmp/engine.txt"; fail "engine rejected the generated conf"; }
@@ -133,7 +138,8 @@ fi
 grep -q 'HAPSIM-RUN exit status=2 instance=live .*runtime=stub appStarted=false' "$tmp/live.txt" \
     || fail "run did not report the stub exit status/runtime"
 live_dir=$data/run/live
-for sub in data/param data/app cache files storage/emulated/0 mnt/expand; do
+for sub in data/param data/app cache files storage/emulated/0 mnt/expand \
+           data/storage/el1/bundle data/storage/el2/base; do
     [ -d "$live_dir/$sub" ] || fail "run did not create $sub"
 done
 [ -S "$live_dir/control.sock" ] || fail "run did not bind control.sock"
@@ -188,6 +194,8 @@ mkdir -p "$live_dir/data/app/marker-dir"
 touch "$live_dir/data/app/marker-dir/keep"
 mkdir -p "$live_dir/data/bundles"
 touch "$live_dir/data/bundles/installed.hap"
+mkdir -p "$live_dir/data/storage/el1/bundle" "$live_dir/data/storage/el2/base"
+touch "$live_dir/data/storage/el1/bundle/keep" "$live_dir/data/storage/el2/base/keep"
 set +e
 # shellcheck disable=SC2086
 "$cli" run com.example.app --fresh $live >/dev/null 2>&1
@@ -196,10 +204,50 @@ set -e
 # The reset now happens in the engine, which still exits 2 as a stub.
 [ "$fresh_code" -eq 2 ] || fail "--fresh run: expected stub exit 2, got $fresh_code"
 [ -e "$live_dir/data/app/marker-dir" ] && fail "--fresh did not clear app data"
+[ -e "$live_dir/data/storage/el1/bundle/keep" ] && fail "--fresh kept data/storage/el1/bundle content"
+[ -e "$live_dir/data/storage/el2/base/keep" ] && fail "--fresh kept data/storage/el2/base content"
+[ -d "$live_dir/data/storage/el1/bundle" ] || fail "--fresh did not recreate data/storage/el1/bundle"
+[ -d "$live_dir/data/storage/el2/base" ] || fail "--fresh did not recreate data/storage/el2/base"
 [ -e "$live_dir/data/bundles/installed.hap" ] || fail "--fresh deleted installed bundles"
 [ -e "$live_dir/data/param/persist.para" ] || fail "--fresh deleted persist.para"
 grep -qx 'const.hapsim.userKey=keep-me' "$live_dir/data/param/persist.para" \
     || fail "--fresh corrupted the user persist.para"
+
+echo "== storage layout / sdcard / permissions"
+for sub in data/storage/el1/bundle data/storage/el2/base; do
+    [ -d "$live_dir/$sub" ] || fail "missing P4 storage dir $sub"
+done
+[ -L "$live_dir/sdcard" ] || fail "sdcard is not a symlink"
+[ "$(readlink "$live_dir/sdcard")" = "$live_dir/storage/emulated/0" ] \
+    || fail "sdcard target is not absolute: $(readlink "$live_dir/sdcard")"
+[ "$(realpath "$live_dir/sdcard")" = "$(realpath "$live_dir/storage/emulated/0")" ] \
+    || fail "sdcard does not resolve to storage/emulated/0"
+[ ! -L "$live_dir/storage/emulated/0" ] || fail "storage/emulated/0 is itself a symlink"
+[ -d "$live_dir/storage/emulated/0" ] || fail "storage/emulated/0 is not a real directory"
+[ "$(stat -c %a "$live_dir")" = 700 ] || fail "instance dir is not 0700"
+[ "$(stat -c %a "$live_dir/.lock")" = 600 ] || fail ".lock is not 0600"
+[ "$(stat -c %a "$live_dir/launcher.conf")" = 600 ] || fail "launcher.conf is not 0600"
+
+echo "== relative --data-root"
+rel_cwd=$tmp/relcwd
+mkdir -p "$rel_cwd"
+set +e
+(
+    cd "$rel_cwd" &&
+        "$cli" run com.example.app --headless --instance rel --data-root reldata \
+            --host "$host" --sysroot "$sysroot" --engine "$engine"
+) >"$tmp/rel.txt" 2>&1
+rel_code=$?
+set -e
+[ "$rel_code" -eq 2 ] || { cat "$tmp/rel.txt"; fail "relative data-root: expected stub exit 2, got $rel_code"; }
+rel_dir=$rel_cwd/reldata/run/rel
+[ -L "$rel_dir/sdcard" ] || fail "relative data-root: sdcard is not a symlink"
+[ "$(readlink "$rel_dir/sdcard")" = "$rel_dir/storage/emulated/0" ] \
+    || fail "relative data-root: sdcard target is not absolute: $(readlink "$rel_dir/sdcard")"
+[ ! -L "$rel_dir/storage/emulated/0" ] \
+    || fail "relative data-root: storage/emulated/0 is a symlink"
+[ -d "$rel_dir/storage/emulated/0" ] \
+    || fail "relative data-root: storage/emulated/0 is not a directory"
 
 echo "== fresh vs live instance"
 # A process holding the instance flock means "already running".  A second
@@ -218,6 +266,37 @@ wait "$holder"
 [ "$race_code" -eq 2 ] || fail "second start on a live lock: expected exit 2, got $race_code"
 [ -e "$live_dir/data/app/live-marker/keep" ] \
     || fail "--fresh deleted data of a live instance"
+
+echo "== config-only/dry-run on a live instance"
+# A live instance keeps its conf: config-only/dry-run print only, exit 0, and
+# launch still refuses with exit 2.
+cp "$live_dir/launcher.conf" "$tmp/conf-before-live"
+flock "$live_dir/.lock" sleep 3 &
+holder=$!
+sleep 0.2
+# shellcheck disable=SC2086
+"$cli" run com.example.app --config-only $live >"$tmp/live-config.txt" 2>&1 \
+    || fail "config-only on a live instance returned nonzero"
+grep -q 'instance is running' "$tmp/live-config.txt" \
+    || fail "config-only did not mark the live instance"
+grep -q 'HAPSIM-CONFIG-OK .* not written (instance is running)' "$tmp/live-config.txt" \
+    || fail "config-only did not say the conf was not written"
+cmp -s "$live_dir/launcher.conf" "$tmp/conf-before-live" \
+    || fail "config-only overwrote a live instance's launcher.conf"
+# shellcheck disable=SC2086
+"$cli" run com.example.app --dry-run $live >"$tmp/live-dry.txt" 2>&1 \
+    || fail "dry-run on a live instance returned nonzero"
+grep -q 'instance is running' "$tmp/live-dry.txt" || fail "dry-run did not mark the live instance"
+grep -q 'var.H' "$tmp/live-dry.txt" || fail "dry-run did not print the un-written conf"
+cmp -s "$live_dir/launcher.conf" "$tmp/conf-before-live" \
+    || fail "dry-run overwrote a live instance's launcher.conf"
+set +e
+# shellcheck disable=SC2086
+"$cli" run com.example.app $live >/dev/null 2>&1
+live_launch_code=$?
+set -e
+wait "$holder"
+[ "$live_launch_code" -eq 2 ] || fail "launch on a live instance: expected exit 2, got $live_launch_code"
 
 echo "== timeout"
 slow=$tmp/slow-engine
@@ -277,10 +356,36 @@ set -e
 grep -q 'HAPSIM-RUN exit status=2 instance=spoof .*runtime=stub appStarted=false' "$tmp/spoof.txt" \
     || fail "spoofed runtime=evil changed the reported runtime"
 
-echo "== instances / path"
+echo "== instances / path / lock liveness"
+# A lock file with no holder is stale: it must not read as running.
+mkdir -p "$data/run/stale"
+printf '4242\n' >"$data/run/stale/.lock"
 HAPSIM_HOME=$data "$cli" instances >"$tmp/instances.txt" || fail "instances failed"
 grep -q '^live' "$tmp/instances.txt" || fail "instances did not list live"
-HAPSIM_HOME=$data "$cli" instances --json | grep -q '"running"' || fail "instances --json missing running"
+[ "$(awk '$1 == "stale" { print $2 }' "$tmp/instances.txt")" = no ] \
+    || fail "a stale lock file read as running"
+[ "$(awk '$1 == "live" { print $2 }' "$tmp/instances.txt")" = no ] \
+    || fail "an unlocked instance read as running"
+# A real flock holder is live, detected from the lock alone (control.sock is
+# stale here and is never probed).
+flock "$live_dir/.lock" sleep 3 &
+holder=$!
+sleep 0.2
+HAPSIM_HOME=$data "$cli" instances >"$tmp/instances-live.txt" || fail "instances failed"
+[ "$(awk '$1 == "live" { print $2 }' "$tmp/instances-live.txt")" = yes ] \
+    || fail "the flock holder was not detected as running"
+# Repeated probes against a live instance must not hang.
+start=$(date +%s)
+i=0
+while [ "$i" -lt 30 ]; do
+    HAPSIM_HOME=$data "$cli" instances --json >/dev/null || fail "instances --json failed"
+    i=$((i + 1))
+done
+elapsed=$(( $(date +%s) - start ))
+[ "$elapsed" -le 3 ] || fail "30 instances probes took ${elapsed}s (lock probe is blocking?)"
+HAPSIM_HOME=$data "$cli" instances --json | grep -q '"running": true' \
+    || fail "instances --json did not report the lock holder"
+wait "$holder"
 [ "$(HAPSIM_HOME=$data "$cli" path --instance live)" = "$live_dir" ] || fail "path --instance mismatch"
 
 echo "== json"
@@ -303,6 +408,19 @@ grep -q '"schemaVersion": 1' "$tmp/launch.json" || fail "json schemaVersion miss
 grep -q 'HAPSIM-RUN exit status=2 instance=live' "$tmp/launch.err" \
     || fail "--json did not emit the exit event on stderr"
 
+echo "== conf value escaping"
+# A newline in a user-controlled value must not become a second conf line.
+hostile_bundle=$(printf 'com.example.app\nparam const.hapsim.injected=1')
+"$cli" run "$hostile_bundle" --config-only --instance hostile \
+    --data-root "$data" --host "$host" --sysroot "$sysroot" >"$tmp/hostile.txt" \
+    || fail "hostile bundle --config-only failed"
+hostile_conf=$(sed -n 's/^HAPSIM-CONFIG-OK //p' "$tmp/hostile.txt")
+if grep -qx 'param const.hapsim.injected=1' "$hostile_conf"; then
+    fail "a hostile bundle value injected a conf line"
+fi
+grep -q 'com.example.app\\nparam const.hapsim.injected=1' "$hostile_conf" \
+    || fail "the hostile value was not escaped visibly"
+
 echo "== failures"
 expect_exit_2() {
     set +e
@@ -310,6 +428,21 @@ expect_exit_2() {
     status=$?
     set -e
     [ "$status" -eq 2 ] || fail "expected exit 2, got $status: $*"
+}
+expect_json_error() {
+    want_code=$1
+    shift
+    set +e
+    "$@" >"$tmp/error.json" 2>"$tmp/error.err"
+    error_status=$?
+    set -e
+    [ "$error_status" -eq 2 ] || fail "expected exit 2, got $error_status: $*"
+    grep -q '"schemaVersion": 1' "$tmp/error.json" || fail "error JSON has no schemaVersion: $*"
+    grep -q '"error"' "$tmp/error.json" || fail "error JSON has no error object: $*"
+    grep -q "\"code\": \"$want_code\"" "$tmp/error.json" \
+        || fail "error JSON code is not '$want_code': $*"
+    grep -q '"message"' "$tmp/error.json" || fail "error JSON has no message: $*"
+    grep -q '^hapsim: ' "$tmp/error.err" || fail "human error missing from stderr: $*"
 }
 expect_exit_2 "$cli" run com.example.app
 expect_exit_2 "$cli" run --config-only
@@ -322,13 +455,15 @@ expect_exit_2 "$cli" run com.example.app --dry-run --renderer vulkan
 expect_exit_2 "$cli" frobnicate
 # shellcheck disable=SC2086
 expect_exit_2 "$cli" run com.example.app --instance no-engine $common --engine "$tmp/missing-engine"
-# DESIGN §8: --anr-timeout 0 disables the watchdog and is accepted; nonzero is
-# still an unimplemented request.
+# --json failures use the same one-document contract on stdout, with the
+# human text still on stderr.
 # shellcheck disable=SC2086
-"$cli" run com.example.app --dry-run --anr-timeout 0 $common >/dev/null \
-    || fail "--anr-timeout 0 was rejected"
+expect_json_error profile "$cli" run com.example.app --dry-run --json --profile nope $common
 # shellcheck disable=SC2086
-expect_exit_2 "$cli" run com.example.app --dry-run --anr-timeout 2 $common
+expect_json_error unsupported "$cli" run com.example.app --dry-run --json --renderer gpu $common
+# shellcheck disable=SC2086
+expect_json_error usage "$cli" run com.example.app --dry-run --json --nope $common
+expect_json_error usage "$cli" frobnicate --json
 # HAP preflight is P4: --hap is rejected, and the top-level hint must not send
 # users to the rejected flag.
 set +e
@@ -345,5 +480,19 @@ set -e
 [ "$hint_code" -eq 2 ] || fail "top-level .hap hint: expected exit 2, got $hint_code"
 grep -qF -- '--hap is rejected today' "$tmp/hap-hint.txt" \
     || fail "top-level .hap hint still points at the rejected --hap flag"
+
+echo "== removed watchdog surface"
+# HISTORICAL-REMOVED: the UI-watchdog option/key was deleted in batch B (exit 3
+# is a JSVM/runtime-init failure).  p1.sh and *.md are exempt because this note
+# and the docs (batch C) live there; the code surface must be clean.
+set +e
+grep -rni --exclude-dir=target --exclude-dir=out --exclude=p1.sh --exclude='*.md' 'anr' \
+    "$root/crates" "$root/native" "$root/tests" >"$tmp/anr.txt" 2>/dev/null
+anr_grep=$?
+set -e
+if [ "$anr_grep" -ne 1 ]; then
+    cat "$tmp/anr.txt" >&2
+    fail "the removed watchdog surface is still present (grep status $anr_grep)"
+fi
 
 echo "P1-INTEGRATION-OK"

@@ -14,7 +14,9 @@
  *                  | --psn KEY V1,V2 | --pp KEY JSON]
  *
  * Exit codes: 0 ok, 1 uncaught ArkTS exception, 2 config/usage error, or 2 from
- * the host (no-runtime) build, which cannot start anything.
+ * the host (no-runtime) build, which cannot start anything.  3 is a
+ * JSVM/runtime-init failure (load, symbols, CreateJSVM); it stays distinct
+ * from the config/usage exit 2.
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -125,20 +127,41 @@ static char *join_path(const char *a, const char *b)
     return out;
 }
 
-static void mkdir_p(const char *path)
+/* Make `path` absolute against the current directory (it need not exist yet).
+ * Used so filesystem links written into the instance never carry a relative
+ * target, even when the conf's instance_root came from a relative
+ * --data-root. */
+static char *absolute_path(const char *path)
+{
+    if (path[0] == '/')
+        return xstrdup(path);
+    char *cwd = getcwd(NULL, 0);
+    if (cwd == NULL)
+        hapsim_die("getcwd: %s", strerror(errno));
+    char *out = join_path(cwd, path);
+    free(cwd);
+    return out;
+}
+
+static void mkdir_p_mode(const char *path, mode_t mode)
 {
     char *copy = xstrdup(path);
     for (char *p = copy + 1; *p; p++) {
         if (*p != '/')
             continue;
         *p = '\0';
-        if (mkdir(copy, 0755) != 0 && errno != EEXIST)
+        if (mkdir(copy, mode) != 0 && errno != EEXIST)
             hapsim_die("mkdir %s: %s", copy, strerror(errno));
         *p = '/';
     }
-    if (mkdir(copy, 0755) != 0 && errno != EEXIST)
+    if (mkdir(copy, mode) != 0 && errno != EEXIST)
         hapsim_die("mkdir %s: %s", copy, strerror(errno));
     free(copy);
+}
+
+static void mkdir_p(const char *path)
+{
+    mkdir_p_mode(path, 0755);
 }
 
 typedef struct {
@@ -239,7 +262,7 @@ static void param_from_conf(ParamMap *map, const char *pair)
 }
 
 /* ------------------------------------------------------------------ */
-/* instance tree, lock and control socket                             */
+/* instance tree and lock                                             */
 
 static void validate_instance(const char *instance)
 {
@@ -258,9 +281,12 @@ static void validate_instance(const char *instance)
 static void acquire_lock(const char *dir)
 {
     char *path = join_path(dir, ".lock");
-    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (fd < 0)
         hapsim_die("cannot open %s: %s", path, strerror(errno));
+    /* Tighten a lock file created by an older build. */
+    if (fchmod(fd, 0600) != 0)
+        hapsim_die("cannot chmod %s: %s", path, strerror(errno));
     if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
         if (errno == EWOULDBLOCK || errno == EAGAIN) {
             char buf[64];
@@ -286,30 +312,12 @@ static void acquire_lock(const char *dir)
     free(path);
 }
 
-/* 1 = a listener accepted the connection, 0 = stale/dead, -1 = unknown. */
-static int socket_is_live(const char *path)
-{
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0)
-        return -1;
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    if (strlen(path) >= sizeof(addr.sun_path)) {
-        close(fd);
-        return -1;
-    }
-    strcpy(addr.sun_path, path);
-    int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
-    int err = errno;
-    close(fd);
-    if (rc == 0)
-        return 1;
-    if (err == ECONNREFUSED || err == ENOENT || err == ENOTSOCK)
-        return 0;
-    return -1;
-}
-
+/* Create the control socket for a future control loop (P7).
+ *
+ * Liveness is the instance flock, not this socket: create_instance() calls
+ * this only after acquire_lock(), so no other engine can own the instance and
+ * any file already at the path is necessarily stale.  We unlink it instead of
+ * probing it with connect(), and we never accept connections yet. */
 static int bind_control_socket(const char *dir)
 {
     char *path = join_path(dir, "control.sock");
@@ -320,26 +328,14 @@ static int bind_control_socket(const char *dir)
         hapsim_die("control.sock path is too long: %s", path);
     strcpy(addr.sun_path, path);
 
+    if (unlink(path) != 0 && errno != ENOENT)
+        hapsim_die("unlink %s: %s", path, strerror(errno));
+
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0)
         hapsim_die("socket: %s", strerror(errno));
-    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        if (errno != EADDRINUSE)
-            hapsim_die("bind %s: %s", path, strerror(errno));
-        /* Probe before unlinking: a live engine's socket must survive. */
-        int live = socket_is_live(path);
-        if (live > 0)
-            hapsim_die("instance '%s' is already running (control.sock %s)", g_instance,
-                       path);
-        if (live < 0)
-            hapsim_die("bind %s: socket exists but cannot be probed", path);
-        if (unlink(path) != 0 && errno != ENOENT)
-            hapsim_die("unlink %s: %s", path, strerror(errno));
-        if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0)
-            hapsim_die("bind %s: %s", path, strerror(errno));
-    }
-    if (listen(fd, SOMAXCONN) != 0)
-        hapsim_die("listen %s: %s", path, strerror(errno));
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0)
+        hapsim_die("bind %s: %s", path, strerror(errno));
     free(path);
     return fd;
 }
@@ -419,8 +415,15 @@ static void seed_params(ParamMap *params, const HapsimConf *conf,
 static void create_instance(const char *root, const char *instance, ParamMap *params,
                             const HapsimConf *conf, int fresh)
 {
-    char *dir = join_path(root, instance);
-    mkdir_p(dir);
+    char *rel = join_path(root, instance);
+    mkdir_p(rel);
+    /* Resolve once so the sdcard symlink target stays absolute even when the
+     * conf's instance_root (or --data-root) was relative. */
+    char *dir = absolute_path(rel);
+    free(rel);
+    /* The sandbox is user-private (0700); a pre-existing 0755 dir is fixed. */
+    if (chmod(dir, 0700) != 0)
+        hapsim_die("chmod %s: %s", dir, strerror(errno));
 
     /* Lock before touching any app data: --fresh must never delete a live
      * instance's data.  The lock fd lives for the process lifetime. */
@@ -430,15 +433,16 @@ static void create_instance(const char *root, const char *instance, ParamMap *pa
 
     static const char *subdirs[] = {
         "cache", "files", "data/param", "data/app", "data/bundles",
+        "data/storage/el1/bundle", "data/storage/el2/base",
         "storage/emulated/0", "mnt/expand",
     };
     for (size_t i = 0; i < sizeof(subdirs) / sizeof(subdirs[0]); i++) {
         char *p = join_path(dir, subdirs[i]);
-        mkdir_p(p);
+        mkdir_p_mode(p, 0700);
         free(p);
     }
 
-    /* sdcard -> storage/emulated/0, like a device. */
+    /* sdcard -> /abs/instance/storage/emulated/0, like a device. */
     char *sdcard = join_path(dir, "sdcard");
     char *emulated = join_path(dir, "storage/emulated/0");
     if (symlink(emulated, sdcard) != 0 && errno != EEXIST)
@@ -699,7 +703,6 @@ int main(int argc, char **argv)
     conf_require(&conf, "main_function");
     conf_require(&conf, "param_file");
     conf_require(&conf, "param");
-    conf_require(&conf, "anr_timeout_ms");
 
     const char *instance = conf_first(&conf, "instance");
     validate_instance(instance);
@@ -742,29 +745,24 @@ int main(int argc, char **argv)
     conf_print(&conf, "param_file");
     conf_print(&conf, "param");
 
-    const char *anr = conf_first(&conf, "anr_timeout_ms");
-    char *anr_end = NULL;
-    long anr_ms = strtol(anr, &anr_end, 10);
-    if (anr_end == anr || *anr_end != '\0' || anr_ms < 0)
-        hapsim_die("anr_timeout_ms: '%s' is not a non-negative integer", anr);
-
     if (opt.check) {
         /* Observability without side effects: print the merged parameter table
-         * so precedence (param_file < conf param < persist.para) is testable
+         * to stderr so it never mixes into a machine-readable stdout stream.
+         * Precedence (param_file < conf param < persist.para) stays testable
          * even though the engine no longer writes persist.para. */
         char *check_root = conf_join(&conf, "instance_root", "");
         char *check_dir = join_path(check_root, instance);
         ParamMap merged = {0};
         seed_params(&merged, &conf, check_dir);
         for (size_t i = 0; i < merged.len; i++)
-            printf("HAPSIM-ENGINE-PARAM %s=%s\n", merged.items[i].key,
-                   merged.items[i].value);
+            fprintf(stderr, "HAPSIM-ENGINE-PARAM %s=%s\n", merged.items[i].key,
+                    merged.items[i].value);
         g_status.runtime = "none";
         g_status.reason = "config-check";
         printf("HAPSIM-ENGINE-CONFIG-OK conf=%s instance=%s params=%zu merged=%zu "
-               "envs=%zu anr_timeout_ms=%ld\n",
+               "envs=%zu\n",
                opt.conf, instance, conf_count(&conf, "param"), merged.len,
-               conf_count(&conf, "env"), anr_ms);
+               conf_count(&conf, "env"));
         param_free(&merged);
         free(check_dir);
         free(check_root);

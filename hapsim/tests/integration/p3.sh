@@ -51,20 +51,49 @@ head -c 5 "$bootstrap" | grep -q PANDA || fail "bootstrap is not a panda abc"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/hapsim-p3.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
+host_pack=$sysroot/system
+# The reduced dev sysroot keeps libffrt.so only under lib64/ndk.  The
+# documented runtime order deliberately has no ndk entry, so complete the host
+# pack by placing the file in /system/lib64 (where a full image has it)
+# instead of adding ndk to LD_LIBRARY_PATH.
+if [ ! -e "$host_pack/lib64/libffrt.so" ] && [ -e "$host_pack/lib64/ndk/libffrt.so" ]; then
+    host_pack=$tmp/host
+    mkdir -p "$host_pack/lib64"
+    for entry in "$sysroot/system"/*; do
+        name=${entry##*/}
+        [ "$name" = lib64 ] || ln -s "$entry" "$host_pack/$name"
+    done
+    for entry in "$sysroot/system/lib64"/*; do
+        ln -s "$entry" "$host_pack/lib64/${entry##*/}"
+    done
+    ln -s "$sysroot/system/lib64/ndk/libffrt.so" "$host_pack/lib64/libffrt.so"
+fi
+
 echo "== launcher.conf"
 "$cli" run com.hapsim.bootstrap --config-only --profile phone \
-    --host "$sysroot/system" --sysroot "$sysroot" \
+    --host "$host_pack" --sysroot "$sysroot" \
     --data-root "$tmp/data" --instance p3 >"$tmp/conf.txt" || fail "--config-only failed"
 conf=$(sed -n 's/^HAPSIM-CONFIG-OK //p' "$tmp/conf.txt")
 grep -q 'classpath_abc = ${SYSROOT}/system/framework/hapsim-bootstrap.abc' "$conf" \
     || fail "conf does not point at the bootstrap abc"
 
 echo "== engine + ArkVM bootstrap"
-libpath=$sysroot/system/lib64
-for sub in chipset-pub-sdk chipset-sdk platformsdk priv-platformsdk priv-module \
-           module module/data module/multimedia module/security llndk chipset-sdk-sp ndk; do
-    [ -d "$sysroot/system/lib64/$sub" ] && libpath="$libpath:$sysroot/system/lib64/$sub"
-done
+# Use the conf-generated search path (the documented image order), not a
+# hand-built list: ${H} is the host pack (the image's /system).
+libpath=$(sed -n 's/^env *= *LD_LIBRARY_PATH=//p' "$conf" | head -n 1)
+[ -n "$libpath" ] || fail "launcher.conf has no LD_LIBRARY_PATH"
+libpath=$(printf '%s\n' "$libpath" | sed "s|\${H}|$host_pack|g; s|\${SYSROOT}|$sysroot|g")
+case ":$libpath:" in
+    ":$host_pack/lib64:"*) ;;
+    *) fail "library path does not start with /system/lib64: $libpath" ;;
+esac
+case ":$libpath:" in
+    *":$host_pack/lib64/module/ani:"*) ;;
+    *) fail "library path is missing module/ani: $libpath" ;;
+esac
+case ":$libpath:" in
+    *"/ndk:"*) fail "library path contains ndk: $libpath" ;;
+esac
 
 # A user value in persist.para is the highest layer and must survive the run.
 user_persist='const.hapsim.userKey=keep-me'
@@ -114,7 +143,7 @@ fi
 echo "== CLI launch (fd3 status + JSON)"
 set +e
 LD_LIBRARY_PATH="$libpath" "$cli" run com.hapsim.bootstrap --headless --instance p3-json \
-    --host "$sysroot/system" --sysroot "$sysroot" --data-root "$tmp/data" \
+    --host "$host_pack" --sysroot "$sysroot" --data-root "$tmp/data" \
     --engine "$engine" --json >"$tmp/p3.json" 2>"$tmp/p3.err"
 json_code=$?
 set -e

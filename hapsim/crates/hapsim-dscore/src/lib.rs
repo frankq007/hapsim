@@ -42,6 +42,17 @@ impl Error {
         }
     }
 
+    /// Stable machine-readable class for the `--json` error document.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::Usage(_) => "usage",
+            Error::Io { .. } => "io",
+            Error::Profile(_) => "profile",
+            Error::Config(_) => "config",
+            Error::Unsupported(_) => "unsupported",
+        }
+    }
+
     /// Process exit code documented in DESIGN §7.
     pub fn exit_code(&self) -> i32 {
         match self {
