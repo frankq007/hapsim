@@ -198,3 +198,128 @@ fn absurd_timeout_is_rejected_instead_of_disabling_the_watchdog() {
     );
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn contradictory_event_status_warns_once_without_fd3() {
+    // No fd 3 line at all: the status comes from the HAPSIM-ENGINE- event
+    // fallback, which must normalize the contradiction AND warn exactly once,
+    // just like the fd-3 path does.
+    let root = temp_dir("contradiction-events");
+    let engine = script(
+        &root,
+        "engine-contradiction-events",
+        r"printf 'HAPSIM-ENGINE-READY runtime=arkvm appStarted=true bootstrapOnly=true\n'
+exit 0",
+    );
+    let run = run(&root, &engine, &["--json"]);
+    assert_eq!(run.code, 0, "stderr:\n{}", run.stderr);
+    assert!(
+        run.stdout.contains("\"runtime\": \"unknown\""),
+        "the contradictory event status was not normalized: {}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("\"appStarted\": false"),
+        "appStarted was not normalized: {}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("\"bootstrapOnly\": false"),
+        "bootstrapOnly was not normalized: {}",
+        run.stdout
+    );
+    assert_eq!(
+        run.stderr.matches("HAPSIM-WARN status-contradictory").count(),
+        1,
+        "expected exactly one status-contradictory warning on stderr:\n{}",
+        run.stderr
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn timeout_kill_omits_the_internal_ok_reason() {
+    // The engine reports reason=ok, then hangs and is killed by the timeout.
+    // The internal success token must not surface as a failure reason: the
+    // 124 exit code is the failure signal.
+    let root = temp_dir("timeout-ok");
+    let engine = script(
+        &root,
+        "engine-ok-sleep",
+        r"printf 'status runtime=arkvm appStarted=false bootstrapOnly=true reason=ok\n' >&3
+sleep 5",
+    );
+    let run = run(&root, &engine, &["--json", "--timeout", "0.5"]);
+    assert_eq!(run.code, 124, "stderr:\n{}", run.stderr);
+    assert!(
+        run.stdout.contains("\"exitCode\": 124"),
+        "the document lost the timeout exit code: {}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("\"failureReason\": null"),
+        "the internal ok token surfaced as a failureReason: {}",
+        run.stdout
+    );
+    assert!(
+        !run.stdout.contains("\"failureReason\": \"ok\""),
+        "the internal ok token leaked into the document: {}",
+        run.stdout
+    );
+    let exit_line = run
+        .stderr
+        .lines()
+        .find(|line| line.starts_with("HAPSIM-RUN exit "))
+        .unwrap_or_else(|| panic!("no exit event on stderr:\n{}", run.stderr));
+    assert!(
+        exit_line.contains("status=124"),
+        "the exit event is not the timeout exit: {exit_line}"
+    );
+    assert!(
+        !exit_line.contains("reason="),
+        "the exit event still reports the internal ok token: {exit_line}"
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// The exact text the tee must emit as a complete line once the 8 MiB capture
+/// fills.  A bare `contains` check cannot see a note glued onto the following
+/// engine line, because the flood lines do not start with `HAPSIM`.
+const TOTAL_NOTE: &str = "HAPSIM-EVENT-TRUNCATED stream=stdout limit=total cap=8388608";
+
+#[test]
+fn truncation_note_is_a_whole_line_on_stdout_and_stderr() {
+    let root = temp_dir("truncation-lines");
+    let engine = script(
+        &root,
+        "engine-flood",
+        r"yes '0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz' | head -n 130000
+printf 'status runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub\n' >&3
+exit 2",
+    );
+    // --json tees events to stderr; a plain run tees them to stdout.  Both
+    // surfaces must carry the note as its own exact line.
+    for (label, extra, stderr) in [
+        ("stderr", vec!["--json"], true),
+        ("stdout", vec![], false),
+    ] {
+        let run = run(&root, &engine, &extra);
+        assert_eq!(run.code, 2, "{label} run failed:\n{}", run.stderr);
+        let text = if stderr { &run.stderr } else { &run.stdout };
+        let notes: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("HAPSIM-EVENT-TRUNCATED"))
+            .collect();
+        assert!(
+            notes.iter().any(|line| *line == TOTAL_NOTE),
+            "the {label} stream has no whole total-cap note line: {notes:?}"
+        );
+        for line in &notes {
+            assert_eq!(
+                *line, TOTAL_NOTE,
+                "the {label} truncation note is glued onto following bytes: {line:?}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}

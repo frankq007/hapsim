@@ -188,15 +188,18 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
   `launcherConf` 在实例存活、未写 conf 时为 `null`。`runtime` 取 engine
   报告的 `runtime=`（launch 为 `stub`/`arkvm`，config-only/dry-run 为
   `none`，engine 在报告前死亡或状态行不可信时为 `unknown`）；
-  `failureReason` 是 engine 报告的失败 `reason=` token；成功运行的内部
-  `ok`/`config-check` 不会出现在 JSON 或 exit 事件里，没有失败时为
-  `null`。**`runtime=unknown` 可与任意 `exitCode`（包括 0）并存**：它
-  表示 CLI 没有拿到可信终态，此时 `appStarted`/`bootstrapOnly`/
-  `failureReason` 都不可信，agent 不得据此推断应用已启动。`--timeout`
-  的 124 与被 SIGKILL/abort 终止的 engine 不执行 atexit，没有 fd 3 终态
-  行；回退扫描通常也没有可解析的 `HAPSIM-ENGINE-` 终态行，因此这些运行
-  报告 `runtime=unknown`，CLI 也不会为它们合成 reason（`failureReason`
-  为 `null`）。
+  `failureReason` 是 engine 报告的失败 `reason=` token；engine 的**最后状态**
+  `reason` 为 `ok`/`config-check` 时一律省略（**与退出码无关**），没有失败时
+  为 `null`。因此 `--timeout` 杀掉一个已经报过 `reason=ok` 的 engine 时，
+  JSON 的 `failureReason` 仍为 `null`，失败信号是 `exitCode=124`。**`runtime=unknown`
+  可与任意 `exitCode`（包括 0）并存**：它表示 CLI 没有拿到可信终态，此时
+  `appStarted`/`bootstrapOnly`/`failureReason` 都不可信，agent 不得据此推断
+  应用已启动。`unknown` 不只来自 engine 早死：`--timeout` 的 124 与被
+  SIGKILL/abort 终止的 engine 不执行 atexit，没有 fd 3 终态行；回退扫描通常
+  也没有可解析的 `HAPSIM-ENGINE-` 终态行。此外 engine stdout 存储触顶
+  （8 MiB）后，**没有 fd 3** 的 engine 即使终态行已经 tee 送达，回退解析也
+  看不到被丢弃的终态行，同样会得到 `runtime=unknown`（事件行本身不会丢）。
+  CLI 不会为这些运行合成 reason（`failureReason` 为 `null`）。
   `appStarted`/`bootstrapOnly` 是
   事实：`bootstrapOnly` 只在 bootstrap 实际开始后为 `true`（P1–P3 成功
   跑完 bootstrap 时为 `appStarted=false bootstrapOnly=true`，启动前失败
@@ -220,9 +223,10 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
   提示文字。
 - 非 `--json` 的 launch 模式在结尾向 stdout 打印 `HAPSIM-RUN exit
   status=<code> instance=... conf=... runtime=... appStarted=...
-  bootstrapOnly=...`（engine 报告失败 reason 时追加 `reason=<token>`；
-  成功运行不追加，fd 3 内部仍可能是 `ok`/`config-check`；`--timeout`
-  的 124 也不合成 reason）；`--json` 模式把同一
+  bootstrapOnly=...`（engine 最后状态的 reason 是失败 token 时追加
+  `reason=<token>`；为 `ok`/`config-check` 时一律不追加，**与退出码无关**，
+  fd 3 内部仍可能是它们；因此 `--timeout` 的 124 即使 engine 已报
+  `reason=ok` 也不带 `reason=`）；`--json` 模式把同一
   事件写到 **stderr**，stdout 仍只有一个 JSON 文档，退出码同时出现在
   文档的 `exitCode` 字段里。
 

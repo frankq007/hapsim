@@ -1268,7 +1268,10 @@ stdout 里**以 `HAPSIM-ENGINE-` 开头的最后一行**，普通应用输出永
 调用方不得据此推断应用已启动。`--timeout` 的 124 与被 SIGKILL/abort
 终止的 engine 不执行 atexit，没有 fd 3 终态行；回退扫描通常也没有可解析
 的 `HAPSIM-ENGINE-` 终态行，所以这些运行报告 `runtime=unknown`，CLI 也
-不会为 124 合成 reason。
+不会为 124 合成 reason。`unknown` 还有第二个来源：engine stdout 存储触顶
+（8 MiB）后，事件行仍会逐行 tee 送达，但 `engineStdout` 在触顶处停止
+存储，**没有 fd 3** 的 engine 的回退解析因此看不到被丢弃的终态行，同样
+报告 `runtime=unknown`（不只是 engine 早死才会出现）。
 
 进入 runtime/bootstrap 之后：成功只发 `HAPSIM-ENGINE-READY ...
 runtime=<...> appStarted=<...> bootstrapOnly=<...>`，不发 START-FAILED。
@@ -1309,9 +1312,13 @@ bootstrap 之前的失败都报 false。因此 P1–P3 成功时是
 | `internal-error` | 2 | OOM、getcwd、mkdir/chmod/unlink/lstat/opendir/rmdir/truncate/write、意外 flock 等内部失败 |
 
 `--check` 成功的 fd 3 状态用 `config-check`，bootstrap 成功的用 `ok`
-（两者都是 exit 0，不发 START-FAILED）。这两个是**内部** token：成功运行
-中 CLI 不把它们写进 `failureReason`，也不在 `HAPSIM-RUN exit` 事件里追加
-`reason=`。`engine-error` 只是状态结构的默认初值，正常运行不应出现。
+（正常运行时两者都是 exit 0，且不发 START-FAILED）。这两个是**内部**
+token：只要 engine 的最后状态 `reason` 是 `ok` 或
+`config-check`，CLI 一律不把它们写进 `failureReason`，也不在
+`HAPSIM-RUN exit` 事件里追加 `reason=`，**与退出码无关**。因此
+`--timeout` 杀掉一个已报 `reason=ok` 的 engine 时没有任何 `failureReason`，
+`124` 的退出码就是失败信号。`engine-error` 只是状态结构的默认初值，正常
+运行不应出现。
 
 **事件与输出的界**：单行事件上限 64 KiB，engine stdout 总捕获上限 8 MiB。
 触顶时截断并在 stderr/stdout 事件流里发一条可见的
@@ -1334,16 +1341,16 @@ engine 行是：`HAPSIM-ENGINE-CONFIG-OK`（`--check`，stdout）、
 `HAPSIM-BOOTSTRAP-OK`、`HAPSIM-SA-HANDWRITTEN-OK`、
 `HAPSIM-SA-STUB-OK`、`HAPSIM-SA-CAPS`、`HAPSIM-SA-QUERY-OK`、
 `HAPSIM-BOOTSTRAP-DONE`。CLI 还会向 stderr 打印
-`HAPSIM-WARN option-inert headless|window`，以及在 fd 3 状态行
-自相矛盾时打印
+`HAPSIM-WARN option-inert headless|window`，以及在 engine 状态（fd 3 状态行
+或回退扫描的 `HAPSIM-ENGINE-` 事件行）自相矛盾时打印
 `HAPSIM-WARN status-contradictory instance=<instance> (appStarted=true with bootstrapOnly=true; status normalized to runtime=unknown appStarted=false bootstrapOnly=false)`
 （`--json` 下同样只到 stderr，绝不进 JSON 文档）。launch 模式结尾由 CLI
 追加
 `HAPSIM-RUN exit status=<code> instance=... conf=... runtime=...
-appStarted=... bootstrapOnly=...`（engine 报告失败 reason 时追加
-`reason=<token>`；成功运行不追加，fd 3 内部仍可能是 `ok`/`config-check`；
-非 `--json` 写 stdout，`--json` 写 stderr，stdout 仍只有 JSON 文档，退出码
-同时出现在文档的 `exitCode`）。host 构建报告
+appStarted=... bootstrapOnly=...`（engine 最后状态的 reason 是失败 token 时
+追加 `reason=<token>`；为 `ok`/`config-check` 时一律不追加，与退出码无关，
+fd 3 内部仍可能是它们；非 `--json` 写 stdout，`--json` 写 stderr，stdout 仍
+只有 JSON 文档，退出码同时出现在文档的 `exitCode`）。host 构建报告
 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub`
 并以 exit 2 结束；OHOS 构建成功报告 `runtime=arkvm appStarted=false
 bootstrapOnly=true`；config-only/dry-run 的 JSON 文档报告
@@ -1363,9 +1370,9 @@ CLI 在 spawn 之前就失败的情况（未知选项、profile 解析、engine 
 `--names --json` 输出 `{schemaVersion,names:[...]}`；`run --json` 的
 run 文档在计划字段之外含 `mode`、`exitCode`、`instanceRunning`、
 `launcherConfWritten`、`launcherConf`（实例存活且未写时为 `null`）、
-`runtime`、`appStarted`、`bootstrapOnly`、`failureReason`（engine 报告的
-失败 `reason=` token；成功运行的内部 `ok`/`config-check` 不出现，没有
-失败时为 `null`）、`engine`、`engineArgs`，launch 模式
+`runtime`、`appStarted`、`bootstrapOnly`、`failureReason`（engine 最后状态
+的失败 `reason=` token；为 `ok`/`config-check` 时一律不出现，与退出码无关，
+没有失败时为 `null`）、`engine`、`engineArgs`，launch 模式
 再加 `engineStdout`，config-only/dry-run（或活实例未写）再加
 `launcherConfText`。
 
@@ -1378,7 +1385,8 @@ abc 预检失败已进入 `runtime=arkvm`，`reason` 为 `abc-missing`/
 `abc-invalid`/`runtime-lib`。exit 3 的 `symbols`/`jsvm-create` 与 exit 1
 的 `bootstrap-failed` 同样带 reason。`runtime=unknown` 表示 CLI 没有
 拿到可信终态（engine 在报告前死亡/被信号杀死/fd 3 未接通，或状态行不
-合法），且可与任意退出码（包括 0）并存，此时所有状态字段都不可信。
+合法；没有 fd 3 时，engine stdout 存储触顶也会让回退解析丢失终态行），
+且可与任意退出码（包括 0）并存，此时所有状态字段都不可信。
 是否拆分独立退出码，留到 P4 重新评估（见 §18.2 第 4 项）。
 
 ---

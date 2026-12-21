@@ -292,17 +292,27 @@ pub fn execute(
             // An unparseable fd 3 line is a failed engine status, not an
             // invitation to trust stdout; only an absent/empty channel falls
             // back to the HAPSIM-ENGINE- event lines.
+            let mut contradictory_status = run.contradictory_status;
             let status = match run.status {
                 StatusChannel::Valid(status) => status,
                 StatusChannel::Invalid => unknown_status(),
-                StatusChannel::Absent => status_from_events(&run.stdout),
+                StatusChannel::Absent => {
+                    // No fd 3 line: the event fallback applies the same
+                    // normalization, so it must raise the same warning rather
+                    // than silently discarding a contradictory engine line.
+                    let (status, contradictory) = status_from_events(&run.stdout);
+                    contradictory_status |= contradictory;
+                    status
+                }
             };
             // `appStarted=true bootstrapOnly=true` is a contradiction, so the
             // fields are normalized to unknown/false.  The exit code is still
             // the engine's, forwarded unchanged (DESIGN §7.13); runtime=unknown
             // is what tells the caller the status was discarded.  Make that
             // discard visible on stderr (never on the JSON stdout document).
-            if run.contradictory_status {
+            // The flag is set by whichever source carried the status, so the
+            // warning is emitted exactly once.
+            if contradictory_status {
                 eprintln!(
                     "HAPSIM-WARN status-contradictory instance={} \
                      (appStarted=true with bootstrapOnly=true; status normalized to \
@@ -441,8 +451,10 @@ fn is_contradictory_status(text: &str) -> bool {
 
 /// Fallback used only when no fd-3 line arrived: take the last line whose
 /// first token is `HAPSIM-ENGINE-`.  Arbitrary stdout text is never scanned,
-/// so an app printing `runtime=evil` cannot change the result.
-fn status_from_events(engine_stdout: &str) -> Status {
+/// so an app printing `runtime=evil` cannot change the result.  Also reports
+/// whether that same line carried the appStarted+bootstrapOnly contradiction,
+/// so the event path can warn like the fd-3 path does.
+fn status_from_events(engine_stdout: &str) -> (Status, bool) {
     let mut last = None;
     for line in engine_stdout.lines() {
         let engine_line = line
@@ -453,7 +465,13 @@ fn status_from_events(engine_stdout: &str) -> Status {
             last = Some(line);
         }
     }
-    last.and_then(parse_status).unwrap_or_else(unknown_status)
+    match last {
+        Some(line) => (
+            parse_status(line).unwrap_or_else(unknown_status),
+            is_contradictory_status(line),
+        ),
+        None => (unknown_status(), false),
+    }
 }
 
 struct EngineRun {

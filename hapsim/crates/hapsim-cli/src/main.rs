@@ -704,12 +704,16 @@ fn run_cmd(args: &[String]) -> Result<u8> {
 }
 
 /// The failure token worth reporting.  `ok`/`config-check` are internal
-/// success tokens, so a successful exit omits them from both the JSON document
-/// and the `HAPSIM-RUN exit` event (fd 3 still carries `reason=ok` internally).
+/// success tokens, so they are omitted from both the JSON document and the
+/// `HAPSIM-RUN exit` event whenever they are the engine's final reason,
+/// regardless of the exit code (fd 3 still carries `reason=ok` internally).
+/// A timeout kill therefore reports no `failureReason` even though the engine
+/// had already written `reason=ok`; exit 124 is the failure signal.
 fn reported_failure_reason(outcome: &hapsim_run::Outcome) -> Option<&str> {
-    outcome.failure_reason.as_deref().filter(|reason| {
-        !(outcome.exit_code == 0 && matches!(*reason, "ok" | "config-check"))
-    })
+    outcome
+        .failure_reason
+        .as_deref()
+        .filter(|reason| !matches!(*reason, "ok" | "config-check"))
 }
 
 fn run_exit_line(outcome: &hapsim_run::Outcome) -> String {
