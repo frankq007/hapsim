@@ -576,8 +576,9 @@ hapsim/                                总大小目标 ≤ 900 MB
 实例目录本身是 0700；data root、`run/` 与实例目录都收紧到 0700；`.lock`、
 `launcher.conf`、`control.sock` 是 0600。`persist.para` 不在 engine 启动时
 创建，也不由 engine 写入（见 §7.10）；它由用户维护，engine 只读，但会把
-`data/param` 下已存在的常规文件（含 `persist.para`）收紧为 0600（见 §18.1
-第 7 项）。
+`data/param` 下已存在的常规文件（含 `persist.para`）收敛为 0600（见 §18.1
+第 7 项；owner 2026-12-22 批准的既定行为，旧的「engine 不改用户文件权限」
+口径作废）。
 
 设计目标里还有 `data/bundles/<bundle>/<module>-<hash>/base.hap`、
 `data/app/<bundle>-<hash>/lib/x86_64/*.so`、`data/app/el2/...`、
@@ -1119,8 +1120,8 @@ interface WindowState {
 - `persist.para` 只保存**用户显式设置过**的键，合并结果与派生值绝不回写；
   全新实例没有该文件。这样用户覆盖不会被下一次启动的派生值冲掉；
   engine 只读该文件，不创建、不写入；启动时会把它在 `data/param` 下看到
-  的常规文件（含 `persist.para`）收紧为 0600，但不会替用户创建文件
-  （见 §18.1 第 7 项）；
+  的常规文件（含 `persist.para`）收敛为 0600，但不会替用户创建文件
+  （见 §18.1 第 7 项；owner 2026-12-22 批准，既定行为）；
 - `engine --check` 不建实例、不写任何文件，把合并表以
   `HAPSIM-ENGINE-PARAM key=value` 打到 stderr，用于验证层序；
 - `ro.*` 只读语义在 persist 层已实现（见上）；运行期写入失败/忽略与
@@ -1263,10 +1264,12 @@ stdout 里**以 `HAPSIM-ENGINE-` 开头的最后一行**，普通应用输出永
 `true|false`；任何一项不合法，整行作废并返回 `runtime=unknown`
 （`appStarted=false`、`bootstrapOnly=false`）。**`unknown` 表示 CLI 没有
 拿到可信终态**（engine 在报告前死亡、被信号杀死、fd 3 未接通，或状态行
-不合法），不是“没有运行时”。`runtime=unknown` 可与任意 `exitCode`（包括
-0）并存；此时 `appStarted`/`bootstrapOnly`/`failureReason` 都不可信，
-调用方不得据此推断应用已启动。`--timeout` 的 124 与被 SIGKILL/abort
-终止的 engine 不执行 atexit，没有 fd 3 终态行；回退扫描通常也没有可解析
+不合法），不是“没有运行时”。**`exitCode=0` 与 `runtime=unknown` 并存是
+合法组合**（owner 2026-12-22 裁决）：退出码始终原样转发，不因状态矛盾
+归一；`unknown` 只说明状态字段不可信，不表示运行失败。`runtime=unknown`
+可与任意 `exitCode`（包括 0）并存；此时 `appStarted`/`bootstrapOnly`/
+`failureReason` 都不可信，调用方不得据此推断应用已启动。`--timeout` 的
+124 与被 SIGKILL/abort 终止的 engine 不执行 atexit，没有 fd 3 终态行；回退扫描通常也没有可解析
 的 `HAPSIM-ENGINE-` 终态行，所以这些运行报告 `runtime=unknown`，CLI 也
 不会为 124 合成 reason。`unknown` 还有第二个来源：engine stdout 存储触顶
 （8 MiB）后，事件行仍会逐行 tee 送达，但 `engineStdout` 在触顶处停止
@@ -1391,7 +1394,9 @@ abc 预检失败已进入 `runtime=arkvm`，`reason` 为 `abc-missing`/
 的 `bootstrap-failed` 同样带 reason。`runtime=unknown` 表示 CLI 没有
 拿到可信终态（engine 在报告前死亡/被信号杀死/fd 3 未接通，或状态行不
 合法；没有 fd 3 时，engine stdout 存储触顶也会让回退解析丢失终态行），
-且可与任意退出码（包括 0）并存，此时所有状态字段都不可信。
+且可与任意退出码（包括 0）并存（`exitCode=0` + `runtime=unknown` 是合法
+组合，owner 2026-12-22 裁决）；退出码原样转发，此时所有状态字段都不可信，
+也**不表示运行失败**。
 是否拆分独立退出码，留到 P4 重新评估（见 §18.2 第 4 项）。
 
 ---
@@ -1834,7 +1839,11 @@ com.hapsim.fixture/
 
 ## 18. 开放问题 / open questions
 
-### 18.1 已定（owner 决策，代码已按此实现）
+### 18.1 已裁决（owner 决策，代码已按此实现）
+
+> 2026-12-22 owner 裁决关闭了本批两项：第 7 项（`data/param` 权限收敛）
+> 与第 9 项（`exitCode=0` + `runtime=unknown` 组合）。二者都是既定行为，
+> 已关闭，不再是开放项。
 
 1. **参数优先级**：`system.para` → `hapsim.para` → conf `param` →
    `persist.para`，`persist.para` 通常最高；它只存用户显式设过的键，派生值
@@ -1876,14 +1885,21 @@ com.hapsim.fixture/
    是否把这三类 exit 2（`runtime=stub|none|arkvm`）拆成独立码，P4 再
    评估。理由：“什么都没启动”绝不能被当成正常退出；P1–P3 已有三类，但
    仍用 `reason=` 区分，暂不需要新码。
-7. **沙箱权限**：实例目录、data root 与 `run/` 为 0700；`.lock`、
-   `launcher.conf`、`control.sock` 为 0600；engine 启动时把 `data/param`
-   下已存在的常规文件（含用户维护的 `persist.para`）收紧为 0600。engine
-   仍不创建、不写入 `persist.para`。理由：参数可能含用户数据，沙箱应与
-   实例目录同为私有；不替用户创建文件则保持“persist 是用户状态”。
+7. **沙箱权限**（owner 2026-12-22 批准，既定行为）：实例目录、data root
+   与 `run/` 为 0700；`.lock`、`launcher.conf`、`control.sock` 为 0600；
+   **engine 启动时把 `data/param` 下已存在的普通文件（含用户提供的
+   `persist.para`）收敛到 0600**（`launcher.c` 的 `tighten_param_files`）。
+   这覆盖了旧的「engine 不改用户文件权限」口径，后者作废。engine 仍不
+   创建、不写入 `persist.para`。理由：参数可能含用户数据，沙箱应与实例
+   目录同为私有；不替用户创建文件则保持“persist 是用户状态”。
 8. **超时进程组**：`--timeout` 在 spawn 时把 engine 放进独立进程组，到点
    先 SIGTERM 整组、短暂宽限后 SIGKILL 整组；孙进程不会因父进程退出而
    残留。
+9. **`exitCode=0` + `runtime=unknown`**（owner 2026-12-22 裁决，既定行为）：
+   这是**合法组合**。退出码保持原样转发，不因状态矛盾做归一；
+   `runtime=unknown` 只表示状态字段不可信，**不表示运行失败**；
+   `appStarted`/`bootstrapOnly`/`failureReason` 在 `unknown` 时不可据以
+   推断。代码按此实现，不改。
 
 ### 18.2 仍未决
 

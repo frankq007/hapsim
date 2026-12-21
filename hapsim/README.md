@@ -195,11 +195,13 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
   `failureReason` 是 engine 报告的失败 `reason=` token；engine 的**最后状态**
   `reason` 为 `ok`/`config-check` 时一律省略（**与退出码无关**），没有失败时
   为 `null`。因此 `--timeout` 杀掉一个已经报过 `reason=ok` 的 engine 时，
-  JSON 的 `failureReason` 仍为 `null`，失败信号是 `exitCode=124`。**`runtime=unknown`
-  可与任意 `exitCode`（包括 0）并存**：它表示 CLI 没有拿到可信终态，此时
-  `appStarted`/`bootstrapOnly`/`failureReason` 都不可信，agent 不得据此推断
-  应用已启动。`unknown` 不只来自 engine 早死：`--timeout` 的 124 与被
-  SIGKILL/abort 终止的 engine 不执行 atexit，没有 fd 3 终态行；回退扫描通常
+  JSON 的 `failureReason` 仍为 `null`，失败信号是 `exitCode=124`。**`exitCode=0`
+  与 `runtime=unknown` 并存是合法组合**（owner 2026-12-22 裁决）：退出码
+  始终原样转发，不因状态矛盾归一；`unknown` 只表示状态字段不可信，不表示
+  运行失败；此时 `appStarted`/`bootstrapOnly`/`failureReason` 都不可信，
+  agent 不得据此推断应用已启动。`unknown` 不只来自 engine 早死：
+  `--timeout` 的 124 与被 SIGKILL/abort 终止的 engine 不执行 atexit，
+  没有 fd 3 终态行；回退扫描通常
   也没有可解析的 `HAPSIM-ENGINE-` 终态行。此外 engine stdout 存储触顶
   （8 MiB）后，**没有 fd 3** 的 engine 即使终态行已经 tee 送达，回退解析也
   看不到被丢弃的终态行，同样会得到 `runtime=unknown`（事件行本身不会丢）。
@@ -271,8 +273,8 @@ exit 2 退出，活实例的数据不会被清掉。清理后 engine 会重建 `
 与 `mnt/expand/` 只创建、不写入、没有挂载/映射实现；`data/log` 与
 `storage/self/primary` 是 P4+ 目标。`persist.para` 不由 engine 创建：
 全新实例没有它，合并出的派生值也绝不回写；engine 只读它，但会把
-`data/param` 下已存在的常规文件（含 `persist.para`）收紧为 0600
-（见 DESIGN §18.1 第 7 项）。
+`data/param` 下已存在的常规文件（含 `persist.para`）收敛为 0600
+（见 DESIGN §18.1 第 7 项；owner 2026-12-22 批准的既定行为）。
 
 ### 库搜索路径：conf 声明 vs 运行时实际
 

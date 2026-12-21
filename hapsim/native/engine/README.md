@@ -65,7 +65,9 @@ The instance directory itself is 0700, and the engine tightens the data root
 and `run/` to 0700 as well.  `.lock`, `launcher.conf` and `control.sock` are
 0600.  At startup the engine also chmods every regular file already in
 `data/param` (including a user-maintained `persist.para`) to 0600; it still
-does not create or write `persist.para`.  `files/` and `mnt/expand/` are
+does not create or write `persist.para`.  This permission tightening is
+owner-approved, settled behaviour (2026-12-22), not an open question.
+`files/` and `mnt/expand/` are
 created but not written (no mount or path-mapping implementation);
 `data/log` and `storage/self/primary` are P4+.
 
