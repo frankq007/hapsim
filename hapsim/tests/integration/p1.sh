@@ -55,7 +55,10 @@ host=$tmp/host
 sysroot=$tmp/sysroot
 data=$tmp/data
 mkdir -p "$host" "$sysroot/system/etc/param" "$sysroot/etc"
-printf 'const.product.devicetype=phone\n' >"$sysroot/system/etc/param/system.para"
+# Conflicting values make the layer order observable through `engine --check`:
+# hapsim.para must beat system.para, and conf params must beat both.
+printf 'const.product.devicetype=phone\nconst.hapsim.instance=from-system\nconst.hapsim.override=system\n' \
+    >"$sysroot/system/etc/param/system.para"
 printf 'const.hapsim.override=file\n' >"$sysroot/etc/hapsim.para"
 
 common="--headless --instance p1 --data-root $data --host $host --sysroot $sysroot"
@@ -101,10 +104,20 @@ grep -q 'HAPSIM-ENGINE-CONFIG-OK ' "$tmp/engine.txt" || fail "engine printed no 
 grep -q "engine: var.H $host" "$tmp/engine.txt" || fail "engine did not resolve \${H}"
 grep -q 'engine: ability_lib .*libruntime.z.so.*:.*libabilityms.z.so' "$tmp/engine.txt" \
     || fail "engine did not join the ability_lib continuation"
+# --check exposes the merged table without touching the instance:
+# system.para -> hapsim.para -> conf param (persist.para absent here).
+grep -qx 'HAPSIM-ENGINE-PARAM const.product.devicetype=phone' "$tmp/engine.txt" \
+    || fail "--check did not apply system.para"
+grep -qx 'HAPSIM-ENGINE-PARAM const.hapsim.override=file' "$tmp/engine.txt" \
+    || fail "hapsim.para did not override system.para in --check"
+grep -qx 'HAPSIM-ENGINE-PARAM const.hapsim.instance=p1' "$tmp/engine.txt" \
+    || fail "conf param did not override param_file in --check"
+grep -q 'HAPSIM-ENGINE-CONFIG-OK .* merged=' "$tmp/engine.txt" \
+    || fail "--check did not report the merged param count"
 
 echo "== engine exec"
 # The host engine is a stub: no runtime, nothing ran.  It must exit 2 (cannot
-# start) and say so, never look like a normal exit.
+# start), emit START-FAILED (never READY), and say so.
 live="--headless --instance live --data-root $data --host $host --sysroot $sysroot --engine $engine"
 set +e
 # shellcheck disable=SC2086
@@ -112,8 +125,11 @@ set +e
 live_code=$?
 set -e
 [ "$live_code" -eq 2 ] || { cat "$tmp/live.txt"; fail "stub run: expected exit 2, got $live_code"; }
-grep -q 'HAPSIM-ENGINE-READY instance=live .*runtime=stub appStarted=false' "$tmp/live.txt" \
-    || fail "engine did not report runtime=stub appStarted=false"
+grep -q 'HAPSIM-ENGINE-START-FAILED instance=live .*runtime=stub appStarted=false bootstrapOnly=true reason=runtime-stub' "$tmp/live.txt" \
+    || fail "engine did not report a stub START-FAILED event"
+if grep -q 'HAPSIM-ENGINE-READY' "$tmp/live.txt"; then
+    fail "the stub start path emitted READY"
+fi
 grep -q 'HAPSIM-RUN exit status=2 instance=live .*runtime=stub appStarted=false' "$tmp/live.txt" \
     || fail "run did not report the stub exit status/runtime"
 live_dir=$data/run/live
@@ -121,10 +137,51 @@ for sub in data/param data/app cache files storage/emulated/0 mnt/expand; do
     [ -d "$live_dir/$sub" ] || fail "run did not create $sub"
 done
 [ -S "$live_dir/control.sock" ] || fail "run did not bind control.sock"
-grep -qx 'const.hapsim.instance=live' "$live_dir/data/param/persist.para" \
-    || fail "param store did not record the instance"
-grep -qx 'const.hapsim.override=file' "$live_dir/data/param/persist.para" \
-    || fail "param_file was not seeded"
+# persist.para is user state only: derived param_file/conf values stay out.
+if [ -e "$live_dir/data/param/persist.para" ]; then
+    fail "a fresh instance wrote derived params into persist.para"
+fi
+
+echo "== persist precedence / profile switch"
+# A user value in persist.para is the highest layer (DESIGN §7.10): it is
+# applied last, wins over the conf param, and survives a profile switch.
+user_persist=$(printf 'const.hapsim.userKey=keep-me\nconst.product.model=Persisted Model')
+printf '%s\n' "$user_persist" >"$live_dir/data/param/persist.para"
+# --check observes persist.para as the highest layer.
+"$engine" "$live_dir/launcher.conf" --check >"$tmp/check.txt" 2>&1 \
+    || { cat "$tmp/check.txt"; fail "--check failed for the live instance"; }
+grep -qx 'HAPSIM-ENGINE-PARAM const.hapsim.userKey=keep-me' "$tmp/check.txt" \
+    || fail "persist.para user key is missing from --check"
+grep -qx 'HAPSIM-ENGINE-PARAM const.product.model=Persisted Model' "$tmp/check.txt" \
+    || fail "persist.para did not win over the conf param in --check"
+grep -qx 'HAPSIM-ENGINE-PARAM const.hapsim.instance=live' "$tmp/check.txt" \
+    || fail "derived instance param is missing from --check"
+grep -qx 'HAPSIM-ENGINE-PARAM const.hapsim.override=file' "$tmp/check.txt" \
+    || fail "param_file value is missing from --check"
+run_live_profile() {
+    # shellcheck disable=SC2086
+    "$cli" run com.example.app --headless --profile "$1" --instance live \
+        --data-root "$data" --host "$host" --sysroot "$sysroot" --engine "$engine" \
+        >"$tmp/persist-$1.txt" 2>&1
+}
+for profile_name in phone tablet; do
+    set +e
+    run_live_profile "$profile_name"
+    persist_code=$?
+    set -e
+    [ "$persist_code" -eq 2 ] || { cat "$tmp/persist-$profile_name.txt"; fail "persist run ($profile_name): expected stub exit 2, got $persist_code"; }
+    grep -qx 'engine: param const.hapsim.userKey=keep-me' "$tmp/persist-$profile_name.txt" \
+        || fail "persist.para user key was not applied ($profile_name)"
+    grep -qx 'engine: param const.product.model=Persisted Model' "$tmp/persist-$profile_name.txt" \
+        || fail "persist.para did not win over the conf param ($profile_name)"
+    grep -qx 'engine: param const.hapsim.instance=live' "$tmp/persist-$profile_name.txt" \
+        || fail "derived instance param is missing from the merged set ($profile_name)"
+    [ "$(cat "$live_dir/data/param/persist.para")" = "$user_persist" ] \
+        || fail "the engine rewrote persist.para ($profile_name)"
+    if grep -q '^const.hapsim.instance=' "$live_dir/data/param/persist.para"; then
+        fail "derived const.hapsim.instance leaked into persist.para"
+    fi
+done
 
 echo "== fresh"
 mkdir -p "$live_dir/data/app/marker-dir"
@@ -141,6 +198,8 @@ set -e
 [ -e "$live_dir/data/app/marker-dir" ] && fail "--fresh did not clear app data"
 [ -e "$live_dir/data/bundles/installed.hap" ] || fail "--fresh deleted installed bundles"
 [ -e "$live_dir/data/param/persist.para" ] || fail "--fresh deleted persist.para"
+grep -qx 'const.hapsim.userKey=keep-me' "$live_dir/data/param/persist.para" \
+    || fail "--fresh corrupted the user persist.para"
 
 echo "== fresh vs live instance"
 # A process holding the instance flock means "already running".  A second
@@ -172,6 +231,52 @@ set -e
 [ "$slow_code" -eq 124 ] || fail "timeout: expected exit 124, got $slow_code"
 grep -q 'HAPSIM-RUN exit status=124' "$tmp/slow.txt" || fail "timeout did not report exit status 124"
 
+echo "== grandchild holding stdout"
+# The engine writes its status on fd 3 and sets FD_CLOEXEC, so a grandchild
+# that keeps stdout open must neither add seconds nor blank the fields.
+hold=$tmp/hold-engine
+cat >"$hold" <<'EOF'
+#!/bin/sh
+printf 'status runtime=stub appStarted=false bootstrapOnly=true reason=runtime-stub\n' >&3
+sleep 2 3>&- &
+printf 'HAPSIM-ENGINE-START-FAILED runtime=stub appStarted=false bootstrapOnly=true reason=runtime-stub\n'
+exit 2
+EOF
+chmod +x "$hold"
+start=$(date +%s)
+set +e
+# shellcheck disable=SC2086
+"$cli" run com.example.app --headless --instance hold --data-root "$data" \
+    --host "$host" --sysroot "$sysroot" --engine "$hold" >"$tmp/hold.txt" 2>&1
+hold_code=$?
+set -e
+elapsed=$(( $(date +%s) - start ))
+[ "$hold_code" -eq 2 ] || { cat "$tmp/hold.txt"; fail "grandchild: expected exit 2, got $hold_code"; }
+[ "$elapsed" -le 1 ] || fail "grandchild holding stdout stalled the CLI for ${elapsed}s"
+grep -q 'HAPSIM-RUN exit status=2 instance=hold .*runtime=stub appStarted=false' "$tmp/hold.txt" \
+    || fail "grandchild holding stdout blanked the runtime fields"
+
+echo "== spoofed runtime token"
+# App output is never scanned: only lines whose first token is HAPSIM-ENGINE-
+# count, and their runtime must be one the engine contract allows.
+spoof=$tmp/spoof-engine
+cat >"$spoof" <<'EOF'
+#!/bin/sh
+printf 'HAPSIM-ENGINE-START-FAILED runtime=stub appStarted=false bootstrapOnly=true reason=runtime-stub\n'
+printf 'runtime=evil appStarted=true bootstrapOnly=false\n'
+exit 2
+EOF
+chmod +x "$spoof"
+set +e
+# shellcheck disable=SC2086
+"$cli" run com.example.app --headless --instance spoof --data-root "$data" \
+    --host "$host" --sysroot "$sysroot" --engine "$spoof" >"$tmp/spoof.txt" 2>&1
+spoof_code=$?
+set -e
+[ "$spoof_code" -eq 2 ] || { cat "$tmp/spoof.txt"; fail "spoof: expected exit 2, got $spoof_code"; }
+grep -q 'HAPSIM-RUN exit status=2 instance=spoof .*runtime=stub appStarted=false' "$tmp/spoof.txt" \
+    || fail "spoofed runtime=evil changed the reported runtime"
+
 echo "== instances / path"
 HAPSIM_HOME=$data "$cli" instances >"$tmp/instances.txt" || fail "instances failed"
 grep -q '^live' "$tmp/instances.txt" || fail "instances did not list live"
@@ -193,6 +298,7 @@ set -e
 [ "$launch_code" -eq 2 ] || fail "--json launch: expected stub exit 2, got $launch_code"
 grep -q '"runtime": "stub"' "$tmp/launch.json" || fail "json runtime is missing"
 grep -q '"appStarted": false' "$tmp/launch.json" || fail "json appStarted is missing"
+grep -q '"bootstrapOnly": true' "$tmp/launch.json" || fail "json bootstrapOnly is missing"
 grep -q '"schemaVersion": 1' "$tmp/launch.json" || fail "json schemaVersion missing"
 grep -q 'HAPSIM-RUN exit status=2 instance=live' "$tmp/launch.err" \
     || fail "--json did not emit the exit event on stderr"

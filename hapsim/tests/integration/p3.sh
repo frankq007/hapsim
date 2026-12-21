@@ -66,6 +66,11 @@ for sub in chipset-pub-sdk chipset-sdk platformsdk priv-platformsdk priv-module 
     [ -d "$sysroot/system/lib64/$sub" ] && libpath="$libpath:$sysroot/system/lib64/$sub"
 done
 
+# A user value in persist.para is the highest layer and must survive the run.
+user_persist='const.hapsim.userKey=keep-me'
+mkdir -p "$tmp/data/run/p3/data/param"
+printf '%s\n' "$user_persist" >"$tmp/data/run/p3/data/param/persist.para"
+
 set +e
 LD_LIBRARY_PATH="$libpath" "$engine" "$conf" --instance p3 \
     --bundle com.hapsim.bootstrap --module entry --headless >"$tmp/engine.txt" 2>&1
@@ -84,6 +89,9 @@ grep -q 'HAPSIM-SA-CAPS real=2 stub=51' "$tmp/engine.txt" \
     || fail "SA capabilities are not real=2 stub=51"
 grep -q 'HAPSIM-SA-QUERY-OK count=53' "$tmp/engine.txt" || fail "SA query did not return 53"
 grep -q 'HAPSIM-BOOTSTRAP-OK instance=p3' "$tmp/engine.txt" || fail "engine did not report bootstrap success"
+# P1-P3 only runs the bootstrap: READY must say appStarted=false.
+grep -q 'HAPSIM-ENGINE-READY instance=p3 .*runtime=arkvm appStarted=false bootstrapOnly=true' \
+    "$tmp/engine.txt" || fail "engine did not report bootstrap-only appStarted=false"
 if grep -q 'uncaught exception' "$tmp/engine.txt"; then
     tail -30 "$tmp/engine.txt"
     fail "bootstrap raised an uncaught exception"
@@ -93,7 +101,28 @@ echo "== instance side effects"
 dir=$tmp/data/run/p3
 [ -d "$dir/data/param" ] || fail "instance param dir missing"
 [ -S "$dir/control.sock" ] || fail "control.sock missing"
-grep -qx 'const.hapsim.instance=p3' "$dir/data/param/persist.para" || fail "persist.para missing instance param"
 [ -f "$dir/launcher.conf" ] || fail "instance launcher.conf missing"
+# persist.para holds only what the user set; derived params are not written.
+[ "$(cat "$dir/data/param/persist.para")" = "$user_persist" ] \
+    || fail "the engine rewrote persist.para"
+grep -qx 'engine: param const.hapsim.userKey=keep-me' "$tmp/engine.txt" \
+    || fail "persist.para user value was not applied"
+if grep -q '^const.hapsim.instance=' "$dir/data/param/persist.para"; then
+    fail "derived const.hapsim.instance leaked into persist.para"
+fi
+
+echo "== CLI launch (fd3 status + JSON)"
+set +e
+LD_LIBRARY_PATH="$libpath" "$cli" run com.hapsim.bootstrap --headless --instance p3-json \
+    --host "$sysroot/system" --sysroot "$sysroot" --data-root "$tmp/data" \
+    --engine "$engine" --json >"$tmp/p3.json" 2>"$tmp/p3.err"
+json_code=$?
+set -e
+[ "$json_code" -eq 0 ] || { tail -30 "$tmp/p3.err"; fail "CLI bootstrap exited $json_code"; }
+grep -q 'HAPSIM-ENGINE-READY .*runtime=arkvm appStarted=false bootstrapOnly=true' "$tmp/p3.err" \
+    || fail "CLI run did not stream the bootstrap-only READY event"
+grep -q '"runtime": "arkvm"' "$tmp/p3.json" || fail "JSON runtime is not arkvm"
+grep -q '"appStarted": false' "$tmp/p3.json" || fail "JSON appStarted is not false"
+grep -q '"bootstrapOnly": true' "$tmp/p3.json" || fail "JSON bootstrapOnly is not true"
 
 echo "P3-INTEGRATION-OK"
