@@ -225,7 +225,8 @@ ArkUI 构造器崩溃的根因不是 shim 顺序，而是
 同 SONAME shim 实验（空的 `libsamgr_proxy` / `libipc_single`）：只替换其一时
 `dlopen` 明确报缺符号（`IPCSkeleton::ResetCallingIdentity` /
 `SystemAbilityManagerClient::GetInstance`），两个都替换时 SIGSEGV。
-符号面可枚举（`libruntime.z.so` 共 465 个未定义符号），留给 P3。
+符号面可枚举（`libruntime.z.so` 共 465 个未定义符号），留给 P5
+（P3 的 bootstrap 只在 ArkTS 侧注册 SA，不经过这些 native shim）。
 
 **GPU 边界**：镜像的 `libdgles.z.so` 是模拟器专用 GLES，依赖
 `/dev/teleport_express`、`/dev/express_sync`；普通 WSL2 没有这些设备，
@@ -333,7 +334,7 @@ SDK 自带的 libc++ 命名空间是 `std::__n1`，与镜像不兼容，所以
 | `console` / `ViewPU` / `@ohos:*` NAPI 模块 | ❌ 裸 VM 未注入，需 ArkNativeEngine / ArkUI |
 | `libarkruntime.so`（AOT/编译器侧） | ❌ 直接 dlopen SIGSEGV；不需要 |
 | ArkUI 图形栈（离屏录制/回放/编码） | ✅（P0.6；声明式页面 layout 待 P5/P6） |
-| AbilityRuntime / BundleManager 初始化 | 待接入（samgr/ipc shim 符号子集，P3） |
+| AbilityRuntime / BundleManager 初始化 | 待接入（samgr/ipc shim 符号子集，P5） |
 | hilog 守护进程/参数服务 | 缺失，仅产生 `HiLogAdapter_init` 噪声 |
 | appspawn 语义（sandbox、权限、模块预加载） | 待实现 |
 
@@ -356,18 +357,20 @@ SDK 自带的 libc++ 命名空间是 `std::__n1`，与镜像不兼容，所以
 再分发许可；在此之前，DIST 只记录 manifest 的版本与 SHA-256，由安装步骤
 从用户本地镜像提取。这一点优先于“可分发”的目标表述。
 
-**P3 现状（2026-12-21）**：`native/engine` 的 OHOS 构建复用了本文的 JSNApi
-ABI（`Execute` + 24 字节 `std::__h::string`），执行
+**P3 现状（2026-12-21，commit 69e8d03）**：`native/engine` 的 OHOS 构建
+复用了本文的 JSNApi ABI（`Execute` + 24 字节 `std::__h::string`），执行
 `arkts/bootstrap` 编译出的 `hapsim-bootstrap.abc`，注册并查询 53 个伪 SA。
-它还没有加载 AbilityRuntime/ArkUI，也没有实现同 SONAME shim，因此真实 HAP
-页面仍停在 P0.5 的记录执行阶段。
+这 53 个全部是空壳 stub（`queryInterface` + 返回 UNIMPL 的 `call`），
+ArkTS 侧只有 `Bootstrap`/`SamgrHost`/`FakeSAs`。它还没有加载
+AbilityRuntime/ArkUI，也没有实现同 SONAME shim，因此真实 HAP 页面仍停在
+P0.5 的记录执行阶段。
 
 ## 8. 下一步
 
 1. **先做 ELF 注入链**：`libruntime.z.so` → `libsamgr_proxy.z.so` /
    `libipc_single.z.so`，`libappkit_native.z.so` → `libabilityms.z.so` /
    `libapp_manager.z.so` 都是 native 直接调用，ArkTS 伪 SA 拦不住。
-   用同 SONAME shim 放在 `LD_LIBRARY_PATH` 前部或 `LD_PRELOAD`（P3 的前置）；
+   用同 SONAME shim 放在 `LD_LIBRARY_PATH` 前部或 `LD_PRELOAD`（P5 的前置）；
 2. 接 ArkNativeEngine 等价初始化：注入 `console`/timer/`requireNapi`，
    让真实 HAP 的依赖模块也能求值（当前真实 HAP 因此以 exit 1 结束）；
 3. ✅ 已用 `RSRecordCmdUtils` + CPU Skia 拿到离屏首帧（`spikes/p06/`）；

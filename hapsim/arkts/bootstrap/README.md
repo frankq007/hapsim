@@ -2,8 +2,11 @@
 
 The first ArkTS program `hapsim_engine` runs (P3).
 
-- `bootstrap.js` — plain JS compiled by SDK `es2abc`; installs
-  `globalThis.samgr` (SamgrHost), registers 53 fake SAs, queries every one.
+- `bootstrap.js` — plain JS (an IIFE, no exported `main`) compiled by SDK
+  `es2abc`; installs `globalThis.samgr` (SamgrHost), registers 53 fake SAs,
+  queries every one.  All 53 are empty stubs: `queryInterface` answers and
+  `call` returns `{code: -1, message: "UNIMPL <name>.<method>"}`.  There is
+  no `ParamStore`, `BundleDb`, `AbilityHost`, `WindowHost` or `AppRunner`.
 - `build.sh [OUT]` — compiles to
   `.work/sysroot/system/framework/hapsim-bootstrap.abc` by default.
 

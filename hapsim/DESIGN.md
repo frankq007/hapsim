@@ -116,7 +116,7 @@ hapsim 复刻 apksim 的产品形态，但把 Android 技术栈替换为 OpenHar
 │    shell/sync/cmd)、profile、instrument、dscore                       │
 ├──────────────────────────────────────────────────────────────────────┤
 │ ③ hapsim_engine（C++）                                                │
-│    launcher.cc：解析 conf、实例树、参数存储、控制 socket、             │
+│    launcher.c：解析 conf、实例树、参数存储、控制 socket、              │
 │    dlopen 宿主运行时、创建 ArkVM、调用 Bootstrap、崩溃看门狗、         │
 │    hilog 环形缓冲、SA 调用 trace                                     │
 │    presenter.cc：SDL2 窗口、输入、剪贴板、vsync                       │
@@ -154,8 +154,9 @@ HAP (zip)
 实例面：
 
 ```
-~/.hapsim/run/<instance>/{data,bundles,cache,storage,sdcard,mnt,
-                          launcher.conf,control.sock,persist.para}
+~/.hapsim/run/<instance>/{launcher.conf,.lock,control.sock,cache,files,
+                          data/{app,bundles,param/persist.para},
+                          storage/emulated/0,sdcard,mnt}
 ```
 
 ---
@@ -256,21 +257,29 @@ trace_sa = off
 
 ### Step 4 — engine 初始化
 
-`hapsim_engine`：
+`hapsim_engine`（**P1–P3 现状**）：
 
-1. `initProcessSignals()`；
-2. 自 re-exec（`HAPSIM_ENGINE_REEXEC=1`）清环境；
-3. 解析 conf（`var.*` 替换、`env`、`param`、路径）；
-4. `createInstance()`：建目录树与符号链接（`storage/emulated/0`、
-   `sdcard`、`mnt/expand`、`data/param` 等）；
-5. `seedParams()`：按 `param_file` → `param` → `persist.para` 顺序灌参数，
-   推导 `const.product.*`、`const.ohos.apiversion`、`const.hapsim.*`；
-6. 绑定 `control.sock`，启动 `controlLoop`；
-7. 安装崩溃看门狗与 hilog 环形缓冲。
+1. 解析 argv 与 conf（`var.*` 替换、`param`、路径）；`env` 条目只被打印，
+   **不会** `setenv`，调用方需自己设置 `LD_LIBRARY_PATH`（`p3.sh` 如此做）；
+2. `createInstance()`：建目录树（`cache/`、`files/`、`data/{app,bundles,param}`、
+   `storage/emulated/0`、`mnt/expand`）并建 `sdcard` 符号链接；
+3. `seedParams()`：按 `persist.para` → `param_file` → `param` 顺序灌参数
+   （后写覆盖先写），把合并结果写回 `data/param/persist.para`；
+4. 对 `<instance>/.lock` 取 `flock(LOCK_EX | LOCK_NB)` 并写入 PID；
+5. 绑定 `control.sock` 并 `listen`（P1–P3 不 accept/不服务命令）；
+6. 可选 `dlopen` `ark_lib` 并执行 `classpath_abc`（仅 OHOS 构建）。
+
+尚未实现（P4+）：`initProcessSignals()`、自 re-exec
+（`HAPSIM_ENGINE_REEXEC=1`）、`controlLoop`、崩溃看门狗、hilog 环形缓冲。
+注意：`param` 的覆盖顺序在 §7.10 的设计描述与本节/当前实现之间不一致，
+这是一个待 owner 确认的开放问题。
 
 ### Step 5 — 载入宿主运行时
 
-engine `dlopen`：
+**P1–P3 现状**：OHOS 版 engine 只 `dlopen` `ark_lib`
+（`libark_jsruntime.so`）来执行 bootstrap；下面的 `ui_lib`、`ability_lib`、
+`bundle_lib`、`window_lib`、`samgr_lib` 都还**没有**被加载（P5/P6 目标）。
+以下清单是设计目标：
 
 - `libark_jsruntime.so`（ArkVM，`platformsdk/`）；
 - `libace_compatible.z.so`（ArkUI；`libace_ndk.z.so` / `libace_napi.z.so` 为 NAPI 面）；
@@ -298,11 +307,15 @@ engine 解析导出符号（`dlsym`）：
 
 - ArkVM 标准库：**不加载**镜像的 `etsstdlib.abc`（静态 1.2 格式，1.1 运行时拒绝）；
   1.1 内建对象已编译在 `libark_jsruntime.so` 内；
-- 以 `classpath_abc` 为入口，执行 `com.hapsim.Bootstrap.main(args)`；
-- `args` 由 CLI 传入：`--instance`、`--bundle`、`--ability`、`--headless`、
-  `--timeout`、`--renderer`、`--audio`、want 参数等；
+- **P1–P3 现状**：以 `classpath_abc` 为入口，用 `JSNApi::Execute` 执行整个
+  abc（`bootstrap.js` 是一个 IIFE，不是 `main(args)`）；`main_module` /
+  `main_function` 目前只出现在 conf 中，engine 不据此查找函数；
+- CLI 传给 engine 的 argv 是：`--instance`、`--bundle`、`--module`、
+  `[--ability]`、`[--headless]`、`[--hap]`（当前被 CLI 拒绝）以及 want 参数；
+  `--timeout` 由 CLI 自己计时（到点杀 engine），`--renderer`/`--audio`
+  只写进 conf 的 `param`，都不作为 engine argv；
 - `HostWindow`/`HostIme`/`HostAudio`/`HostNetwork`/`LogBuffer`/`ControlServer`
-  的 NAPI 模块在这一步注册。
+  的 NAPI 模块在这一步注册（P1–P3 尚未实现）。
 
 ### Step 7 — Bootstrap 安装伪系统
 
@@ -442,12 +455,15 @@ hapsim/
     └── fixtures/                      最小 HAP
 ```
 
-**P1–P3 已落地（2026-12-21）**：`crates/hapsim-{dscore,profile,plan,launch,run,cli}`、
+**P1–P3 已落地（2026-12-21，commit 69e8d03）**：
+`crates/hapsim-{dscore,profile,plan,launch,run,cli}` 六个 crate、
 `native/engine/`（conf 解析、实例/param、host/OHOS 双构建）、
-`arkts/bootstrap/`（53 个伪 SA）、`config/profiles/`、
+`arkts/bootstrap/`（53 个空壳伪 SA）、`config/profiles/`、
 `tests/integration/{p1,p3,run-all}.sh`。P0–P0.6 的验证代码存放在
-`spikes/{p0,p06}/`，不参与产品构建；其余 crate、`sysroot/` 与 native
-samgr/ipc shim 仍为 P4+ 目标。
+`spikes/{p0,p06}/`，不参与产品构建；其余 crate（`pm`、`instances`、
+`hapinfo`、`ctl`、`hdc`、`instrument` 等）、`sysroot/` 与 native
+samgr/ipc shim 仍为 P4+ 目标。这里的“落地”只表示代码存在且自检脚本可跑，
+不代表 HAP 预检/安装、AbilityRuntime、ArkUI 等能力已实现。
 
 ### 6.2 分发包（pack）
 
@@ -499,30 +515,34 @@ hapsim/                                总大小目标 ≤ 900 MB
 
 ### 6.3 运行时实例
 
+**P1–P3 实际布局**（engine 的 `create_instance` + CLI 写 conf）：
+
 ```
 ~/.hapsim/run/<instance>/
-├── launcher.conf
-├── .lock
-├── control.sock
-├── persist.para
+├── launcher.conf                           （CLI 生成并写入）
+├── .lock                                   （flock 持有 + PID；进程退出自动释放）
+├── control.sock                            （bind + listen；P1–P3 不 accept）
 ├── cache/
+├── files/
 ├── data/
-│   ├── bundles/<bundle>/<module>-<hash>/base.hap
-│   ├── bundles/<bundle>/bundle.json
-│   ├── app/<bundle>-<hash>/lib/x86_64/*.so
-│   ├── app/el2/<user>/base/<bundle>/        （应用私有数据）
-│   ├── storage/el2/<user>/base/<bundle>/
-│   ├── param/persist.para
-│   └── log/
-├── sdcard/                                 （Download/DCIM/...）
-├── storage/emulated/0 -> ../sdcard
-├── storage/self/primary -> ../sdcard
+│   ├── app/
+│   ├── bundles/
+│   └── param/persist.para                  （合并后的参数表）
+├── storage/emulated/0/
+├── sdcard -> storage/emulated/0
 └── mnt/expand/
 ```
 
+设计目标里还有 `data/bundles/<bundle>/<module>-<hash>/base.hap`、
+`data/app/<bundle>-<hash>/lib/x86_64/*.so`、`data/app/el2/...`、
+`data/storage/el2/...`、`data/log/`、`storage/self/primary` 等（P4+ 安装/
+运行沙箱）。关于 `sdcard`：设计目标曾把 `storage/emulated/0` 指向
+`../sdcard`，而当前 engine 反过来建 `sdcard -> storage/emulated/0`；
+这是开放问题，不在本次文档同步中单方面决定。
+
 与 apksim 的差异：
 - 用 `bundles/` 而不是 `app/<pkg>-<hash>/base.apk`，符合 HAP/module 语义；
-- 用 `el2`（HarmonyOS 应用沙箱目录）语义映射应用私有数据；
+- 用 `el2`（HarmonyOS 应用沙箱目录）语义映射应用私有数据（P4+）；
 - `persist.para` 代替 `data/property/persistent_properties`。
 
 ---
@@ -546,12 +566,21 @@ hapsim/                                总大小目标 ≤ 900 MB
 | `hapsim-instrument` | `uitest`/`aa test` 兼容 |
 | 基础库 | `json5`、`zip`、`sha256`、`regex`、`shlex`、`dscore` |
 
+**P1–P3 现状**：workspace 只包含 `hapsim-cli`、`hapsim-run`、`hapsim-plan`、
+`hapsim-launch`、`hapsim-profile`、`hapsim-dscore` 六个 crate；上表其余
+crate 是 P4+ 目标。`instances`/`path`/`profiles` 目前直接实现在
+`hapsim-cli` 中，`hapsim-run` 也只做“写 conf→exec engine→转发退出码/
+超时”，不做预检/安装。
+
 CLI 设计要点：
-- 所有输出默认人类可读；`--json` 输出稳定 schema；
+- 所有输出默认人类可读；`--json` 输出稳定 schema，且 stdout 只含一个
+  JSON 文档，不夹带事件或日志；
 - 所有失败给可操作建议；
 - `--instance` 缺省为 bundleName；若同名实例正在运行，则自动派生
   `<bundleName>-2`、`-3`…（避免共享 launcher.conf/control.sock/.lock）；
-- 事件流写 stdout；日志写 stderr（便于 agent 解析）。
+  显式 `--instance` 指向存活实例则直接报错，不派生；
+- 非 `--json`：engine 事件写 stdout，engine 日志写 stderr；
+  `--json`：engine 事件与所有诊断写 stderr，stdout 只有最终 JSON。
 
 ### 7.2 C++ engine
 
@@ -744,6 +773,13 @@ engine、native shim 与伪 SA 的薄层；Previewer/AbilitySimulator 保留为
 如果 ArkTS 无法直接实现某些系统接口，用 NAPI（C++）实现
 （`HostWindow`/`HostIme`/`HostAudio`/`HostNetwork`/`ControlServer`/`Inspector`）。
 
+**P3 现状**：`bootstrap.js` 实际只有 `Bootstrap`/`SamgrHost`/`FakeSAs`
+三部分（写成普通 JS 的 IIFE，用 SDK `es2abc` 编译）。53 个 SA **全部是
+空壳 stub**：每个只有 `queryInterface` 和返回 `UNIMPL` 的 `call`；表中的
+`ParamStore`、`BundleDb`、`AbilityHost`、`AppRunner`、`WindowHost`、
+`ControlServer` 等都还不存在。上表“53 个手写 SA + 空壳注册”是目标描述，
+与当前实现不一致，见开放问题。
+
 ### 7.5 伪 System Ability（核心）
 
 #### 7.5.1 注册模型
@@ -793,6 +829,12 @@ framework 代码
 数量目标：**首批 40–60 个手写 + 其余空壳**，与 apksim 的 53+210 结构对齐。
 空壳统一返回默认值，`capabilities`/`trace-sa` 明确标记。
 
+**P3 现状**：`arkts/bootstrap/bootstrap.js` 的 `SA_TABLE` 是 53 个
+`[id, name]`，id 为 1–53、name 是小写下划线形式（如 `ability_manager`），
+与上表的系统常量名并不一一对应；每个条目都由 `FakeSAs.makeStub` 注册为
+空壳。`--trace-sa`、`capabilities`、native `SendRequest` trace 都尚未实现。
+“53 个手写 SA”与当前“53 个空壳”的差异见开放问题。
+
 #### 7.5.3 SA trace 与 UNIMPL
 
 - 每次 `SendRequest` 记录：saId、saName、interface、method、调用者、
@@ -802,6 +844,10 @@ framework 代码
 - `capabilities --json` 输出每个 SA 的 `hand-written|empty` 与已实现方法数。
 
 ### 7.6 Bundle 管理与安装
+
+**P1–P3 现状**：HAP 预检/安装尚未实现（P4）。CLI 的 `--hap` 直接以
+`HAPSIM-UNIMPL hap-preflight` exit 2；engine 不读 HAP、不写 `bundle.json`，
+也没有 ABI/API/签名门禁。以下为设计目标。
 
 #### 7.6.1 输入格式
 
@@ -1029,6 +1075,11 @@ quit
 - 默认 UI 超时 5 s，超时返回 ERR；
 - 输出统一 UTF-8，JSON 使用稳定 schema。
 
+**P1–P3 现状**：上面的协议与命令集尚未实现。engine 只对
+`control.sock` 执行 `bind` + `listen`，没有 accept/command loop，也不
+分发任何命令；`hapsim ctl` 等子命令不存在。`ctl quit` 之类的退出方式
+目前不可用。
+
 ### 7.12 HDC 兼容端点
 
 目标：让现有 `hdc` 客户端和脚本尽量零改造。
@@ -1071,7 +1122,7 @@ HAPSIM-RUN clipboard-set source=
 HAPSIM-RUN open-url opener= url=
 HAPSIM-RUN config-changed width= density= locale= colorMode=
 HAPSIM-RUN uimode-changed colorMode=
-HAPSIM-RUN renderer=gpu|software
+HAPSIM-RUN renderer=gpu|software   （P1–P3 只会有 software；gpu 未实现）
 HAPSIM-RUN webview=available|unavailable
 HAPSIM-RUN crash thread= type=
 HAPSIM-RUN anr process= ms=
@@ -1088,6 +1139,15 @@ HAPSIM-RUN exit status=
 | 2 | 无法启动（坏 HAP/ABI/API/无入口/安装失败/坏参数/无显示） |
 | 3 | ANR（UI 线程无响应） |
 | 124 | `--timeout` 到期 |
+
+**P1–P3 现状**：上面列出的生命周期事件都还没有发射。实际可见的行是：
+CLI 在非 `--json` 模式结尾打印 `HAPSIM-RUN exit status=<code> ...`；
+配置/引擎输出 `HAPSIM-ENGINE-CONFIG-OK`、`HAPSIM-ENGINE-READY`、
+`HAPSIM-BOOTSTRAP-OK`、`HAPSIM-SA-QUERY-OK`、`HAPSIM-BOOTSTRAP-DONE`。
+`--json` 模式目前不打印 `HAPSIM-RUN exit status=`，退出码只在 JSON 文档
+的 `exitCode` 里（待修）。退出码方面：0/1/2/124 与上表一致；但 engine
+当前把 **3** 用于 JSVM 创建/符号解析失败，而不是 ANR（没有 watchdog）。
+这处语义冲突见开放问题。
 
 ---
 
@@ -1127,8 +1187,9 @@ hapsim version
 | `--profile NAME\|FILE` | phone（默认）/phone-small/foldable/tablet/tv/wear/car/2in1/JSON |
 | `--device-type TYPE` | phone/tablet/2in1/tv/wear/car |
 | `--instance NAME` | 数据沙箱 `~/.hapsim/run/NAME`。省略时用 bundleName；若该名已被运行中的实例占用，则派生 `<bundleName>-2`、`-3`…，避免多个实例争用同一 launcher.conf/control.sock/.lock |
-| `--fresh` | 清应用数据 |
-| `--headless` / `--window` | 无窗口/强制窗口 |
+| `--hap FILE` | P4 前拒绝：exit 2（`HAPSIM-UNIMPL hap-preflight`） |
+| `--fresh` | 只清 `data/app`、`data/storage`、`cache`；保留 `data/bundles`、`data/param/persist.para` 与外部存储（`files`、`mnt`、`storage/emulated/0`、`sdcard` 链接） |
+| `--headless` / `--window` | 无窗口/强制窗口（P1–P3 接受但 inert：只设 `const.hapsim.headless`，发 `HAPSIM-WARN option-inert`） |
 | `--scale F\|dp\|auto` | 窗口缩放 |
 | `--ability NAME` | 指定入口 UIAbility |
 | `--system-bars` | 伪造状态栏/导航栏 |
@@ -1136,22 +1197,30 @@ hapsim version
 | `--debug[=suspend]` | Ark 调试器/调试端口 |
 | `--trace-sa[=FILE]` | SA 调用轨迹 + UNIMPL 报告 |
 | `--anr-timeout SEC` | UI 线程看门狗，默认 5，0 关闭 |
-| `--renderer auto\|gpu\|software` | 渲染后端 |
-| `--audio auto\|host\|null` | 音频后端 |
+| `--renderer auto\|gpu\|software` | 渲染后端（P1–P3：`gpu` 拒绝 exit 2；`auto` 解析为 `software`，无 GPU 路径） |
+| `--audio auto\|host\|null` | 音频后端（P1–P3：`host` 拒绝 exit 2；`auto`/`null` 接受） |
 | `--fixed-size` | 固定窗口大小 |
 | `--boot-events` | 补发 COMMON_EVENT_BOOT_COMPLETED 等 |
 | `--deny-permissions[=P,...]` | 默认全授予；可全部/指定拒绝 |
 | `--desktop-notifications` | 通知桥到宿主桌面 |
 | `--no-webview` | 不加载 ArkWeb |
 | `--verify-signature` | 校验 HAP 签名 |
-| `--json` | 机器可读输出 |
+| `--json` | 机器可读输出（stdout 只一个 JSON 文档，顶层 `schemaVersion=1`；engine 事件与诊断到 stderr） |
 
-**P1–P3 已实现**：`run`（真实 exec，含 `--config-only`、`--dry-run`、
-`--profile`、`--instance`、`--module`、`--ability`、`--hap`、`--fresh`、
-`--headless/--window`、`--system-bars`、`--anr-timeout`、`--timeout`、
-`--renderer`、`--audio`、`--json`、`--host/--sysroot/--data-root/--engine`
-与 want 参数）、`profiles`、`instances [--json]`、`path [--instance]`、
-`completion bash|zsh`、`version`。其余命令与选项在 P4+ 实现。
+**P1–P3 现状**：只有 `run`（`--config-only`、`--dry-run`、真实 exec，
+以及 `--profile`、`--instance`、`--module`、`--ability`、`--fresh`、
+`--headless/--window`、`--system-bars`、`--timeout`、`--renderer`、
+`--audio`、`--json`、`--host/--sysroot/--data-root/--engine` 与 want
+参数）、`profiles`、`instances [--json]`、`path [--instance]`、
+`completion bash|zsh`、`version` 存在。上表其余选项（`--hap`、
+`--device-type`、`--scale`、`--debug`、`--trace-sa`、`--anr-timeout`、
+`--fixed-size`、`--boot-events`、`--deny-permissions`、
+`--desktop-notifications`、`--no-webview`、`--verify-signature`）尚未实现，
+CLI 会以 unknown option 或 `HAPSIM-UNIMPL` 拒绝（exit 2）。
+
+`--anr-timeout` 的契约保持“UI 线程看门狗，默认 5，0 关闭”；P1–P3 没有
+watchdog，非零值当前以 `HAPSIM-UNIMPL anr-watchdog` exit 2，`0` 的代码
+放行待修（不属于本文档的描述变更）。
 
 Want 参数（`--` 之后）：
 
@@ -1235,6 +1304,9 @@ Want 参数（`--` 之后）：
 
 ### 9.3 capabilities JSON
 
+示例（目标能力；P1–P3 还没有 `capabilities` 命令，且只有 software
+渲染路径）：
+
 ```json
 {
   "schemaVersion": 1,
@@ -1249,7 +1321,7 @@ Want 参数（`--` 之后）：
   },
   "backend": {
     "kind": "host-arkui",
-    "renderer": "gpu",
+    "renderer": "software",
     "arkApiVersion": 26,
     "hostAbi": "x86_64"
   },
@@ -1358,7 +1430,7 @@ Want 参数（`--` 之后）：
 |---|---|---|
 | P0 | **镜像运行时**：提取模拟器镜像 sysroot + OHOS musl 引擎跑 hello abc（已完成）/ 备选：移植 `ability_simulator` | x86_64 上加载 abc、打印 hello、退出 0 ✅ |
 | P0.5 | HAP 模块记录执行：按 `@bundle:` 记录运行 `ets/modules.abc`。注：镜像的 `etsstdlib.abc` 是 ArkTS 静态 1.2 格式，1.1 运行时会拒绝；1.1 内建对象已编译在 `libark_jsruntime` 内，故无需加载 | 能按 `@bundle:` 记录执行 entry abc：fixture 干净通过；真实 HAP 的记录执行到 `func_main_0`，未注入 `console`/`ViewPU` 前其未捕获异常按 exit 1 上报 ✅ |
-| P0.6 | 运行时框架加载 + 离屏首帧：`libruntime.z.so` / `libace_compatible.z.so` 的 dlopen、同 SONAME shim 注入、镜像 Rosen/Skia 录制回放 | `libruntime`/ArkUI 闭包均可 dlopen（ArkUI 需导出 `GetHardwareModel`/`GetProductModel`）；`spikes/p06/first-frame.c` 用 `RSRecordCmdUtils` + CPU Skia 产出并校验 `out/first-frame.png` ✅；空 samgr/ipc shim 仍需初始化符号子集（P3）；RenderService/GPU 在无模拟器设备的 WSL2 不可用；声明式页面 layout 留到 P6 |
+| P0.6 | 运行时框架加载 + 离屏首帧：`libruntime.z.so` / `libace_compatible.z.so` 的 dlopen、同 SONAME shim 注入、镜像 Rosen/Skia 录制回放 | `libruntime`/ArkUI 闭包均可 dlopen（ArkUI 需导出 `GetHardwareModel`/`GetProductModel`）；`spikes/p06/first-frame.c` 用 `RSRecordCmdUtils` + CPU Skia 产出并校验 `out/first-frame.png` ✅；空 samgr/ipc shim 仍需初始化符号子集（P5）；RenderService/GPU 在无模拟器设备的 WSL2 不可用；声明式页面 layout 留到 P6 |
 | P1 | engine + launcher.conf + 实例/param | `--config-only` 生成可读配置；`--dry-run` 通过 ✅；`hapsim_engine` 解析 argv/conf，创建实例目录树、锁、`control.sock`，按 persist.para → param_file → conf param 灌参并写回；CLI exec engine 并转发退出码/`--timeout`（124） |
 | P2 | CLI run/plan/profile/instances | `hapsim profiles`、`instances`、`path`、`completion`、`run --headless`（含 `--fresh`、`--engine`）✅；HAP 预检/安装仍属 P4 |
 | P3 | Bootstrap + SamgrHost + 空壳 SA | 53 个 SA 注册并逐个查询通过，bootstrap 在镜像 ArkVM 上由 engine 执行 ✅；native samgr/ipc 同 SONAME shim（拦截 framework 调用）留到 P5 |

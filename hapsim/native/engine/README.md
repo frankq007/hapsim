@@ -47,8 +47,9 @@ A real run (`--check` off) creates:
 
 ```
 <instance_root>/<instance>/
-├── .lock                 pid; a live pid makes a second engine exit 2
-├── control.sock          bound Unix socket (P3 keeps it for process lifetime)
+├── launcher.conf         written by the CLI before exec
+├── .lock                 flock(LOCK_EX|LOCK_NB), pid written; held for lifetime
+├── control.sock          bound + listening Unix socket (P3 keeps it for lifetime)
 ├── cache/ files/ mnt/expand/
 ├── data/{app,bundles,param}/
 ├── storage/emulated/0/
@@ -59,6 +60,24 @@ Param precedence (later wins): `data/param/persist.para` → each `param_file`
 → `param` entries in launcher.conf.  The merged table is written back to
 `data/param/persist.para`; `engine: param K=V` lines mirror it.
 
+The `env` entries in launcher.conf are **printed only**; the engine does not
+call `setenv`.  The caller must set `LD_LIBRARY_PATH` itself (the P3 test
+does), otherwise the OHOS build cannot find the image libraries.
+
+## Locking and the control socket
+
+* The instance directory tree is created first; `.lock` is then opened and
+  `flock(LOCK_EX|LOCK_NB)` taken **before params are seeded and before the
+  socket is bound**.  The fd is never closed, so the kernel releases the lock
+  when the process exits (a crash cannot leave a stale lock).  A second
+  engine exits 2 with the pid read from `.lock`.
+* `control.sock` is bound after the lock.  On `EADDRINUSE` the engine first
+  `connect()`s to the path: a live listener makes it exit 2; a dead socket
+  (`ECONNREFUSED`/`ENOENT`/`ENOTSOCK`) is unlinked and rebound.  `listen`
+  uses `SOMAXCONN`.
+* The socket is only bound and listening in P1–P3; there is no accept loop
+  and no command is served.
+
 ## Bootstrap (P3)
 
 `arkts/bootstrap/bootstrap.js` is compiled by SDK `es2abc` into
@@ -66,14 +85,15 @@ Param precedence (later wins): `data/param/persist.para` → each `param_file`
 through `panda::JSNApi::Execute` and the abc:
 
 1. installs `globalThis.samgr` (`SamgrHost.install`);
-2. registers 53 fake SAs (`FakeSAs.install`), each exposing `queryInterface`
-   and an `UNIMPL` `call`;
+2. registers 53 fake SAs (`FakeSAs.install`), **all of them stubs**, each
+   exposing only `queryInterface` and an `UNIMPL` `call`;
 3. queries every SA and prints
    `HAPSIM-BOOTSTRAP-OK sas=53` / `HAPSIM-SA-QUERY-OK count=53`.
 
-This is the ArkTS-side registry only; the same-SONAME `libsamgr_proxy` /
-`libipc_single` native shims (needed to intercept framework calls) remain a
-P5 item.
+This is the ArkTS-side registry only; no framework method is dispatched and
+no `ParamStore`/`BundleDb`/`AbilityHost`/`WindowHost` exists yet.  The
+same-SONAME `libsamgr_proxy` / `libipc_single` native shims (needed to
+intercept framework calls) remain a P5 item.
 
 ## Usage
 
@@ -83,15 +103,19 @@ P5 item.
 ../../arkts/bootstrap/build.sh
 ../../target/debug/hapsim run com.example.app --engine "$PWD/out/hapsim_engine" --headless
 ../../tests/integration/p3.sh        # image ArkVM + bootstrap, end to end
+# `--headless` is accepted but inert: it only sets const.hapsim.headless and
+# the CLI prints `HAPSIM-WARN option-inert headless`.
 ```
 
 Exit codes: `0` ok, `1` uncaught ArkTS exception, `2` config/usage error,
-`3` JSVM creation/symbol failure.
+`3` JSVM creation/symbol failure.  The CLI owns `--timeout` and reports
+`124` after killing the engine; the engine itself has no timeout or ANR path.
 
 ## Not yet (P4+)
 
 - self re-exec / signal cleanup (`HAPSIM_ENGINE_REEXEC`);
-- control loop on `control.sock` (the socket is bound but not served);
+- control loop on `control.sock` (the socket is bound and listening but not
+  served);
 - hilog ring buffer, ANR watchdog, timeout enforcement (the CLI owns the
   timeout and kills the engine);
 - AbilityRuntime/ArkUI loading, HAP module records, input, screenshots;
