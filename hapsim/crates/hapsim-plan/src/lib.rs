@@ -282,6 +282,11 @@ impl Plan {
         if self.headless {
             args.push("--headless".into());
         }
+        // The engine owns --fresh: it resets app data only after taking the
+        // instance flock, so a concurrent live instance can never lose data.
+        if self.fresh {
+            args.push("--fresh".into());
+        }
         if let Some(hap) = &self.hap {
             args.push("--hap".into());
             args.push(hap.display().to_string());

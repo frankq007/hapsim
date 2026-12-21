@@ -13,7 +13,8 @@
  *                 [--ps KEY VALUE | --pi KEY N | --pb KEY true|false
  *                  | --psn KEY V1,V2 | --pp KEY JSON]
  *
- * Exit codes: 0 ok, 1 uncaught ArkTS exception, 2 config/usage error.
+ * Exit codes: 0 ok, 1 uncaught ArkTS exception, 2 config/usage error, or 2 from
+ * the host (no-runtime) build, which cannot start anything.
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -21,6 +22,7 @@
 #include "conf.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -282,11 +284,59 @@ static int bind_control_socket(const char *dir)
     return fd;
 }
 
+/* Remove a file or directory tree.  Missing paths are fine. */
+static void remove_tree(const char *path)
+{
+    struct stat st;
+    if (lstat(path, &st) != 0) {
+        if (errno == ENOENT)
+            return;
+        hapsim_die("lstat %s: %s", path, strerror(errno));
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        if (unlink(path) != 0 && errno != ENOENT)
+            hapsim_die("unlink %s: %s", path, strerror(errno));
+        return;
+    }
+    DIR *d = opendir(path);
+    if (d == NULL)
+        hapsim_die("opendir %s: %s", path, strerror(errno));
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
+            continue;
+        char *child = join_path(path, ent->d_name);
+        remove_tree(child);
+        free(child);
+    }
+    closedir(d);
+    if (rmdir(path) != 0 && errno != ENOENT)
+        hapsim_die("rmdir %s: %s", path, strerror(errno));
+}
+
+/* --fresh: clear application data only; bundles, the param store and the
+ * instance lock/socket machinery survive.  Call only while holding the lock. */
+static void reset_app_data(const char *dir)
+{
+    static const char *subdirs[] = {"data/app", "data/storage", "cache"};
+    for (size_t i = 0; i < sizeof(subdirs) / sizeof(subdirs[0]); i++) {
+        char *p = join_path(dir, subdirs[i]);
+        remove_tree(p);
+        free(p);
+    }
+}
+
 static void create_instance(const char *root, const char *instance, ParamMap *params,
-                            const HapsimConf *conf)
+                            const HapsimConf *conf, int fresh)
 {
     char *dir = join_path(root, instance);
     mkdir_p(dir);
+
+    /* Lock before touching any app data: --fresh must never delete a live
+     * instance's data.  The lock fd lives for the process lifetime. */
+    acquire_lock(dir);
+    if (fresh)
+        reset_app_data(dir);
 
     static const char *subdirs[] = {
         "cache", "files", "data/param", "data/app", "data/bundles",
@@ -305,8 +355,6 @@ static void create_instance(const char *root, const char *instance, ParamMap *pa
         fprintf(stderr, "engine: warning: symlink %s: %s\n", sdcard, strerror(errno));
     free(sdcard);
     free(emulated);
-
-    acquire_lock(dir);
 
     /* seed order: persist.para < param_file < launcher.conf param */
     char *persist = join_path(dir, "data/param/persist.para");
@@ -491,6 +539,7 @@ typedef struct {
     const char *ability;
     const char *hap;
     int headless;
+    int fresh;
     int check;
 } Options;
 
@@ -499,7 +548,7 @@ static void usage(const char *argv0)
     fprintf(stderr,
             "usage: %s <launcher.conf> [--instance NAME] [--bundle NAME]\n"
             "       [--module NAME] [--ability NAME] [--hap FILE] [--headless]\n"
-            "       [--check] [--ps/--pi/--pb/--psn/--pp KEY VALUE]\n",
+            "       [--fresh] [--check] [--ps/--pi/--pb/--psn/--pp KEY VALUE]\n",
             argv0);
     exit(2);
 }
@@ -523,6 +572,8 @@ static void parse_args(int argc, char **argv, Options *opt)
             opt->hap = argv[++i];
         } else if (strcmp(a, "--headless") == 0) {
             opt->headless = 1;
+        } else if (strcmp(a, "--fresh") == 0 || strcmp(a, "--reset") == 0) {
+            opt->fresh = 1;
         } else if (strcmp(a, "--check") == 0) {
             opt->check = 1;
         } else if ((strcmp(a, "--ps") == 0 || strcmp(a, "--pi") == 0 ||
@@ -633,7 +684,7 @@ int main(int argc, char **argv)
     char *root = conf_join(&conf, "instance_root", "");
     char *instance_dir = join_path(root, instance);
     ParamMap params = {0};
-    create_instance(root, instance, &params, &conf);
+    create_instance(root, instance, &params, &conf, opt.fresh);
     free(root);
     print_params(&params);
 
@@ -645,11 +696,19 @@ int main(int argc, char **argv)
     if (access(abc_path, R_OK) != 0)
         hapsim_die("classpath_abc not found: %s", abc_path);
     rc = run_bootstrap(ark_lib, abc_path);
+    printf("HAPSIM-ENGINE-READY instance=%s dir=%s params=%zu runtime=arkvm appStarted=%s\n",
+           instance, instance_dir, params.len, rc == 0 ? "true" : "false");
     if (rc == 0)
         printf("HAPSIM-BOOTSTRAP-OK instance=%s abc=%s\n", instance, abc_path);
 #else
-    printf("HAPSIM-ENGINE-READY instance=%s dir=%s params=%zu runtime=stub\n", instance,
-           instance_dir, params.len);
+    /* Host build has no runtime: nothing ran.  Report a failed start (exit 2,
+     * "cannot start") so an agent can never mistake it for a normal exit. */
+    fprintf(stderr,
+            "engine: HAPSIM-UNIMPL runtime-stub (host build has no ArkVM; the "
+            "application did not start)\n");
+    printf("HAPSIM-ENGINE-READY instance=%s dir=%s params=%zu runtime=stub appStarted=false\n",
+           instance, instance_dir, params.len);
+    rc = 2;
 #endif
     free(instance_dir);
     free(abc_path);
