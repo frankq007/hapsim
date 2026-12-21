@@ -5,14 +5,76 @@
 //! waits for it, enforcing `--timeout` (exit 124) and forwarding its exit
 //! code unchanged.
 
+use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::io::{AsRawFd, RawFd};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hapsim_dscore::{Error, Result};
 use hapsim_launch::{self, LaunchPaths};
 use hapsim_plan::Plan;
+
+/// The private terminal-status channel: the CLI writes nothing to it and the
+/// engine writes exactly one line before exiting.  fd 3 is never used by the
+/// engine's own I/O, and FD_CLOEXEC keeps grandchildren out.
+const STATUS_FD: RawFd = 3;
+
+mod sys {
+    //! The few libc calls std does not wrap: `pipe` for the status channel and
+    //! `dup2` (in `pre_exec`) to move its write end to fd 3.
+
+    use std::io;
+    use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+
+    use super::STATUS_FD;
+
+    extern "C" {
+        fn pipe(fds: *mut i32) -> i32;
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        fn dup2(oldfd: i32, newfd: i32) -> i32;
+    }
+
+    const F_SETFD: i32 = 2;
+    const FD_CLOEXEC: i32 = 1;
+
+    fn set_cloexec(fd: RawFd, on: bool) -> io::Result<()> {
+        let flags = if on { FD_CLOEXEC } else { 0 };
+        if unsafe { fcntl(fd, F_SETFD, flags) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Both ends start close-on-exec in the CLI.  The child clears the flag on
+    /// fd 3 with `dup2`, and the engine sets it again for its grandchildren.
+    pub fn status_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+        let mut fds = [0i32; 2];
+        if unsafe { pipe(fds.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let read = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+        let write = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+        set_cloexec(read.as_raw_fd(), true)?;
+        set_cloexec(write.as_raw_fd(), true)?;
+        Ok((read, write))
+    }
+
+    /// Runs after fork and before exec.  `dup2` drops FD_CLOEXEC on the new
+    /// descriptor, so the engine inherits the write end as fd 3.
+    pub fn route_status_fd(fd: RawFd) -> io::Result<()> {
+        if fd == STATUS_FD {
+            return set_cloexec(fd, false);
+        }
+        if unsafe { dup2(fd, STATUS_FD) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -75,6 +137,25 @@ pub struct Outcome {
     pub runtime: String,
     /// True only when the engine reported that it actually started the app.
     pub app_started: bool,
+    /// True when the engine only ran the bootstrap (P1-P3; appStarted=false).
+    pub bootstrap_only: bool,
+}
+
+/// Terminal status the engine wrote to fd 3 (preferred) or that was recovered
+/// from its `HAPSIM-ENGINE-` event lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Status {
+    runtime: String,
+    app_started: bool,
+    bootstrap_only: bool,
+}
+
+fn unknown_status() -> Status {
+    Status {
+        runtime: "unknown".to_string(),
+        app_started: false,
+        bootstrap_only: false,
+    }
 }
 
 pub fn execute(
@@ -94,13 +175,23 @@ pub fn execute(
         }
     }
     let conf_text = hapsim_launch::generate(&plan, paths)?;
-    let (exit_code, engine_stdout) = match mode {
-        Mode::ConfigOnly | Mode::DryRun => (0, String::new()),
-        Mode::Launch => run_engine(&plan, paths, events)?,
-    };
-    let (runtime, app_started) = match mode {
-        Mode::Launch => detect_runtime(&engine_stdout),
-        Mode::ConfigOnly | Mode::DryRun => ("none".to_string(), false),
+    let (exit_code, engine_stdout, status) = match mode {
+        Mode::ConfigOnly | Mode::DryRun => (
+            0,
+            String::new(),
+            Status {
+                runtime: "none".to_string(),
+                app_started: false,
+                bootstrap_only: false,
+            },
+        ),
+        Mode::Launch => {
+            let run = run_engine(&plan, paths, events)?;
+            let status = run
+                .status
+                .unwrap_or_else(|| status_from_events(&run.stdout));
+            (run.code, run.stdout, status)
+        }
     };
     Ok(Outcome {
         mode,
@@ -108,33 +199,81 @@ pub fn execute(
         conf_text,
         engine_stdout,
         exit_code,
-        runtime,
-        app_started,
+        runtime: status.runtime,
+        app_started: status.app_started,
+        bootstrap_only: status.bootstrap_only,
     })
 }
 
-/// Read `runtime=` and `appStarted=` from the engine's final event.  Defaults
-/// keep the JSON explicit even for an engine that printed no event at all.
-fn detect_runtime(engine_stdout: &str) -> (String, bool) {
-    let mut runtime = "unknown".to_string();
-    let mut app_started = false;
-    for token in engine_stdout.split_whitespace() {
+/// Only `true`/`false` are accepted; a missing token defaults to false.
+fn parse_bool(token: Option<&str>) -> Option<bool> {
+    match token {
+        None => Some(false),
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        _ => None,
+    }
+}
+
+/// Parse `runtime=`, `appStarted=` and `bootstrapOnly=` tokens.  `runtime`
+/// must be one the engine contract allows and the booleans must be literal
+/// `true`/`false`; anything else (e.g. app-controlled `runtime=evil`) fails
+/// the whole parse and yields an explicit unknown status.
+fn parse_status(text: &str) -> Option<Status> {
+    let mut runtime = None;
+    let mut app_started = None;
+    let mut bootstrap_only = None;
+    for token in text.split_whitespace() {
         if let Some(value) = token.strip_prefix("runtime=") {
-            runtime = value.to_string();
+            runtime = Some(value);
         } else if let Some(value) = token.strip_prefix("appStarted=") {
-            app_started = value == "true";
+            app_started = Some(value);
+        } else if let Some(value) = token.strip_prefix("bootstrapOnly=") {
+            bootstrap_only = Some(value);
         }
     }
-    (runtime, app_started)
+    let runtime = runtime?;
+    if !matches!(runtime, "stub" | "arkvm" | "none") {
+        return None;
+    }
+    Some(Status {
+        runtime: runtime.to_string(),
+        app_started: parse_bool(app_started)?,
+        bootstrap_only: parse_bool(bootstrap_only)?,
+    })
+}
+
+/// Fallback used only when no fd-3 line arrived: take the last line whose
+/// first token is `HAPSIM-ENGINE-`.  Arbitrary stdout text is never scanned,
+/// so an app printing `runtime=evil` cannot change the result.
+fn status_from_events(engine_stdout: &str) -> Status {
+    let mut last = None;
+    for line in engine_stdout.lines() {
+        let engine_line = line
+            .split_whitespace()
+            .next()
+            .map_or(false, |token| token.starts_with("HAPSIM-ENGINE-"));
+        if engine_line {
+            last = Some(line);
+        }
+    }
+    last.and_then(parse_status).unwrap_or_else(unknown_status)
+}
+
+struct EngineRun {
+    code: i32,
+    stdout: String,
+    status: Option<Status>,
 }
 
 /// Run the engine, teeing its stdout lines to `events` as they arrive while
-/// accumulating the whole text.  stderr stays inherited on purpose.
-fn run_engine(
-    plan: &Plan,
-    paths: &LaunchPaths,
-    events: EventStream,
-) -> Result<(i32, String)> {
+/// mirroring them into a shared buffer.  stderr stays inherited on purpose.
+///
+/// The engine reports its terminal status on fd 3; the CLI reads that to EOF
+/// instead of waiting for stdout EOF, then drains stdout for a short, bounded
+/// time.  A grandchild holding stdout can therefore neither add seconds nor
+/// blank the fields.
+fn run_engine(plan: &Plan, paths: &LaunchPaths, events: EventStream) -> Result<EngineRun> {
     let engine = paths.engine_binary();
     if !engine.is_file() {
         return Err(Error::config(format!(
@@ -146,17 +285,31 @@ fn run_engine(
     command.arg(&plan.launcher_conf);
     command.args(plan.engine_args());
     command.stdout(Stdio::piped());
-    let mut child = command.spawn().map_err(|e| Error::io(&engine, e))?;
 
-    // Read the pipe line-by-line in a thread: events stream out as the engine
-    // produces them, and a full pipe can never deadlock the timeout loop.
-    // A channel (not join) keeps a grandchild that inherited the pipe from
-    // blocking the CLI after a timeout kill.
-    let (tx, rx) = std::sync::mpsc::channel();
-    let has_pipe = child.stdout.take().map_or(false, |pipe| {
+    // Private status channel: the write end becomes fd 3 in the engine.
+    let (status_read, status_write) = match sys::status_pipe() {
+        Ok((read, write)) => (Some(read), Some(write)),
+        Err(_) => (None, None),
+    };
+    if let Some(write) = &status_write {
+        let fd = write.as_raw_fd();
+        unsafe {
+            command.pre_exec(move || sys::route_status_fd(fd));
+        }
+    }
+
+    let mut child = command.spawn().map_err(|e| Error::io(&engine, e))?;
+    // The parent must not hold the write end, or EOF never arrives.
+    drop(status_write);
+
+    // Read stdout line-by-line in a thread and mirror it into shared memory:
+    // events stream out live, a full pipe can never deadlock the timeout loop,
+    // and the captured text does not depend on seeing EOF.
+    let captured = Arc::new(Mutex::new(String::new()));
+    if let Some(pipe) = child.stdout.take() {
+        let capture = Arc::clone(&captured);
         std::thread::spawn(move || {
             let mut reader = BufReader::new(pipe);
-            let mut full = String::new();
             let mut raw = Vec::new();
             loop {
                 raw.clear();
@@ -167,53 +320,83 @@ fn run_engine(
                     Ok(0) => break,
                     Ok(_) => {
                         let text = String::from_utf8_lossy(&raw);
-                        full.push_str(&text);
+                        if let Ok(mut buf) = capture.lock() {
+                            buf.push_str(&text);
+                        }
                         events.emit_line(&text, raw.ends_with(b"\n"));
                     }
                     Err(_) => break,
                 }
             }
-            let _ = tx.send(full);
         });
-        true
-    });
+    }
 
-    let (code, timed_out) = match plan.timeout_ms {
+    // Read fd 3 until EOF: the engine writes its one status line and exits.
+    let (status_tx, status_rx) = mpsc::channel();
+    let has_status = status_read.is_some();
+    if let Some(read) = status_read {
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(File::from(read));
+            let mut text = String::new();
+            let mut raw = Vec::new();
+            loop {
+                raw.clear();
+                match reader.read_until(b'\n', &mut raw) {
+                    Ok(0) => break,
+                    Ok(_) => text.push_str(&String::from_utf8_lossy(&raw)),
+                    Err(_) => break,
+                }
+            }
+            let _ = status_tx.send(text);
+        });
+    }
+
+    let code = match plan.timeout_ms {
         None => {
             let status = child.wait().map_err(|e| Error::io(&engine, e))?;
-            (exit_code(status), false)
+            exit_code(status)
         }
         // A huge --timeout must never overflow the deadline; if it cannot be
         // represented, fall back to waiting without a watchdog.
         Some(ms) => match Instant::now().checked_add(Duration::from_millis(ms.max(1))) {
             None => {
                 let status = child.wait().map_err(|e| Error::io(&engine, e))?;
-                (exit_code(status), false)
+                exit_code(status)
             }
             Some(deadline) => loop {
                 if let Some(status) = child.try_wait().map_err(|e| Error::io(&engine, e))? {
-                    break (exit_code(status), false);
+                    break exit_code(status);
                 }
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    break (124, true);
+                    break 124;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             },
         },
     };
-    let wait = if timed_out {
-        Duration::from_millis(500)
+
+    // EOF normally follows the engine's exit immediately.  The bound only
+    // matters for an engine (or a test double) that leaked fd 3.
+    let status_text = if has_status {
+        status_rx.recv_timeout(Duration::from_millis(500)).ok()
     } else {
-        Duration::from_secs(5)
+        None
     };
-    let stdout = if has_pipe {
-        rx.recv_timeout(wait).unwrap_or_default()
-    } else {
-        String::new()
-    };
-    Ok((code, stdout))
+    let status = status_text.as_deref().and_then(parse_status);
+
+    // Short bounded drain for the tee; never wait for stdout EOF.
+    std::thread::sleep(Duration::from_millis(150));
+    let stdout = captured
+        .lock()
+        .map(|text| text.clone())
+        .unwrap_or_default();
+    Ok(EngineRun {
+        code,
+        stdout,
+        status,
+    })
 }
 
 fn exit_code(status: std::process::ExitStatus) -> i32 {
@@ -351,19 +534,132 @@ mod tests {
     }
 
     #[test]
-    fn reports_runtime_and_app_started_from_events() {
+    fn reports_start_failed_from_events_when_fd3_is_silent() {
         let root = std::env::temp_dir().join(format!("hapsim-run7-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let engine = script(
             &root,
             "engine-runtime",
-            r"printf 'HAPSIM-ENGINE-READY runtime=stub appStarted=false\n'; exit 2",
+            r"printf 'HAPSIM-ENGINE-START-FAILED runtime=stub appStarted=false bootstrapOnly=true reason=runtime-stub\n'; exit 2",
         );
         let outcome =
             execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
         assert_eq!(outcome.exit_code, 2);
         assert_eq!(outcome.runtime, "stub");
         assert!(!outcome.app_started);
+        assert!(outcome.bootstrap_only);
+        assert!(outcome.engine_stdout.contains("HAPSIM-ENGINE-START-FAILED"));
+        assert!(!outcome.engine_stdout.contains("HAPSIM-ENGINE-READY"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn fd3_status_wins_over_events_and_a_grandchild_on_stdout() {
+        let root = std::env::temp_dir().join(format!("hapsim-run8-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        // The fd-3 line is authoritative even though the event line (which the
+        // fallback would otherwise read) contradicts it.  The background sleep
+        // holds stdout open and must not add seconds or blank the fields.
+        let engine = script(
+            &root,
+            "engine-grandchild",
+            r"printf 'status runtime=stub appStarted=false bootstrapOnly=true reason=runtime-stub\n' >&3
+sleep 2 3>&- &
+printf 'HAPSIM-ENGINE-START-FAILED runtime=arkvm appStarted=true bootstrapOnly=false reason=wrong\n'
+exit 2",
+        );
+        let started = Instant::now();
+        let outcome =
+            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(outcome.exit_code, 2);
+        assert_eq!(outcome.runtime, "stub");
+        assert!(!outcome.app_started);
+        assert!(outcome.bootstrap_only);
+        assert!(
+            elapsed < Duration::from_millis(1500),
+            "a grandchild holding stdout stalled the CLI for {elapsed:?}"
+        );
+        assert!(outcome.engine_stdout.contains("HAPSIM-ENGINE-START-FAILED"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn fd3_bootstrap_only_status_is_reported() {
+        let root = std::env::temp_dir().join(format!("hapsim-run9-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let engine = script(
+            &root,
+            "engine-bootstrap",
+            r"printf 'status runtime=none appStarted=false bootstrapOnly=true reason=config-check\n' >&3
+exit 0",
+        );
+        let outcome =
+            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+        assert_eq!(outcome.exit_code, 0);
+        assert_eq!(outcome.runtime, "none");
+        assert!(!outcome.app_started);
+        assert!(outcome.bootstrap_only);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn spoofed_runtime_tokens_across_stdout_are_ignored() {
+        let root = std::env::temp_dir().join(format!("hapsim-run10-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        // App output is not an event line, so it is never scanned at all.
+        let engine = script(
+            &root,
+            "engine-spoof",
+            r"printf 'HAPSIM-ENGINE-START-FAILED runtime=stub appStarted=false bootstrapOnly=true reason=runtime-stub\n'
+printf 'runtime=evil appStarted=true bootstrapOnly=false\n'
+exit 2",
+        );
+        let outcome =
+            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+        assert_eq!(outcome.runtime, "stub");
+        assert!(!outcome.app_started);
+        assert!(outcome.bootstrap_only);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn invalid_runtime_on_the_last_event_line_is_unknown() {
+        let root = std::env::temp_dir().join(format!("hapsim-run11-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        // Even a line dressed up as an event line cannot invent a runtime:
+        // the last HAPSIM-ENGINE- line is used, and its runtime is rejected.
+        let engine = script(
+            &root,
+            "engine-spoof2",
+            r"printf 'HAPSIM-ENGINE-READY runtime=stub appStarted=false bootstrapOnly=true\n'
+printf 'HAPSIM-ENGINE-NOTE runtime=evil appStarted=true bootstrapOnly=false\n'
+exit 2",
+        );
+        let outcome =
+            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+        assert_eq!(outcome.runtime, "unknown");
+        assert!(!outcome.app_started);
+        assert!(!outcome.bootstrap_only);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn invalid_boolean_tokens_make_the_status_unknown() {
+        let root = std::env::temp_dir().join(format!("hapsim-run12-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        // A malformed boolean on the private channel is not trusted either.
+        let engine = script(
+            &root,
+            "engine-badbool",
+            r"printf 'status runtime=stub appStarted=yes bootstrapOnly=true\n' >&3
+exit 2",
+        );
+        let outcome =
+            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+        assert_eq!(outcome.runtime, "unknown");
+        assert!(!outcome.app_started);
+        assert!(!outcome.bootstrap_only);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

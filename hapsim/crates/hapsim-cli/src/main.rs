@@ -703,6 +703,8 @@ fn run_json(outcome: &hapsim_run::Outcome, paths: &LaunchPaths) -> Json {
     // the host stub reports runtime=stub / appStarted=false and exits 2.
     root.insert("runtime".into(), Json::Str(outcome.runtime.clone()));
     root.insert("appStarted".into(), Json::Bool(outcome.app_started));
+    // P1-P3 only run the bootstrap; a real app start (P4) clears this.
+    root.insert("bootstrapOnly".into(), Json::Bool(outcome.bootstrap_only));
     root.insert(
         "engine".into(),
         Json::Str(paths.engine_binary().display().to_string()),
