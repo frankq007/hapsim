@@ -57,6 +57,15 @@ if [ -f "$sysroot/system/lib/ld-musl-x86_64.so.1" ] &&
     "$root/tests/integration/p3.sh" | tail -1
 else
     echo "== P3 integration SKIPPED (no image sysroot at $sysroot)"
+    # A skip is not a pass: a fresh checkout (or CI) has no .work/sysroot, so
+    # printing OK here would turn "P3 never ran" into a green run.  HAPSIM-
+    # P1-P3-OK therefore only ever follows a real P3 run.  Local checkouts
+    # that knowingly accept the gap must opt in explicitly.
+    echo "HAPSIM-P1-P3-SKIPPED"
+    if [ "${HAPSIM_ALLOW_P3_SKIP:-0}" = "1" ]; then
+        exit 0
+    fi
+    exit 2
 fi
 
 echo "HAPSIM-P1-P3-OK"

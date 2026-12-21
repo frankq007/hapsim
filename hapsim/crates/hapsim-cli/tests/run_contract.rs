@@ -287,6 +287,36 @@ sleep 5",
 /// engine line, because the flood lines do not start with `HAPSIM`.
 const TOTAL_NOTE: &str = "HAPSIM-EVENT-TRUNCATED stream=stdout limit=total cap=8388608";
 
+/// The exact text the tee must emit as a complete line when one event line
+/// passes the 64 KiB line cap.
+const LINE_NOTE: &str = "HAPSIM-EVENT-TRUNCATED stream=stdout limit=line cap=65536";
+
+/// A truncation note must arrive as exactly `note`, on its own line, on both
+/// observation surfaces: `--json` tees events to stderr, a plain run tees
+/// them to stdout.  A note whose terminating newline is dropped glues onto
+/// the bytes emitted after it and no longer compares equal.
+fn assert_note_is_a_whole_line(root: &Path, engine: &Path, note: &str) {
+    for (label, extra, stderr) in [("stderr", vec!["--json"], true), ("stdout", vec![], false)] {
+        let run = run(root, engine, &extra);
+        assert_eq!(run.code, 2, "{label} run failed:\n{}", run.stderr);
+        let text = if stderr { &run.stderr } else { &run.stdout };
+        let notes: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("HAPSIM-EVENT-TRUNCATED"))
+            .collect();
+        assert!(
+            notes.iter().any(|line| *line == note),
+            "the {label} stream has no whole `{note}` line: {notes:?}"
+        );
+        for line in &notes {
+            assert_eq!(
+                *line, note,
+                "the {label} truncation note is glued onto following bytes: {line:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn truncation_note_is_a_whole_line_on_stdout_and_stderr() {
     let root = temp_dir("truncation-lines");
@@ -297,29 +327,128 @@ fn truncation_note_is_a_whole_line_on_stdout_and_stderr() {
 printf 'status runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub\n' >&3
 exit 2",
     );
-    // --json tees events to stderr; a plain run tees them to stdout.  Both
-    // surfaces must carry the note as its own exact line.
-    for (label, extra, stderr) in [
-        ("stderr", vec!["--json"], true),
-        ("stdout", vec![], false),
-    ] {
-        let run = run(&root, &engine, &extra);
-        assert_eq!(run.code, 2, "{label} run failed:\n{}", run.stderr);
-        let text = if stderr { &run.stderr } else { &run.stdout };
-        let notes: Vec<&str> = text
+    assert_note_is_a_whole_line(&root, &engine, TOTAL_NOTE);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn line_cap_note_is_a_whole_line_on_stdout_and_stderr() {
+    // One 100000-byte physical line: the reader keeps 64 KiB and discards the
+    // rest of that line, so the line-cap note fires exactly once.  A note
+    // emitted without its newline would glue onto the truncated line.
+    let root = temp_dir("line-cap");
+    let engine = script(
+        &root,
+        "engine-line-cap",
+        r"head -c 100000 /dev/zero | tr '\0' a
+printf '\n'
+printf 'status runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub\n' >&3
+exit 2",
+    );
+    assert_note_is_a_whole_line(&root, &engine, LINE_NOTE);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn total_cap_note_is_a_whole_line_at_the_exact_boundary() {
+    // 8192 lines of 1023 bytes + newline are exactly the 8 MiB total cap, so
+    // `total` lands on a line boundary and the next event is the first one to
+    // see `total >= cap` at the top of the loop.  That is the only path where
+    // the top-of-loop total note fires; a note without its newline would glue
+    // onto the following HAPSIM-ENGINE-READY line.
+    let root = temp_dir("total-cap-boundary");
+    let engine = script(
+        &root,
+        "engine-total-boundary",
+        r#"line=$(head -c 1023 /dev/zero | tr '\0' a)
+yes "$line" | head -n 8192
+printf 'HAPSIM-ENGINE-READY runtime=stub appStarted=false bootstrapOnly=false\n'
+printf 'status runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub\n' >&3
+exit 2"#,
+    );
+    assert_note_is_a_whole_line(&root, &engine, TOTAL_NOTE);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn bootstrap_failure_exit_one_is_forwarded_verbatim() {
+    // launcher.c returns 1 when bootstrap raises an uncaught exception, but
+    // the host build never reaches that path.  A fake engine stands in: the
+    // CLI must forward exit 1, keep the reason, and report runtime=arkvm
+    // instead of renumbering the child's exit code.
+    let root = temp_dir("exit-one");
+    let engine = script(
+        &root,
+        "engine-bootstrap-failed",
+        r"printf 'HAPSIM-ENGINE-START-FAILED runtime=arkvm appStarted=false bootstrapOnly=true reason=bootstrap-failed\n'
+printf 'status runtime=arkvm appStarted=false bootstrapOnly=true reason=bootstrap-failed\n' >&3
+exit 1",
+    );
+    let json = run(&root, &engine, &["--json"]);
+    assert_eq!(
+        json.code, 1,
+        "exit 1 was renumbered to {} (stderr:\n{})",
+        json.code, json.stderr
+    );
+    assert!(
+        json.stdout.contains("\"exitCode\": 1"),
+        "the document lost the exit code: {}",
+        json.stdout
+    );
+    assert!(
+        json.stdout
+            .contains("\"failureReason\": \"bootstrap-failed\""),
+        "the document lost the bootstrap-failed reason: {}",
+        json.stdout
+    );
+    assert!(
+        json.stdout.contains("\"runtime\": \"arkvm\""),
+        "the document lost the runtime: {}",
+        json.stdout
+    );
+    let exit_line = json
+        .stderr
+        .lines()
+        .find(|line| line.starts_with("HAPSIM-RUN exit "))
+        .unwrap_or_else(|| panic!("no exit event on stderr:\n{}", json.stderr));
+    assert!(
+        exit_line.starts_with("HAPSIM-RUN exit status=1 "),
+        "the exit event did not forward exit 1: {exit_line}"
+    );
+    assert!(
+        exit_line
+            .contains("runtime=arkvm appStarted=false bootstrapOnly=true reason=bootstrap-failed"),
+        "the exit event lost the bootstrap-failed verdict: {exit_line}"
+    );
+
+    // The non --json surface tees the engine event and the exit event to
+    // stdout; both must still be whole lines with the same verdict.
+    let plain = run(&root, &engine, &[]);
+    assert_eq!(plain.code, 1, "plain run failed:\n{}", plain.stderr);
+    assert!(
+        plain.stdout.lines().any(|line| line
+            == "HAPSIM-ENGINE-START-FAILED runtime=arkvm appStarted=false bootstrapOnly=true reason=bootstrap-failed"),
+        "the START-FAILED event was not forwarded on stdout:\n{}",
+        plain.stdout
+    );
+    assert_eq!(
+        plain
+            .stdout
             .lines()
-            .filter(|line| line.starts_with("HAPSIM-EVENT-TRUNCATED"))
-            .collect();
-        assert!(
-            notes.iter().any(|line| *line == TOTAL_NOTE),
-            "the {label} stream has no whole total-cap note line: {notes:?}"
-        );
-        for line in &notes {
-            assert_eq!(
-                *line, TOTAL_NOTE,
-                "the {label} truncation note is glued onto following bytes: {line:?}"
-            );
-        }
-    }
+            .filter(|line| line.starts_with("HAPSIM-RUN exit "))
+            .count(),
+        1,
+        "expected exactly one exit event:\n{}",
+        plain.stdout
+    );
+    let plain_exit = plain
+        .stdout
+        .lines()
+        .find(|line| line.starts_with("HAPSIM-RUN exit "))
+        .unwrap_or_else(|| panic!("no exit event on stdout:\n{}", plain.stdout));
+    assert!(
+        plain_exit.starts_with("HAPSIM-RUN exit status=1 "),
+        "the plain exit event did not forward exit 1: {plain_exit}"
+    );
     std::fs::remove_dir_all(&root).unwrap();
 }

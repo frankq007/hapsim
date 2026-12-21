@@ -49,7 +49,7 @@ tools/                                  tools/
 | [native/engine/](native/engine/) | engine：conf/argv、实例目录、flock 锁、`control.sock` bind、param 灌入；OHOS 构建加载镜像 ArkVM 并执行 bootstrap |
 | [tests/integration/p1.sh](tests/integration/p1.sh) | P1/P2 验收：config-only、dry-run、engine exec、实例/param、`--fresh`/`--timeout`、instances/path |
 | [tests/integration/p3.sh](tests/integration/p3.sh) | P3 验收：镜像 ArkVM 执行 bootstrap，逐个查询 53 个注册项，断言 2 个手写 SA 与 stub 划分（`window_manager` 同时断言 `id=9000` 和 `name`） |
-| [tests/integration/run-all.sh](tests/integration/run-all.sh) | P1–P3 一条命令全跑：cargo test、engine selftest、bootstrap selftest（缺 node 则 exit 2）、P1/P2、P3；缺镜像 sysroot 时 P3 会 `SKIPPED`（仍打印 `HAPSIM-P1-P3-OK`，见下） |
+| [tests/integration/run-all.sh](tests/integration/run-all.sh) | P1–P3 一条命令全跑：cargo test、engine selftest、bootstrap selftest（缺 node 则 exit 2）、P1/P2、P3；缺镜像 sysroot 时 P3 不运行，打印 `HAPSIM-P1-P3-SKIPPED` 并以 exit 2 结束（显式 `HAPSIM_ALLOW_P3_SKIP=1` 时 exit 0；两种情况都不打印 OK，见下） |
 | [arkts/bootstrap/](arkts/bootstrap/) | `bootstrap.js`/`selftest.js` 与 `hapsim-bootstrap.abc`：SamgrHost + 53 个注册项（2 个手写 SA + 51 个空壳） |
 | [spikes/p0/](spikes/p0/) | P0/P0.5 演示：执行 `.abc`；`hap_host` 按 `@bundle:` 记录执行 HAP 的 `ets/modules.abc` |
 | [spikes/p0/runtime-manifest.json](spikes/p0/runtime-manifest.json) | 固定运行时：image/loader/ArkVM/etsstdlib 的版本与 SHA-256；`env.sh` 校验已提取库，`verify-runtime.sh` 校验三张镜像 |
@@ -70,7 +70,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 54 个：50 单元 + 4 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 60 个：50 单元 + 10 CLI 黑盒契约）+ `p1.sh` |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
 | OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并执行 bootstrap | 已实现（依赖本地镜像 sysroot） | `p3.sh` |
@@ -98,7 +98,7 @@ conf；config-only/dry-run 走 print-only）；`p1.sh` 的 held-lock 用例
 
 ```bash
 tests/integration/run-all.sh       # cargo test + engine/boot selftest + P1/P2 + P3
-cargo test                         # workspace 测试（54 个）
+cargo test                         # workspace 测试（60 个）
 native/engine/selftest.sh          # 配置/实例/param/锁
 node arkts/bootstrap/selftest.js   # SA 表/占位 id/消息净化（run-all 已包含）
 tests/integration/p1.sh            # P1/P2 验收
@@ -126,6 +126,10 @@ launch 模式指向存活实例时直接 exit 2，`--config-only`/`--dry-run` �
 真实 `run` 会写 conf、exec engine、等待退出并原样转发退出码；`--timeout`
 到点杀掉 engine 的整个进程组并返回 124。`--timeout` 上限为 365 天
 （31536000 秒），更大的值是 usage error（exit 2），不会被静默当成“无超时”。
+没有 `--timeout` 时不建进程组（engine 与 CLI 同组），有超时时才
+`process_group(0)`；超时的毫秒值写进计划的 `timeoutMs` 字段（`--json`
+文档可见，未给 `--timeout` 时不出现；`0` = 1 ms 看门狗，`300000` = 5 分钟，
+`31536000000` = 365 天上限）。
 host 版 engine 没有运行时，启动任何应用都以 exit 2 结束，并在事件与 JSON
 里报告 `runtime=stub` / `appStarted=false` / `bootstrapOnly=false` /
 `reason=runtime-stub`，因此“什么都没启动”不会被误当成正常退出；OHOS 版
@@ -365,18 +369,20 @@ RenderService/EGL/GPU；`selftest.sh` 校验 PNG 尺寸、颜色与文字像素�
   `arkts/bootstrap/selftest.js` 用 Node 在独立 vm context 里对照内置
   manifest 校验这 53 项、占位 id 范围与真实 id 不相交、stub 可按 name/
   描述符查询，并验证 `samgr.register`/UNIMPL 消息的净化（去掉 C0/C1 与
-  U+2028/U+2029，id/name 截到 64 字符 + `...`）。显式设置
+  U+2028/U+2029，id/name 截到 64 个 UTF-16 code unit + `...`）。显式设置
   `HAPSIM_SA_DEFINITION` 时，头文件不可读直接失败；可读时其 id 集合必须
   与 fallback 表一致（缺失/多余分别报告），未设置时打印使用 fallback。
   `p3.sh` 需要本机已提取的镜像 sysroot 才会运行，否则 `run-all.sh` 打印
   `P3 integration SKIPPED`。
 
-`tests/integration/run-all.sh` 一条命令跑完：`cargo test`（54 个）、
+`tests/integration/run-all.sh` 一条命令跑完：`cargo test`（60 个）、
 engine selftest、bootstrap selftest（node 不存在时 exit 2）、P1/P2 与
 （镜像 sysroot 存在时的）P3 集成测试。脚本用 bash `set -o pipefail`：
-任一子测试失败会立即停止，不会在失败后仍打印 OK。注意：P3 被跳过
-时脚本仍会打印 `HAPSIM-P1-P3-OK`，所以看到这个标记不代表 P3 一定跑过，
-要看上面是否有 `P3 integration SKIPPED`。Bootstrap 之外的
+任一子测试失败会立即停止，不会在失败后仍打印 OK。缺镜像 sysroot 时 P3
+不会运行：脚本打印 `P3 integration SKIPPED` 与 `HAPSIM-P1-P3-SKIPPED`
+并以 **exit 2** 结束，**不会**打印 `HAPSIM-P1-P3-OK`；只有 P3 真跑过才
+打印 OK。本地确实要接受这个缺口时须显式设置 `HAPSIM_ALLOW_P3_SKIP=1`，
+此时仍只打印 SKIPPED 标记并以 exit 0 结束。Bootstrap 之外的
 HAP/Ability/ArkUI 行为没有任何集成测试，因为对应实现还不存在。
 
 后续按 [DESIGN.md](DESIGN.md) §12：

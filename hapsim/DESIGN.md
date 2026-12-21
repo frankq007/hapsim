@@ -852,7 +852,7 @@ engine、native shim 与伪 SA 的薄层；Previewer/AbilitySimulator 保留为
 
 调用方提供的 id/name/method 会进入日志与事件行，所以先经
 `sanitizeToken`：去掉 C0/C1 控制字符（含 CR/LF）与 U+2028/U+2029，并截到
-64 字符后追加 `...`；`samgr.register` 的错误消息也走同一函数。
+64 个 UTF-16 code unit 后追加 `...`；`samgr.register` 的错误消息也走同一函数。
 
 上表“2 个手写 + 51 个空壳”就是当前实现，SA 集合是**按需增长**的，不是
 固定的 53 项契约（见 §18.1 第 2 项）。
@@ -1299,13 +1299,13 @@ bootstrap 之前的失败都报 false。因此 P1–P3 成功时是
 | token | exit | 触发 |
 |---|---:|---|
 | `usage-error` | 2 | engine argv 用法错误/未知选项 |
-| `config-error` | 2 | conf 解析/缺键/变量错误、实例名非法、`--instance`/`--bundle` 不匹配 |
+| `config-error` | 2 | conf 解析/缺键/变量错误、实例名非法、`instance` 在 conf 里重复（launcher.c:855）、`--instance`/`--bundle` 不匹配 |
 | `instance-locked` | 2 | 实例 `.lock` 的 flock 已被占用 |
 | `socket-error` | 2 | `control.sock` 路径过长、unlink/socket/bind 失败 |
 | `abc-missing` | 2 | `classpath_abc` 不存在或不可读 |
 | `abc-invalid` | 2 | `classpath_abc` 不是 panda abc |
 | `runtime-lib` | 2 | `dlopen(ark_lib)` 失败 |
-| `symbols` | 3 | ArkVM 缺 JSNApi 符号 |
+| `symbols` | 3 | ArkVM 缺 JSNApi 符号：launcher.c:681-687 查找 7 个 `panda::JSNApi` 符号（`CreateJSVM`、`Execute`、`HasPendingException`、`EnableUserUncaughtErrorHandler`、`PrintExceptionInfo`、`GetAndClearUncaughtException`、`DestroyJSVM`）；其中 `CreateJSVM`/`Execute` 必需，缺失即 exit 3，其余按可选能力降级 |
 | `jsvm-create` | 3 | `CreateJSVM` 返回空 |
 | `bootstrap-failed` | 1 | bootstrap 执行期未捕获异常 |
 | `runtime-stub` | 2 | host 构建无运行时 |
@@ -1329,10 +1329,15 @@ exit` 因此各占一行，不会被黏连。
 
 `--timeout` 到点时 CLI 把 engine 放进自己的进程组（spawn 时
 `process_group(0)`），先向整组发 SIGTERM，短暂宽限后再发 SIGKILL，避免
-孙进程存活；然后返回 124。`--timeout` 上限为 365 天（31536000 秒），
+孙进程存活；然后返回 124。**没有 `--timeout` 时不建进程组**：
+`process_group(0)` 只在设置了超时时才调用，engine 与 CLI 同组，CLI 被杀
+不会连带清理 engine。`--timeout` 上限为 365 天（31536000 秒），
 更大的值在参数解析阶段就是 usage error（exit 2），不会被静默当成“无
 超时”；上限内的值按毫秒取整（0 也按 1 ms 看门狗处理），spawn 前若
-deadline 仍无法表示则报错，绝不关闭看门狗。
+deadline 仍无法表示则报错，绝不关闭看门狗。该毫秒值写进启动计划的
+`timeoutMs` 字段，随 `--json` 文档对 agent 可见；没给 `--timeout` 时
+`timeoutMs` 不出现。示例值：`0` = 1 ms 看门狗，`300000` = 5 分钟，
+`31536000000` = 365 天上限。
 
 **P1–P3 现状**：上面列出的生命周期事件都还没有发射。实际可见的
 engine 行是：`HAPSIM-ENGINE-CONFIG-OK`（`--check`，stdout）、
@@ -1688,7 +1693,7 @@ Want 参数（`--` 之后）：
 | P6 | ArkUI（`libace_compatible.z.so`）+ 离屏 surface + 首帧 | 最小页面渲染，`window-first-frame` 事件 |
 | P7 | 控制面 + dump-views + screenshot | JSON 树/PNG 可用；UI 线程一致 |
 | P8 | 输入 + IME | tap/key/text 能改变 UI 状态 |
-| P9 | 日志/事件/退出码/超时 | 0/1/2/3/124 可复现；3 是 2 的诊断子码（JSVM/运行时初始化失败） |
+| P9 | 日志/事件/退出码/超时 | 0/2/3/124 可复现；3 是 2 的诊断子码（JSVM/运行时初始化失败）；1 仅 fake-engine 转发验证（production 的 launcher.c:745 路径需 OHOS 构建/spike 手工复现） |
 | P10 | hdc 兼容 + am + dumpsys | `hdc shell aa start`、`hdc install` |
 | P11 | 通知/权限/音频/网络/剪贴板 | 宿主桥接；deny-permissions 生效 |
 | P12 | 原生库 + NDK 垫片 + ElfFixup | x86_64 HAP 的 so 能 dlopen |
