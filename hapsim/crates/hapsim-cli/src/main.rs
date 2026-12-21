@@ -49,8 +49,8 @@ fn dispatch(args: &[String]) -> Result<u8> {
         }
         Some(other) if other.ends_with(".hap") || Path::new(other).is_file() => Err(
             Error::usage(format!(
-                "'hapsim {other}' needs HAP preflight/install (P4); \
-                 use 'hapsim run <bundleName> --hap {other}'"
+                "'hapsim {other}': HAP preflight/install lands in P4; \
+                 --hap is rejected today (exit 2)"
             )),
         ),
         Some(other) => Err(Error::usage(format!(
@@ -88,7 +88,7 @@ RUN OPTIONS
   --json                machine-readable output
   --headless/--window   sets const.hapsim.headless (no presenter yet: inert)
   --system-bars         fake status/navigation bars
-  --anr-timeout SEC     no watchdog yet; rejected (exit 2) when set
+  --anr-timeout SEC     UI watchdog; default 5, 0 disables (nonzero still exit 2)
   --timeout SEC         overall timeout (engine is killed, exit 124)
   --renderer auto|software   (gpu rejected: exit 2; auto resolves to software)
   --audio auto|null          (host rejected: exit 2)
@@ -162,8 +162,13 @@ fn profiles_cmd(args: &[String]) -> Result<u8> {
 
     let names = hapsim_profile::list_names();
     if names_only {
-        for name in names {
-            println!("{name}");
+        if as_json {
+            let items = names.into_iter().map(Json::Str).collect();
+            println!("{}", json::to_string(&schema_collection("names", items)));
+        } else {
+            for name in names {
+                println!("{name}");
+            }
         }
         return Ok(0);
     }
@@ -549,9 +554,13 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
             "HAPSIM-UNIMPL audio-host (no host audio backend in P1-P3; use --audio auto|null)",
         ));
     }
-    if parsed.anr_timeout_explicit {
+    // DESIGN §8: `--anr-timeout SEC` defaults to 5 and 0 disables it.  There is
+    // no watchdog yet, so 0 is honored (no watchdog == disabled) while a
+    // nonzero value is still an unimplemented request.
+    if parsed.anr_timeout_explicit && parsed.anr_timeout_ms != 0 {
         return Err(Error::unsupported(
-            "HAPSIM-UNIMPL anr-watchdog (no UI watchdog in P1-P3; omit --anr-timeout)",
+            "HAPSIM-UNIMPL anr-watchdog (no UI watchdog in P1-P3; \
+             use --anr-timeout 0 to disable, or omit it)",
         ));
     }
     if parsed.bundle.is_empty() {
@@ -620,6 +629,11 @@ fn run_cmd(args: &[String]) -> Result<u8> {
 
     if parsed.json {
         // Events were teed to stderr as they arrived; stdout is only the doc.
+        // The exit event is part of the agent contract (DESIGN §7.13), so
+        // still emit it on stderr in --json mode.
+        if mode == hapsim_run::Mode::Launch {
+            eprintln!("{}", run_exit_line(&outcome));
+        }
         println!("{}", json::to_string(&run_json(&outcome, &paths)));
         return Ok(outcome.exit_code as u8);
     }
@@ -647,16 +661,20 @@ fn run_cmd(args: &[String]) -> Result<u8> {
                 outcome.plan.launcher_conf.display()
             );
         }
-        hapsim_run::Mode::Launch => {
-            println!(
-                "HAPSIM-RUN exit status={} instance={} conf={}",
-                outcome.exit_code,
-                outcome.plan.instance,
-                outcome.plan.launcher_conf.display()
-            );
-        }
+        hapsim_run::Mode::Launch => println!("{}", run_exit_line(&outcome)),
     }
     Ok(outcome.exit_code as u8)
+}
+
+fn run_exit_line(outcome: &hapsim_run::Outcome) -> String {
+    format!(
+        "HAPSIM-RUN exit status={} instance={} conf={} runtime={} appStarted={}",
+        outcome.exit_code,
+        outcome.plan.instance,
+        outcome.plan.launcher_conf.display(),
+        outcome.runtime,
+        outcome.app_started
+    )
 }
 
 fn run_json(outcome: &hapsim_run::Outcome, paths: &LaunchPaths) -> Json {
@@ -681,6 +699,10 @@ fn run_json(outcome: &hapsim_run::Outcome, paths: &LaunchPaths) -> Json {
         ),
     );
     root.insert("exitCode".into(), Json::Num(outcome.exit_code as f64));
+    // Explicitly distinguish "nothing ran" from "the app exited normally":
+    // the host stub reports runtime=stub / appStarted=false and exits 2.
+    root.insert("runtime".into(), Json::Str(outcome.runtime.clone()));
+    root.insert("appStarted".into(), Json::Bool(outcome.app_started));
     root.insert(
         "engine".into(),
         Json::Str(paths.engine_binary().display().to_string()),
