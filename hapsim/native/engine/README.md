@@ -6,7 +6,7 @@ the same sources:
 
 | binary | build | runtime |
 |---|---|---|
-| `out/hapsim_engine` | host `cc -DHAPSIM_NO_RUNTIME` | config check, instance tree, param seeding; stops at `HAPSIM-ENGINE-READY` |
+| `out/hapsim_engine` | host `cc -DHAPSIM_NO_RUNTIME` | config check, instance tree, param seeding; a live run reports `runtime=stub appStarted=false` and exits 2 (cannot start) |
 | `out/hapsim_engine_ohos` | OHOS clang + image musl loader | additionally `dlopen`s `libark_jsruntime.so` and executes `classpath_abc` (the bootstrap) |
 
 ```
@@ -60,6 +60,12 @@ Param precedence (later wins): `data/param/persist.para` → each `param_file`
 → `param` entries in launcher.conf.  The merged table is written back to
 `data/param/persist.para`; `engine: param K=V` lines mirror it.
 
+`--fresh` is executed by the engine, not the CLI.  After `flock` succeeds
+(and before params are seeded or the socket is bound) the engine removes
+`data/app`, `data/storage` and `cache`; `data/bundles`,
+`data/param/persist.para` and the external-storage tree survive.  A live lock
+is refused first, so a second start never deletes a live instance's data.
+
 The `env` entries in launcher.conf are **printed only**; the engine does not
 call `setenv`.  The caller must set `LD_LIBRARY_PATH` itself (the P3 test
 does), otherwise the OHOS build cannot find the image libraries.
@@ -70,7 +76,9 @@ does), otherwise the OHOS build cannot find the image libraries.
   `flock(LOCK_EX|LOCK_NB)` taken **before params are seeded and before the
   socket is bound**.  The fd is never closed, so the kernel releases the lock
   when the process exits (a crash cannot leave a stale lock).  A second
-  engine exits 2 with the pid read from `.lock`.
+  engine exits 2 with the pid read from `.lock`.  The `--fresh` reset runs
+  immediately after the lock is taken, so it can never touch a live
+  instance's data.
 * `control.sock` is bound after the lock.  On `EADDRINUSE` the engine first
   `connect()`s to the path: a live listener makes it exit 2; a dead socket
   (`ECONNREFUSED`/`ENOENT`/`ENOTSOCK`) is unlinked and rebound.  `listen`
@@ -107,9 +115,13 @@ intercept framework calls) remain a P5 item.
 # the CLI prints `HAPSIM-WARN option-inert headless`.
 ```
 
-Exit codes: `0` ok, `1` uncaught ArkTS exception, `2` config/usage error,
-`3` JSVM creation/symbol failure.  The CLI owns `--timeout` and reports
-`124` after killing the engine; the engine itself has no timeout or ANR path.
+Exit codes: `0` ok (config check, or a successful OHOS launch), `1` uncaught
+ArkTS exception, `2` config/usage error **or any live run of the host
+(no-runtime) build, which cannot start an app**, `3` JSVM creation/symbol
+failure.  The host build prints `HAPSIM-UNIMPL runtime-stub` on stderr and
+`HAPSIM-ENGINE-READY ... runtime=stub appStarted=false` on stdout before
+exiting 2.  The CLI owns `--timeout` and reports `124` after killing the
+engine; the engine itself has no timeout or ANR path.
 
 ## Not yet (P4+)
 
