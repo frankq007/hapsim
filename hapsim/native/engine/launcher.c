@@ -43,6 +43,66 @@
 static const char *g_instance = NULL;
 
 /* ------------------------------------------------------------------ */
+/* terminal status over the private fd 3 channel                       */
+
+/* The CLI creates a pipe and passes the write end as fd 3.  Exactly one
+ * `status ...` line is written there before the engine exits, on every exit
+ * path (atexit covers hapsim_die too).  FD_CLOEXEC keeps a grandchild from
+ * inheriting the pipe, so the CLI sees EOF as soon as the engine exits. */
+#define STATUS_FD 3
+
+typedef struct {
+    const char *runtime; /* stub | arkvm | none */
+    int app_started;
+    int bootstrap_only;
+    const char *reason;
+} EngineStatus;
+
+/* P1-P3 never start an application: only the bootstrap runs.  P4's AppRunner
+ * is the only place allowed to set app_started and clear bootstrap_only. */
+static EngineStatus g_status = {"none", 0, 1, "engine-error"};
+static int g_status_fd = -1;
+
+static void status_open(void)
+{
+    struct stat st;
+    if (fstat(STATUS_FD, &st) != 0 || !S_ISFIFO(st.st_mode))
+        return; /* not run under the CLI: no status channel */
+    int flags = fcntl(STATUS_FD, F_GETFD);
+    if (flags < 0)
+        return;
+    if (fcntl(STATUS_FD, F_SETFD, flags | FD_CLOEXEC) != 0)
+        return;
+    g_status_fd = STATUS_FD;
+}
+
+static void status_emit(void)
+{
+    int fd = g_status_fd;
+    if (fd < 0)
+        return;
+    g_status_fd = -1; /* exactly one line */
+    char line[256];
+    int n = snprintf(line, sizeof(line),
+                     "status runtime=%s appStarted=%s bootstrapOnly=%s reason=%s\n",
+                     g_status.runtime, g_status.app_started ? "true" : "false",
+                     g_status.bootstrap_only ? "true" : "false", g_status.reason);
+    if (n <= 0)
+        return;
+    size_t len = (size_t)n < sizeof(line) ? (size_t)n : sizeof(line) - 1;
+    size_t off = 0;
+    while (off < len) {
+        ssize_t wrote = write(fd, line + off, len - off);
+        if (wrote < 0) {
+            if (errno == EINTR)
+                continue;
+            return;
+        }
+        off += (size_t)wrote;
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* small string/map helpers                                           */
 
 static char *xstrdup(const char *s)
@@ -326,6 +386,36 @@ static void reset_app_data(const char *dir)
     }
 }
 
+/* Merge the parameter layers in DESIGN §7.10 order into `params`:
+ * system.para -> hapsim.para (both `param_file` entries, in conf order) ->
+ * launcher.conf `param` -> persist.para.  persist.para is applied last so a
+ * value the user explicitly set always wins.  It is never written back: the
+ * merged, derived set must not masquerade as user state.
+ *
+ * Read-only, so --check can use it to print the merged table without touching
+ * the instance. */
+static void seed_params(ParamMap *params, const HapsimConf *conf,
+                        const char *instance_dir)
+{
+    for (size_t i = 0; i < conf->len; i++) {
+        if (strcmp(conf->items[i].key, "param_file") != 0)
+            continue;
+        char *p = conf_subst(conf, "param_file", conf->items[i].value);
+        param_load_file(params, p);
+        free(p);
+    }
+    for (size_t i = 0; i < conf->len; i++) {
+        if (strcmp(conf->items[i].key, "param") != 0)
+            continue;
+        param_from_conf(params, conf->items[i].value);
+    }
+
+    char *persist = join_path(instance_dir, "data/param/persist.para");
+    if (access(persist, F_OK) == 0)
+        param_load_file(params, persist);
+    free(persist);
+}
+
 static void create_instance(const char *root, const char *instance, ParamMap *params,
                             const HapsimConf *conf, int fresh)
 {
@@ -356,31 +446,7 @@ static void create_instance(const char *root, const char *instance, ParamMap *pa
     free(sdcard);
     free(emulated);
 
-    /* seed order: persist.para < param_file < launcher.conf param */
-    char *persist = join_path(dir, "data/param/persist.para");
-    if (access(persist, F_OK) == 0)
-        param_load_file(params, persist);
-
-    for (size_t i = 0; i < conf->len; i++) {
-        if (strcmp(conf->items[i].key, "param_file") != 0)
-            continue;
-        char *p = conf_subst(conf, "param_file", conf->items[i].value);
-        param_load_file(params, p);
-        free(p);
-    }
-    for (size_t i = 0; i < conf->len; i++) {
-        if (strcmp(conf->items[i].key, "param") != 0)
-            continue;
-        param_from_conf(params, conf->items[i].value);
-    }
-
-    FILE *fp = fopen(persist, "w");
-    if (fp == NULL)
-        hapsim_die("cannot write %s: %s", persist, strerror(errno));
-    for (size_t i = 0; i < params->len; i++)
-        fprintf(fp, "%s=%s\n", params->items[i].key, params->items[i].value);
-    fclose(fp);
-    free(persist);
+    seed_params(params, conf, dir);
 
     int sock = bind_control_socket(dir);
     (void)sock; /* P3 keeps the socket open for the process lifetime. */
@@ -466,6 +532,7 @@ static int run_bootstrap(const char *ark_lib, const char *abc_path)
     void *h = dlopen(ark_lib, RTLD_NOW | RTLD_GLOBAL);
     if (h == NULL) {
         fprintf(stderr, "engine: dlopen %s: %s\n", ark_lib, dlerror());
+        g_status.reason = "runtime-lib";
         return 2;
     }
     CreateJSVM create = (CreateJSVM)dlsym(h, SYM_CREATE);
@@ -477,6 +544,7 @@ static int run_bootstrap(const char *ark_lib, const char *abc_path)
     DestroyJSVM destroy = (DestroyJSVM)dlsym(h, SYM_DESTROY);
     if (create == NULL || exec == NULL) {
         fprintf(stderr, "engine: missing JSNApi symbols in %s\n", ark_lib);
+        g_status.reason = "symbols";
         return 3;
     }
 
@@ -486,6 +554,7 @@ static int run_bootstrap(const char *ark_lib, const char *abc_path)
     void *vm = create(option);
     if (vm == NULL) {
         fprintf(stderr, "engine: CreateJSVM failed\n");
+        g_status.reason = "jsvm-create";
         return 3;
     }
 
@@ -493,12 +562,14 @@ static int run_bootstrap(const char *ark_lib, const char *abc_path)
     unsigned char *abc = read_file(abc_path, &size);
     if (abc == NULL) {
         fprintf(stderr, "engine: cannot read %s\n", abc_path);
+        g_status.reason = "bootstrap-missing";
         if (destroy)
             destroy(vm);
         return 2;
     }
     if (size < 16 || memcmp(abc, "PANDA", 5) != 0) {
         fprintf(stderr, "engine: %s is not a panda abc file\n", abc_path);
+        g_status.reason = "bootstrap-invalid";
         free(abc);
         if (destroy)
             destroy(vm);
@@ -519,6 +590,7 @@ static int run_bootstrap(const char *ark_lib, const char *abc_path)
             print_ex(vm);
         if (clear_ex)
             clear_ex(vm);
+        g_status.reason = "bootstrap-failed";
         failed = 1;
     }
     if (destroy)
@@ -598,6 +670,11 @@ static void parse_args(int argc, char **argv, Options *opt)
 
 int main(int argc, char **argv)
 {
+    /* The status channel and its atexit writer must exist before any exit
+     * path, including usage() and hapsim_die(). */
+    status_open();
+    atexit(status_emit);
+
     /* Event stream is stdout and must flush per line for agents. */
     setvbuf(stdout, NULL, _IOLBF, 0);
     Options opt;
@@ -672,10 +749,25 @@ int main(int argc, char **argv)
         hapsim_die("anr_timeout_ms: '%s' is not a non-negative integer", anr);
 
     if (opt.check) {
-        printf("HAPSIM-ENGINE-CONFIG-OK conf=%s instance=%s params=%zu envs=%zu "
-               "anr_timeout_ms=%ld\n",
-               opt.conf, instance, conf_count(&conf, "param"),
+        /* Observability without side effects: print the merged parameter table
+         * so precedence (param_file < conf param < persist.para) is testable
+         * even though the engine no longer writes persist.para. */
+        char *check_root = conf_join(&conf, "instance_root", "");
+        char *check_dir = join_path(check_root, instance);
+        ParamMap merged = {0};
+        seed_params(&merged, &conf, check_dir);
+        for (size_t i = 0; i < merged.len; i++)
+            printf("HAPSIM-ENGINE-PARAM %s=%s\n", merged.items[i].key,
+                   merged.items[i].value);
+        g_status.runtime = "none";
+        g_status.reason = "config-check";
+        printf("HAPSIM-ENGINE-CONFIG-OK conf=%s instance=%s params=%zu merged=%zu "
+               "envs=%zu anr_timeout_ms=%ld\n",
+               opt.conf, instance, conf_count(&conf, "param"), merged.len,
                conf_count(&conf, "env"), anr_ms);
+        param_free(&merged);
+        free(check_dir);
+        free(check_root);
         conf_free(&conf);
         return 0;
     }
@@ -693,20 +785,34 @@ int main(int argc, char **argv)
     char *ark_lib = conf_join(&conf, "ark_lib", "");
     int rc = 0;
 #ifndef HAPSIM_NO_RUNTIME
-    if (access(abc_path, R_OK) != 0)
+    g_status.runtime = "arkvm";
+    if (access(abc_path, R_OK) != 0) {
+        g_status.reason = "bootstrap-missing";
         hapsim_die("classpath_abc not found: %s", abc_path);
+    }
     rc = run_bootstrap(ark_lib, abc_path);
-    printf("HAPSIM-ENGINE-READY instance=%s dir=%s params=%zu runtime=arkvm appStarted=%s\n",
-           instance, instance_dir, params.len, rc == 0 ? "true" : "false");
-    if (rc == 0)
+    if (rc == 0) {
+        /* P1-P3 ran only the bootstrap: the application did not start. */
+        g_status.reason = "ok";
+        printf("HAPSIM-ENGINE-READY instance=%s dir=%s params=%zu runtime=arkvm "
+               "appStarted=false bootstrapOnly=true\n",
+               instance, instance_dir, params.len);
         printf("HAPSIM-BOOTSTRAP-OK instance=%s abc=%s\n", instance, abc_path);
+    } else {
+        printf("HAPSIM-ENGINE-START-FAILED instance=%s dir=%s params=%zu "
+               "runtime=arkvm appStarted=false bootstrapOnly=true reason=%s\n",
+               instance, instance_dir, params.len, g_status.reason);
+    }
 #else
     /* Host build has no runtime: nothing ran.  Report a failed start (exit 2,
      * "cannot start") so an agent can never mistake it for a normal exit. */
+    g_status.runtime = "stub";
+    g_status.reason = "runtime-stub";
     fprintf(stderr,
             "engine: HAPSIM-UNIMPL runtime-stub (host build has no ArkVM; the "
             "application did not start)\n");
-    printf("HAPSIM-ENGINE-READY instance=%s dir=%s params=%zu runtime=stub appStarted=false\n",
+    printf("HAPSIM-ENGINE-START-FAILED instance=%s dir=%s params=%zu runtime=stub "
+           "appStarted=false bootstrapOnly=true reason=runtime-stub\n",
            instance, instance_dir, params.len);
     rc = 2;
 #endif

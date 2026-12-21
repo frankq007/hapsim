@@ -59,8 +59,21 @@ mkdir -p "$tmp/sysroot/system/etc/param"
 printf 'const.product.devicetype=phone\nconst.hapsim=0\n' \
     >"$tmp/sysroot/system/etc/param/system.para"
 
+# --check prints the merged parameter table without touching the instance, so
+# precedence is observable even though the engine no longer writes persist.
+expect_ok "$tmp/live.conf" --check
+grep -qx 'HAPSIM-ENGINE-PARAM const.product.devicetype=phone' "$out/log.txt" \
+    || fail "--check did not apply param_file"
+grep -qx 'HAPSIM-ENGINE-PARAM const.hapsim=1' "$out/log.txt" \
+    || fail "conf param did not override param_file in --check"
+grep -qx 'HAPSIM-ENGINE-PARAM const.hapsim.instance=selftest' "$out/log.txt" \
+    || fail "--check did not apply the conf params"
+grep -q 'HAPSIM-ENGINE-CONFIG-OK .* merged=[1-9]' "$out/log.txt" \
+    || fail "--check did not report the merged param count"
+echo "ok: --check merged parameter table"
+
 # The host build is a stub: it creates the instance but starts nothing, so it
-# must exit 2 and label the run runtime=stub appStarted=false.
+# must exit 2 and label the run as a failed start (never READY).
 set +e
 "$engine" "$tmp/live.conf" --bundle com.example --headless >"$out/log.txt" 2>&1
 live_code=$?
@@ -69,18 +82,52 @@ if [ "$live_code" -ne 2 ]; then
     cat "$out/log.txt" >&2
     fail "stub live run: expected exit 2, got $live_code"
 else
-    grep -q 'HAPSIM-ENGINE-READY instance=selftest .*runtime=stub appStarted=false' \
-        "$out/log.txt" || fail "no stub READY marker"
+    grep -q 'HAPSIM-ENGINE-START-FAILED instance=selftest .*runtime=stub appStarted=false bootstrapOnly=true reason=runtime-stub' \
+        "$out/log.txt" || fail "no stub START-FAILED marker"
+    if grep -q 'HAPSIM-ENGINE-READY' "$out/log.txt"; then
+        fail "the stub start path emitted READY"
+    fi
     dir=$tmp/run/selftest
     for sub in data/param data/app data/bundles cache files storage/emulated/0 mnt/expand; do
         [ -d "$dir/$sub" ] || fail "missing instance dir $sub"
     done
     [ -L "$dir/sdcard" ] || fail "sdcard is not a symlink"
     [ -S "$dir/control.sock" ] || fail "control.sock is not a socket"
-    grep -qx 'const.hapsim=1' "$dir/data/param/persist.para" || fail "conf param did not override param_file"
-    grep -qx 'const.product.devicetype=phone' "$dir/data/param/persist.para" || fail "param_file was not seeded"
+    # persist.para is user state: the merged/derived set is not written back.
+    [ ! -e "$dir/data/param/persist.para" ] || fail "fresh run wrote persist.para"
     echo "ok: instance tree and param seeding"
 fi
+
+# User values in persist.para are the highest layer and must survive a run.
+user_persist=$(printf 'const.hapsim=user\nconst.product.devicetype=watch')
+printf '%s\n' "$user_persist" >"$tmp/run/selftest/data/param/persist.para"
+
+# --check must show persist.para winning over both the conf param and
+# param_file, and must not write anything back.
+expect_ok "$tmp/live.conf" --check
+grep -qx 'HAPSIM-ENGINE-PARAM const.hapsim=user' "$out/log.txt" \
+    || fail "persist.para did not win over the conf param in --check"
+grep -qx 'HAPSIM-ENGINE-PARAM const.product.devicetype=watch' "$out/log.txt" \
+    || fail "persist.para did not win over param_file in --check"
+
+set +e
+"$engine" "$tmp/live.conf" --bundle com.example --headless >"$out/log.txt" 2>&1
+persist_code=$?
+set -e
+if [ "$persist_code" -ne 2 ]; then
+    cat "$out/log.txt" >&2
+    fail "persist run: expected exit 2, got $persist_code"
+fi
+grep -qx 'engine: param const.hapsim=user' "$out/log.txt" \
+    || fail "persist.para did not win over the conf param"
+grep -qx 'engine: param const.product.devicetype=watch' "$out/log.txt" \
+    || fail "persist.para did not win over param_file"
+[ "$(cat "$tmp/run/selftest/data/param/persist.para")" = "$user_persist" ] \
+    || fail "the engine rewrote persist.para"
+if grep -q '^const.hapsim.instance=' "$tmp/run/selftest/data/param/persist.para"; then
+    fail "derived const.hapsim.instance leaked into persist.para"
+fi
+echo "ok: persist.para is user state and wins"
 
 # A live lock must refuse the second engine.  The lock is an flock, so hold
 # it from another process for the duration of the engine run.
@@ -99,6 +146,8 @@ fi
 # --fresh must not delete anything until the engine owns the lock.
 [ -e "$tmp/run/selftest/data/app/live-marker/keep" ] \
     || fail "--fresh deleted data of a live instance"
+[ "$(cat "$tmp/run/selftest/data/param/persist.para")" = "$user_persist" ] \
+    || fail "--fresh corrupted persist.para"
 
 [ "$status" -eq 0 ] && echo "HAPSIM-ENGINE-SELFTEST-OK"
 exit "$status"
