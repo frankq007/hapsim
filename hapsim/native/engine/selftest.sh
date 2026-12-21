@@ -172,5 +172,73 @@ fi
 [ "$(cat "$tmp/run/selftest/data/param/persist.para")" = "$user_persist" ] \
     || fail "--fresh corrupted persist.para"
 
+# Optional-symbol warning: build the runtime host engine (no
+# HAPSIM_NO_RUNTIME) and a stub ArkVM that exports only the two required
+# symbols.  Execute returns void, so without HasPendingException the engine
+# cannot see an uncaught bootstrap exception: it still exits 0 and prints
+# READY.  That silent success is the documented degradation, but it must be
+# visible on stderr and must never leak into the stdout event stream.
+cc=${CC:-cc}
+rt_engine=$out/hapsim_engine_runtime
+"$cc" -std=c11 -O2 -Wall -Wextra -Werror -I"$here" \
+    -o "$rt_engine" "$here/conf.c" "$here/launcher.c" -ldl || fail "runtime host engine build"
+stub_dir=$tmp/host/lib64/platformsdk
+mkdir -p "$stub_dir" "$tmp/sysroot/system/framework"
+cat >"$tmp/stub_runtime.c" <<'EOF'
+/* Minimal ArkVM stand-in: CreateJSVM + Execute only.  Everything else is
+ * deliberately absent so the launcher has to degrade and warn. */
+static int dummy_vm;
+void *stub_create(const void *option);
+void *stub_create(const void *option)
+    __asm__("_ZN5panda6JSNApi10CreateJSVMERKNS_13RuntimeOptionE");
+void *stub_create(const void *option)
+{
+    (void)option;
+    return &dummy_vm;
+}
+void stub_exec(void *vm, const unsigned char *buf, int size, const void *filename,
+               const void *entry, int needUpdate, void *data);
+void stub_exec(void *vm, const unsigned char *buf, int size, const void *filename,
+               const void *entry, int needUpdate, void *data)
+    __asm__("_ZN5panda6JSNApi7ExecuteEPNS_10ecmascript6EcmaVMEPKhiRKNSt3__h12basic_stringIcNS6_11char_traitsIcEENS6_9allocatorIcEEEESE_bPv");
+void stub_exec(void *vm, const unsigned char *buf, int size, const void *filename,
+               const void *entry, int needUpdate, void *data)
+{
+    (void)vm;
+    (void)buf;
+    (void)size;
+    (void)filename;
+    (void)entry;
+    (void)needUpdate;
+    (void)data;
+}
+EOF
+"$cc" -std=c11 -O2 -Wall -Wextra -Werror -shared -fPIC \
+    -o "$stub_dir/libark_jsruntime.so" "$tmp/stub_runtime.c" || fail "stub runtime build"
+# A panda abc: only the magic and a plausible size matter to the preflight.
+printf 'PANDA-stub-bootstrap-payload\n' >"$tmp/sysroot/system/framework/hapsim-bootstrap.abc"
+
+set +e
+"$rt_engine" "$tmp/live.conf" --bundle com.example --headless \
+    >"$out/warn-stdout.txt" 2>"$out/warn-stderr.txt"
+warn_code=$?
+set -e
+# This is the degradation's premise: a bootstrap that could have thrown still
+# reports success.  The test pins it so a future fix (making pending required)
+# has to update the documented expectation deliberately.
+[ "$warn_code" -eq 0 ] || fail "symbol-warning run: expected exit 0, got $warn_code"
+grep -q 'HAPSIM-ENGINE-READY ' "$out/warn-stdout.txt" \
+    || fail "symbol-warning run: no READY marker"
+grep -qx 'HAPSIM-WARN bootstrap-symbol-missing symbol=pending bootstrap-exception-undetectable' \
+    "$out/warn-stderr.txt" || fail "pending warning missing or wrong"
+for sym in enable print_ex clear_ex destroy; do
+    grep -q "^HAPSIM-WARN bootstrap-symbol-missing symbol=$sym " "$out/warn-stderr.txt" \
+        || fail "warning for missing optional symbol $sym"
+done
+if grep -q 'HAPSIM-WARN' "$out/warn-stdout.txt"; then
+    fail "symbol warning leaked into the stdout event stream"
+fi
+echo "ok: missing optional symbols warn on stderr without failing the run"
+
 [ "$status" -eq 0 ] && echo "HAPSIM-ENGINE-SELFTEST-OK"
 exit "$status"

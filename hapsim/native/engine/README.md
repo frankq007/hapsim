@@ -152,7 +152,7 @@ method is dispatched and no `ParamStore`/`BundleDb`/`AbilityHost`/
 context and checks the 53-entry table against a separate manifest, the
 placeholder range (9000–9099) against real ids, lookup by name and descriptor,
 and the sanitization of `samgr.register`/UNIMPL messages: C0/C1 controls and
-U+2028/U+2029 are stripped, and id/name tokens are capped at 64 characters
+U+2028/U+2029 are stripped, and id/name tokens are capped at 64 UTF-16 code units
 plus `...`.  `HAPSIM_SA_DEFINITION` is read only when explicitly set: an
 unreadable header fails the selftest, a readable one must match the checked-in
 fallback id set (missing/extra entries are reported), and an unset variable

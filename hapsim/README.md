@@ -78,6 +78,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 | control.sock 命令循环 | 未实现：只 `bind`，不 `listen`/`accept`/服务 | — |
 | `--headless` / `--window` 的窗口呈现 | 未实现；标志只写 `const.hapsim.headless` 并打印 `HAPSIM-WARN option-inert` | `p1.sh`（参数存在） |
 | GPU 渲染、宿主音频 | 未实现；`--renderer gpu` / `--audio host` exit 2（`HAPSIM-UNIMPL`） | `p1.sh` |
+| 退出码 1 | 已实现转发：bootstrap 执行期未捕获异常（`bootstrap-failed`），CLI 原样保留子进程退出码，不改号 | `cargo test`：`crates/hapsim-cli/tests/run_contract.rs` 的 `bootstrap_failure_exit_one_is_forwarded_verbatim`（fake engine）；production 路径是 `launcher.c` 的 `run_bootstrap` bootstrap-failed 分支，需 OHOS 构建/手工复现 |
 | 退出码 3 | 已实现：JSVM/运行时初始化失败（缺 JSNApi 符号、`CreateJSVM` 失败），是 exit 2 的诊断子码，agent 按“无法启动”处理；没有 Android 式 ANR | `p1.sh`（fake engine 断言 exit 3） |
 | HAP 预检/安装 | 未实现（P4）；`--hap` exit 2（`HAPSIM-UNIMPL`） | `p1.sh` |
 | AbilityRuntime / ArkUI / 首帧 / dump-views / 输入 | 未实现（P5–P8）；只有 P0.6 的离屏绘制 spike 证据 | `spikes/p06/` |
@@ -95,6 +96,12 @@ conf；config-only/dry-run 走 print-only）；`p1.sh` 的 held-lock 用例
 覆盖的是 engine 持锁后 `--fresh` 不删除活实例数据。
 
 ## P1–P3 快速验证
+
+前置：下面第一条 `run-all.sh` 的 P3 段需要本机已提取的镜像 sysroot。先跑
+`tools/image/extract_sysroot.py extract --images <模拟器镜像目录> --out .work/sysroot`
+（见下文「下一步」）；没提取又接受这个缺口时，用
+`HAPSIM_ALLOW_P3_SKIP=1 tests/integration/run-all.sh`——此时只打印
+`HAPSIM-P1-P3-SKIPPED` 并以 0 退出，不会打印 OK。
 
 ```bash
 tests/integration/run-all.sh       # cargo test + engine/boot selftest + P1/P2 + P3

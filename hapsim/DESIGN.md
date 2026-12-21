@@ -1245,7 +1245,7 @@ HAPSIM-RUN exit status= instance= conf= runtime= appStarted= bootstrapOnly= [rea
 
 | 码 | 语义 |
 |---:|---|
-| 0 | 正常结束/窗口关闭/`ctl quit`（P1–P3 控制面不可用，`ctl quit` 不是可用路径） |
+| 0 | 正常结束/窗口关闭/`ctl quit`（P1–P3 控制面不可用，`ctl quit` 不是可用路径）；**`exitCode=0` 也可能与 `runtime=unknown` 并存，那不是失败也不是干净成功的证明，见 §18.1 第 9 项** |
 | 1 | 应用崩溃（未捕获异常或致命信号） |
 | 2 | 无法启动（坏 HAP/坏 ABI（host 运行时初始化失败见 3）/API/无入口/安装失败/坏参数/无显示；host 构建无运行时也走这里） |
 | 3 | JSVM/运行时初始化失败（缺 JSNApi 符号、`CreateJSVM` 失败）；是 **2 的诊断子码**，agent 一律按“无法启动”处理 |
@@ -1302,13 +1302,13 @@ bootstrap 之前的失败都报 false。因此 P1–P3 成功时是
 | token | exit | 触发 |
 |---|---:|---|
 | `usage-error` | 2 | engine argv 用法错误/未知选项 |
-| `config-error` | 2 | conf 解析/缺键/变量错误、实例名非法、`instance` 在 conf 里重复（launcher.c:855）、`--instance`/`--bundle` 不匹配 |
+| `config-error` | 2 | conf 解析/缺键/变量错误、实例名非法、`instance` 在 conf 里重复（`main` 的 `conf_count(&conf, "instance") > 1` 检查）、`--instance`/`--bundle` 不匹配 |
 | `instance-locked` | 2 | 实例 `.lock` 的 flock 已被占用 |
 | `socket-error` | 2 | `control.sock` 路径过长、unlink/socket/bind 失败 |
 | `abc-missing` | 2 | `classpath_abc` 不存在或不可读 |
 | `abc-invalid` | 2 | `classpath_abc` 不是 panda abc |
 | `runtime-lib` | 2 | `dlopen(ark_lib)` 失败 |
-| `symbols` | 3 | ArkVM 缺 JSNApi 符号：launcher.c:681-687 查找 7 个 `panda::JSNApi` 符号（`CreateJSVM`、`Execute`、`HasPendingException`、`EnableUserUncaughtErrorHandler`、`PrintExceptionInfo`、`GetAndClearUncaughtException`、`DestroyJSVM`）；其中 `CreateJSVM`/`Execute` 必需，缺失即 exit 3，其余按可选能力降级 |
+| `symbols` | 3 | ArkVM 缺 JSNApi 符号：`run_bootstrap` 查找 7 个 `panda::JSNApi` 符号（`CreateJSVM`、`Execute`、`HasPendingException`、`EnableUserUncaughtErrorHandler`、`PrintExceptionInfo`、`GetAndClearUncaughtException`、`DestroyJSVM`）；其中 `CreateJSVM`/`Execute` 必需，缺失即 exit 3。其余按可选能力降级，但**降级不等于完整检测**：`pending`（`HasPendingException`）缺失时，bootstrap 抛出的未捕获异常不可检测（`Execute` 返回 void，engine 也不检查它的结果），engine 仍可能报 exit 0 + `reason=ok`；enable/print_ex/clear_ex/destroy 缺失同样缩小可观测性。缺任一可选符号时 engine 在 stderr 发 `HAPSIM-WARN bootstrap-symbol-missing symbol=<name> <consequence>`（至少含 `symbol=pending bootstrap-exception-undetectable`），不写 stdout，也不改变退出码 |
 | `jsvm-create` | 3 | `CreateJSVM` 返回空 |
 | `bootstrap-failed` | 1 | bootstrap 执行期未捕获异常 |
 | `runtime-stub` | 2 | host 构建无运行时 |
@@ -1698,7 +1698,7 @@ Want 参数（`--` 之后）：
 | P6 | ArkUI（`libace_compatible.z.so`）+ 离屏 surface + 首帧 | 最小页面渲染，`window-first-frame` 事件 |
 | P7 | 控制面 + dump-views + screenshot | JSON 树/PNG 可用；UI 线程一致 |
 | P8 | 输入 + IME | tap/key/text 能改变 UI 状态 |
-| P9 | 日志/事件/退出码/超时 | 0/2/3/124 可复现；3 是 2 的诊断子码（JSVM/运行时初始化失败）；1 仅 fake-engine 转发验证（production 的 launcher.c:745 路径需 OHOS 构建/spike 手工复现） |
+| P9 | 日志/事件/退出码/超时 | 0/2/3/124 可复现；3 是 2 的诊断子码（JSVM/运行时初始化失败）；1 仅 fake-engine 转发验证（production 的 `run_bootstrap` bootstrap-failed 分支需 OHOS 构建/spike 手工复现） |
 | P10 | hdc 兼容 + am + dumpsys | `hdc shell aa start`、`hdc install` |
 | P11 | 通知/权限/音频/网络/剪贴板 | 宿主桥接；deny-permissions 生效 |
 | P12 | 原生库 + NDK 垫片 + ElfFixup | x86_64 HAP 的 so 能 dlopen |
@@ -1912,3 +1912,7 @@ com.hapsim.fixture/
    （native shim/启动器）让声明的顺序真正生效。
 4. **exit 2 是否拆分**：P4 有了 HAP 预检/安装失败等更多原因后重新评估
    （例如安装失败与无法启动是否分码）。
+5. **可选 JSNApi 符号是否升为必需**：P5 前裁决 `pending`/`print_ex`/
+   `clear_ex` 是否与 `create`/`exec` 同级必需（缺失即报 `symbols` + exit 3）。
+   现状是缺失时只发 `HAPSIM-WARN` 并继续，代价是 bootstrap 异常可能被
+   报成 exit 0 + `reason=ok`（见 §7.13 退出码表的 `symbols` 行）。

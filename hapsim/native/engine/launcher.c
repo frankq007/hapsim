@@ -670,6 +670,17 @@ static unsigned char *read_file(const char *path, long *size)
     return buf;
 }
 
+/* Optional symbols keep the bootstrap running, but their absence narrows what
+ * the engine can observe.  HasPendingException is the important one: Execute
+ * returns void, so without it an uncaught exception is invisible and this
+ * process reports exit 0 + reason=ok for a bootstrap that actually failed.
+ * Say that on stderr; stdout is the machine-readable event stream. */
+static void warn_missing_bootstrap_symbol(const char *symbol, const char *consequence)
+{
+    fprintf(stderr, "HAPSIM-WARN bootstrap-symbol-missing symbol=%s %s\n", symbol,
+            consequence);
+}
+
 static int run_bootstrap(const char *ark_lib, const char *abc_path)
 {
     void *h = dlopen(ark_lib, RTLD_NOW | RTLD_GLOBAL);
@@ -690,6 +701,18 @@ static int run_bootstrap(const char *ark_lib, const char *abc_path)
         g_status.reason = "symbols";
         return 3;
     }
+    /* Optional capabilities: warn instead of failing, but name what is lost so
+     * "exit 0 + reason=ok" is not mistaken for a verified clean bootstrap. */
+    if (pending == NULL)
+        warn_missing_bootstrap_symbol("pending", "bootstrap-exception-undetectable");
+    if (enable == NULL)
+        warn_missing_bootstrap_symbol("enable", "uncaught-handler-unregistered");
+    if (print_ex == NULL)
+        warn_missing_bootstrap_symbol("print_ex", "exception-details-unavailable");
+    if (clear_ex == NULL)
+        warn_missing_bootstrap_symbol("clear_ex", "exception-not-cleared");
+    if (destroy == NULL)
+        warn_missing_bootstrap_symbol("destroy", "vm-not-destroyed");
 
     void *option = calloc(1, 64 * 1024);
     if (option == NULL)
