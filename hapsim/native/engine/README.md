@@ -35,9 +35,10 @@ Produced by `hapsim-launch` (`hapsim run --config-only`).
     separator;
   * `env`, `param_file` and `param` repeat the key, one entry each.
 * `${NAME}` is replaced by a `var.NAME` value; nested references are rejected.
-* `hapsim-launch` escapes CR/LF and other C0 controls in values as `\n`,
-  `\r`, `\xNN`, so a hostile bundle name cannot start a new `key = value`
-  line.  The engine does not unescape; it simply never sees a second line.
+* `hapsim-launch` escapes CR/LF and other C0 controls (except TAB) in values
+  as `\n`, `\r`, `\xNN`, so a hostile bundle name cannot start a new
+  `key = value` line.  The engine does not unescape; it simply never sees a
+  second line.
 
 Required keys: `var.H`, `var.SYSROOT`, `ark_lib`, `ui_lib`, `ability_lib`,
 `bundle_lib`, `window_lib`, `samgr_lib`, `instance_root`, `instance`, `env`,
@@ -51,7 +52,7 @@ A real run (`--check` off) creates:
 <instance_root>/<instance>/
 ├── launcher.conf         written by the CLI before exec (0600)
 ├── .lock                 flock(LOCK_EX|LOCK_NB), pid written, 0600; held for lifetime
-├── control.sock          bound + listening (P3 keeps it for lifetime; no accept)
+├── control.sock          bound only (P3 keeps it for lifetime; no listen/accept)
 ├── cache/ files/ mnt/expand/
 ├── data/{app,bundles,param}/
 ├── data/storage/el1/bundle/
@@ -60,11 +61,13 @@ A real run (`--check` off) creates:
 └── sdcard -> <instance>/storage/emulated/0   (absolute target)
 ```
 
-The instance directory itself is 0700; `.lock` and `launcher.conf` are
-0600.  `files/` and `mnt/expand/` are created but not written (no mount or
-path-mapping implementation); `data/log` and `storage/self/primary` are P4+.
-`persist.para` is user-created and user-owned: the engine only reads it, and
-neither sets nor checks its mode (0600 is not enforced; see DESIGN §18.2).
+The instance directory itself is 0700, and the engine tightens the data root
+and `run/` to 0700 as well.  `.lock`, `launcher.conf` and `control.sock` are
+0600.  At startup the engine also chmods every regular file already in
+`data/param` (including a user-maintained `persist.para`) to 0600; it still
+does not create or write `persist.para`.  `files/` and `mnt/expand/` are
+created but not written (no mount or path-mapping implementation);
+`data/log` and `storage/self/primary` are P4+.
 
 Param precedence (later wins): `system.para` → `hapsim.para` (both are the
 conf's `param_file` entries, in conf order) → `param` entries in
@@ -112,10 +115,11 @@ product conf.
   flock; `control.sock` is not consulted.
 * `control.sock` is unlinked and rebound after the lock.  Because the lock
   guarantees no other engine owns the instance, anything already at that
-  path is necessarily stale; there is no `connect()` probe.  `listen` uses
-  `SOMAXCONN`.
-* The socket is only bound and listening in P1–P3; there is no accept loop
-  and no command is served.
+  path is necessarily stale; there is no `connect()` probe.  P1–P3 only call
+  `bind` (mode 0600): they never call `listen`, never accept, and serve no
+  command, so a backlog is not applicable.
+* The socket is only bound in P1–P3; there is no listen/accept loop and no
+  command is served.
 
 ## Bootstrap (P3)
 
@@ -142,12 +146,25 @@ registry only; the real framework cannot reach them until the same-SONAME
 method is dispatched and no `ParamStore`/`BundleDb`/`AbilityHost`/
 `WindowHost` exists yet.
 
+`arkts/bootstrap/selftest.js` (Node) loads `bootstrap.js` in an isolated vm
+context and checks the 53-entry table against a separate manifest, the
+placeholder range (9000–9099) against real ids, lookup by name and descriptor,
+and the sanitization of `samgr.register`/UNIMPL messages: C0/C1 controls and
+U+2028/U+2029 are stripped, and id/name tokens are capped at 64 characters
+plus `...`.  `HAPSIM_SA_DEFINITION` is read only when explicitly set: an
+unreadable header fails the selftest, a readable one must match the checked-in
+fallback id set (missing/extra entries are reported), and an unset variable
+prints that the fallback is in use.  `run-all.sh` runs this after the engine
+selftest and exits 2 when no node is available.  `p3.sh` asserts
+`window_manager` by both `id=9000` and name.
+
 ## Usage
 
 ```bash
 ./build.sh && ./selftest.sh
 ./build-ohos.sh
 ../../arkts/bootstrap/build.sh
+node ../../arkts/bootstrap/selftest.js   # SA table/ids/message sanitizing
 ../../target/debug/hapsim run com.example.app --engine "$PWD/out/hapsim_engine" --headless
 ../../tests/integration/p3.sh        # image ArkVM + bootstrap, end to end
 # `--headless` is accepted but inert: it only sets const.hapsim.headless and
@@ -172,26 +189,44 @@ distinction between exit-2 causes is the token, not the exit code:
 until the bootstrap actually starts, so every pre-bootstrap failure reports
 false; a successful P1–P3 run reports `appStarted=false
 bootstrapOnly=true`.  The CLI normalizes a contradictory `appStarted=true
-bootstrapOnly=true` status to `runtime=unknown` with both booleans false.
-The CLI owns `--timeout` and kills only the direct child; process-group
-cleanup is P4.  The engine has no timeout or ANR path (hapsim targets
-OpenHarmony, not Android).
+bootstrapOnly=true` status to `runtime=unknown` with both booleans false and
+prints
+`HAPSIM-WARN status-contradictory instance=<instance> (appStarted=true with bootstrapOnly=true; status normalized to runtime=unknown appStarted=false bootstrapOnly=false)`
+on stderr (never in the JSON stdout document).
+
+A CLI-side fail-fast before spawn — unknown option, profile error, missing
+engine binary, or an explicit `--instance` on a live instance — has a different
+shape: it returns the JSON `error.code` (`usage|io|profile|config|unsupported`)
+and emits no engine event or fd 3 line.  The CLI owns `--timeout`, puts the
+engine in its own process group, and on expiry sends SIGTERM and then SIGKILL
+to the whole group before returning 124.  A `--timeout` above 365 days is a
+usage error (exit 2), never a silent "no timeout".
+
+`runtime=unknown` can coexist with any exit code, including 0; in that case
+`appStarted`, `bootstrapOnly` and `failureReason` are not trustworthy, and an
+agent must not infer that the app started.  A 124 timeout and a SIGKILL/abort
+do not run `atexit`, so those runs have no fd 3 status and normally no
+parseable `HAPSIM-ENGINE-` terminal line: the CLI reports `runtime=unknown`
+and synthesizes no reason.  The engine has no timeout or ANR path (hapsim
+targets OpenHarmony, not Android).
 
 On every exit path (including `hapsim_die`) the engine writes one
 `status runtime=<stub|arkvm|none> appStarted=<true|false>
 bootstrapOnly=<true|false> reason=<token>` line to a private fd 3 supplied
 by the CLI.  `--check` success uses `reason=config-check` and a successful
-bootstrap uses `reason=ok` (both exit 0); `engine-error` is only the
-structure's default initial value.  The CLI falls back to the last
-`HAPSIM-ENGINE-` stdout line and reports `runtime=unknown` if the engine
-died before reporting.
+bootstrap uses `reason=ok` (both exit 0); these are internal tokens, so the
+CLI does not put them in `failureReason` or append `reason=` to the
+`HAPSIM-RUN exit` event.  `engine-error` is only the structure's default
+initial value.  The CLI falls back to the last `HAPSIM-ENGINE-` stdout line
+and reports `runtime=unknown` when there is no fd 3 line and no parseable
+terminal event.
 
 ## Not yet (P4+)
 
 - self re-exec / signal cleanup (`HAPSIM_ENGINE_REEXEC`);
-- control loop on `control.sock` (the socket is bound and listening but not
-  served);
+- control loop on `control.sock` (the socket is bound but not listening,
+  accepting or served);
 - hilog ring buffer and timeout enforcement (the CLI owns the timeout and
-  kills the engine);
+  kills the engine's process group);
 - AbilityRuntime/ArkUI loading, HAP module records, input, screenshots;
 - native `libsamgr_proxy` / `libipc_single` shims.

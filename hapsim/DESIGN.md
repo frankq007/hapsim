@@ -293,8 +293,8 @@ trace_sa = off
    设置过的键，合并/派生结果**绝不回写**；全新实例没有 `persist.para`。
    `engine --check` 把合并表以 `HAPSIM-ENGINE-PARAM key=value` 打到
    stderr，便于验证；
-6. 绑定 `control.sock` 并 `listen`（P1–P3 只占位，不 accept/不服务命令；
-   存活判定是 `.lock` 的 flock，不是这个 socket）；
+6. 绑定 `control.sock`（只 `bind`，P1–P3 不 `listen`、不 accept、不服务
+   命令；存活判定是 `.lock` 的 flock，不是这个 socket）；
 7. 可选 `dlopen` `ark_lib` 并执行 `classpath_abc`（仅 OHOS 构建）。
    OHOS 版报告 `runtime=arkvm`；host 构建（`HAPSIM_NO_RUNTIME`）打印
    `HAPSIM-UNIMPL runtime-stub` 与
@@ -410,7 +410,8 @@ UIAbility.loadContent(page)
 ### Step 10 — 控制面与退出
 
 - `control.sock` 命令由 `ControlServer` 在 UI 线程执行（P1–P3 不可用）；
-- `--timeout` 到点由 CLI 杀 engine → 124（只杀直接子进程；进程组留到 P4）；
+- `--timeout` 到点由 CLI 杀掉 engine 的整个进程组（SIGTERM，短暂宽限后
+  SIGKILL）→ 124；
 - 未捕获异常/ArkVM crash → exit 1；
 - `ctl quit` → finish 所有 ability → exit 0（控制面未实现前不可用）；
 - 预检/安装/启动失败 → exit 2；
@@ -455,7 +456,7 @@ hapsim/
 │   ├── param/                         param store（host）
 │   └── inspector/                     ArkUI 树导出 NAPI
 ├── arkts/
-│   ├── bootstrap/                     com.hapsim.Bootstrap
+│   ├── bootstrap/                     com.hapsim.Bootstrap（bootstrap.js + selftest.js）
 │   ├── fakesa/                        伪 SA 实现
 │   ├── ability-host/                  AbilityRuntime 宿主钩子
 │   ├── bundle-host/                   BundleDb/HapInstaller
@@ -490,7 +491,7 @@ hapsim/
     └── fixtures/                      最小 HAP
 ```
 
-**P1–P3 已落地（2026-12-21，commit 110e356）**：
+**P1–P3 已落地（2026-12-21；docs at batch J commit，code/self-check at 5daf094 + 106d2a9 (batch K)）**：
 `crates/hapsim-{dscore,profile,plan,launch,run,cli}` 六个 crate、
 `native/engine/`（conf 解析、实例/param、host/OHOS 双构建）、
 `arkts/bootstrap/`（53 个注册项：2 个手写 SA + 51 个空壳）、
@@ -557,7 +558,7 @@ hapsim/                                总大小目标 ≤ 900 MB
 ~/.hapsim/run/<instance>/
 ├── launcher.conf                           （CLI 生成并写入，0600）
 ├── .lock                                   （flock 持有 + PID，0600；退出自动释放）
-├── control.sock                            （bind + listen；P1–P3 不 accept）
+├── control.sock                            （bind；P1–P3 不 listen/accept）
 ├── cache/
 ├── files/                                  （创建，不写入）
 ├── data/
@@ -572,9 +573,11 @@ hapsim/                                总大小目标 ≤ 900 MB
 └── mnt/expand/                             （创建，不写入；无挂载实现）
 ```
 
-实例目录本身是 0700；`.lock` 与 `launcher.conf` 是 0600。`persist.para`
-不在 engine 启动时创建，也不由 engine 写入（见 §7.10）；它由用户维护，
-engine 只读，既不设置也不校验其文件模式（**不强制 0600**，见 §18.2）。
+实例目录本身是 0700；data root、`run/` 与实例目录都收紧到 0700；`.lock`、
+`launcher.conf`、`control.sock` 是 0600。`persist.para` 不在 engine 启动时
+创建，也不由 engine 写入（见 §7.10）；它由用户维护，engine 只读，但会把
+`data/param` 下已存在的常规文件（含 `persist.para`）收紧为 0600（见 §18.1
+第 7 项）。
 
 设计目标里还有 `data/bundles/<bundle>/<module>-<hash>/base.hap`、
 `data/app/<bundle>-<hash>/lib/x86_64/*.so`、`data/app/el2/...`、
@@ -586,11 +589,13 @@ engine 只读，既不设置也不校验其文件模式（**不强制 0600**，�
 绝对路径），方向与设备一致；早先设计稿里“`storage/emulated/0` 指向
 `../sdcard`”的写法作废。
 
-**`--fresh` 的顺序**：CLI 只探测 `.lock` 的 flock、写 `launcher.conf`、
-spawn engine；删除应用数据的是 engine，且发生在它取得 `.lock` 的 flock
-之后。因此第二个启动（或并发的 `--fresh`）看到活锁时以 exit 2 退出，
-不会删除活实例的数据。清理范围是 `data/app`、`data/storage` 整棵树、
-`cache`；`data/bundles`、`data/param/persist.para`、`files`、`mnt`、
+**`--fresh` 的顺序**：CLI 先探测 `.lock` 的 flock；不存活时再以非阻塞
+flock 持有整个 launcher.conf 写路径（关闭 probe→write 的 TOCTOU），写完后
+释放并 spawn engine。删除应用数据的是 engine，且发生在它取得 `.lock` 的
+flock 之后。因此第二个启动（或并发的 `--fresh`）看到活锁时，launch 以
+exit 2 退出，不会删除活实例的数据；config-only/dry-run 只打印。清理范围是
+`data/app`、`data/storage` 整棵树、`cache`；`data/bundles`、
+`data/param/persist.para`、`files`、`mnt`、
 `storage/emulated/0`/`sdcard` 保留。全新实例没有 `persist.para`。
 
 与 apksim 的差异：
@@ -631,19 +636,21 @@ CLI 设计要点：
 - 所有失败给可操作建议；
 - `--instance` 缺省为 bundleName；若同名实例正在运行，则自动派生
   `<bundleName>-2`、`-3`…（避免共享 launcher.conf/control.sock/.lock）；
-  显式 `--instance` 指向存活实例则直接报错，不派生；
+  显式 `--instance` 不派生：launch 模式指向存活实例时 exit 2，
+  `--config-only`/`--dry-run` 只打印、exit 0，且绝不覆盖存活实例的
+  launcher.conf；
 - 非 `--json`：engine 事件写 stdout，engine 日志写 stderr；
   `--json`：engine 事件与所有诊断写 stderr，stdout 只有最终 JSON；
-- `launcher.conf` 的值会转义 CR/LF 与其它 C0 控制字符为 `\n`/`\r`/
-  `\xNN`，防止 bundle 名等外部输入注入新的 `key = value` 行；engine
-  不做反转义，只是永远看不到第二行。
+- `launcher.conf` 的值会转义 CR/LF 与其它 C0（TAB 除外）控制字符为
+  `\n`/`\r`/`\xNN`，防止 bundle 名等外部输入注入新的 `key = value` 行；
+  engine 不做反转义，只是永远看不到第二行。
 
 ### 7.2 C++ engine
 
 | 模块 | 职责 |
 |---|---|
 | `launcher.c` | 配置解析、实例创建、参数灌入、运行时 dlopen、ArkVM 创建、Bootstrap 调用（P1–P3 为 C；presenter/runtime-shim 接 C++ ABI 时再拆分） |
-| `controlLoop` | Unix socket、命令转发、响应回写（P7 目标；P1–P3 只 bind+listen，不 accept） |
+| `controlLoop` | Unix socket、命令转发、响应回写（P7 目标；P1–P3 只 bind，不 listen/accept） |
 | `logbuf` | hilog 环形缓冲（默认 2 万行）、crash report、`logcat` 请求（P4+） |
 | `presenter` | 离屏 CPU 帧（Rosen 录制 + Skia 回放，P0.6 已验证）、输入、剪贴板、vsync；窗口后端可选（SDL2 需 musl 交叉编译） |
 | `runtime-shim` | 对宿主 OpenHarmony 库的 ABI 适配（不同 SDK 版本符号可能变化） |
@@ -843,8 +850,12 @@ engine、native shim 与伪 SA 的薄层；Previewer/AbilitySimulator 保留为
 - **51 个空壳 stub**：只有 `queryInterface` 和逐方法返回 `UNIMPL` 的
   `call`；id 落在保留区间 9000–9099，永远 `stub:true`。
 
+调用方提供的 id/name/method 会进入日志与事件行，所以先经
+`sanitizeToken`：去掉 C0/C1 控制字符（含 CR/LF）与 U+2028/U+2029，并截到
+64 字符后追加 `...`；`samgr.register` 的错误消息也走同一函数。
+
 上表“2 个手写 + 51 个空壳”就是当前实现，SA 集合是**按需增长**的，不是
-固定的 53 项契约（见 §18）。
+固定的 53 项契约（见 §18.1 第 2 项）。
 
 ### 7.5 伪 System Ability（核心）
 
@@ -892,9 +903,19 @@ P3 的 bootstrap 注册表共 53 项，分两类：
   事件名是 `HAPSIM-SA-HANDWRITTEN-OK`，不是 `...-REAL-OK`。
 
 51 个 stub 的占位 id **不是** OpenHarmony id，只是 P3 占位；等对应 SA 真正
-实现时再换成真实 id（见 §18 开放问题）。stub 的 `queryInterface` 接受
+实现时再换成真实 id（见 §18.2 第 1 项）。stub 的 `queryInterface` 接受
 name 或合成描述符 `hapsim.stub.<name>`，`call` 逐方法返回 UNIMPL；
-`HAPSIM-SA-CAPS real=2 stub=51` 汇总两者。
+`HAPSIM-SA-CAPS real=2 stub=51` 汇总两者。`p3.sh` 对 `window_manager`
+同时断言 `id=9000` 与 `name=window_manager`，防止占位 id 漂移。
+
+**bootstrap selftest（batch I）**：`arkts/bootstrap/selftest.js` 用 Node
+在独立 vm context 里加载 `bootstrap.js`，对照独立 manifest 校验 53 项、
+占位 id 范围与真实 id 不相交、stub 可按 name/描述符查询，并覆盖
+`samgr.register`/UNIMPL 消息的净化与截断。`HAPSIM_SA_DEFINITION` 只在
+显式设置时读取：显式但不可读 = 失败；可读时它的 id 集合必须与内置
+fallback 表完全一致（缺失/多余分别报告）；未设置时打印使用 fallback。
+`tests/integration/run-all.sh` 在 engine selftest 之后运行它，找不到 node
+时 exit 2。
 
 `--trace-sa`、`capabilities`、native `SendRequest` trace 都尚未实现；
 它们属于 P4+ 的观测面。
@@ -1097,8 +1118,9 @@ interface WindowState {
   键）；非 `const.*` 的用户键与上述两个 product 键仍可覆盖；
 - `persist.para` 只保存**用户显式设置过**的键，合并结果与派生值绝不回写；
   全新实例没有该文件。这样用户覆盖不会被下一次启动的派生值冲掉；
-  engine 只读该文件，不创建、不写入、不 chmod（文件模式不由 engine
-  强制，见 §18.2）；
+  engine 只读该文件，不创建、不写入；启动时会把它在 `data/param` 下看到
+  的常规文件（含 `persist.para`）收紧为 0600，但不会替用户创建文件
+  （见 §18.1 第 7 项）；
 - `engine --check` 不建实例、不写任何文件，把合并表以
   `HAPSIM-ENGINE-PARAM key=value` 打到 stderr，用于验证层序；
 - `ro.*` 只读语义在 persist 层已实现（见上）；运行期写入失败/忽略与
@@ -1157,9 +1179,10 @@ quit
 - 输出统一 UTF-8，JSON 使用稳定 schema。
 
 **P1–P3 现状**：上面的协议与命令集尚未实现。engine 只对
-`control.sock` 执行 `bind` + `listen`，为将来的 P7 控制循环占位；
-**没有 accept、没有 command loop**，也不分发任何命令。实例存活判定
-完全靠 `.lock` 的 `flock`（非阻塞探测），与这个 socket 无关。
+`control.sock` 只执行 `bind`（0600），为将来的 P7 控制循环占位；
+P1–P3 **不调用 `listen`、没有 accept、没有 command loop**，也不分发任何
+命令。实例存活判定完全靠 `.lock` 的 `flock`（非阻塞探测），与这个 socket
+无关。
 `hapsim ctl` 等子命令不存在，因此控制面在 P1–P3 不可用，`ctl quit`
 也不是可用的退出路径（§7.13 的 exit 0 行据此标注）。
 
@@ -1238,9 +1261,14 @@ CLI 优先读这一行（读到 EOF 后最多再等 500 ms）；没收到时才�
 stdout 里**以 `HAPSIM-ENGINE-` 开头的最后一行**，普通应用输出永远不被
 扫描。`runtime` 只接受 `stub|arkvm|none`，布尔值只接受字面量
 `true|false`；任何一项不合法，整行作废并返回 `runtime=unknown`
-（`appStarted=false`、`bootstrapOnly=false`）。**`unknown` 表示 engine
-在报告终态前就死了**（崩溃、被信号杀死、或 fd 3 未接通），不是“没有
-运行时”。
+（`appStarted=false`、`bootstrapOnly=false`）。**`unknown` 表示 CLI 没有
+拿到可信终态**（engine 在报告前死亡、被信号杀死、fd 3 未接通，或状态行
+不合法），不是“没有运行时”。`runtime=unknown` 可与任意 `exitCode`（包括
+0）并存；此时 `appStarted`/`bootstrapOnly`/`failureReason` 都不可信，
+调用方不得据此推断应用已启动。`--timeout` 的 124 与被 SIGKILL/abort
+终止的 engine 不执行 atexit，没有 fd 3 终态行；回退扫描通常也没有可解析
+的 `HAPSIM-ENGINE-` 终态行，所以这些运行报告 `runtime=unknown`，CLI 也
+不会为 124 合成 reason。
 
 进入 runtime/bootstrap 之后：成功只发 `HAPSIM-ENGINE-READY ...
 runtime=<...> appStarted=<...> bootstrapOnly=<...>`，不发 START-FAILED。
@@ -1281,16 +1309,23 @@ bootstrap 之前的失败都报 false。因此 P1–P3 成功时是
 | `internal-error` | 2 | OOM、getcwd、mkdir/chmod/unlink/lstat/opendir/rmdir/truncate/write、意外 flock 等内部失败 |
 
 `--check` 成功的 fd 3 状态用 `config-check`，bootstrap 成功的用 `ok`
-（两者都是 exit 0，不发 START-FAILED）。`engine-error` 只是状态结构的
-默认初值，正常运行不应出现。
+（两者都是 exit 0，不发 START-FAILED）。这两个是**内部** token：成功运行
+中 CLI 不把它们写进 `failureReason`，也不在 `HAPSIM-RUN exit` 事件里追加
+`reason=`。`engine-error` 只是状态结构的默认初值，正常运行不应出现。
 
 **事件与输出的界**：单行事件上限 64 KiB，engine stdout 总捕获上限 8 MiB。
 触顶时截断并在 stderr/stdout 事件流里发一条可见的
-`HAPSIM-EVENT-TRUNCATED stream=stdout limit=line|total cap=<n>`，不会
-无限增长内存。`--timeout` 到点只 `kill` **直接子进程**（engine），
-不杀进程组；进程组清理是 P4 的工作。若 `--timeout` 大到无法表示成
-deadline（`Instant::checked_add` 溢出），CLI 退回“无超时地等待”，
-不会溢出或回绕。
+`HAPSIM-EVENT-TRUNCATED stream=stdout limit=line|total cap=<n>`。总捕获
+上限只停止**存储**，不停止 tee：之后的事件仍逐行送达（终态 START-FAILED
+不会丢）。截断标记与截断通知自身以换行结束，后续事件和 `HAPSIM-RUN
+exit` 因此各占一行，不会被黏连。
+
+`--timeout` 到点时 CLI 把 engine 放进自己的进程组（spawn 时
+`process_group(0)`），先向整组发 SIGTERM，短暂宽限后再发 SIGKILL，避免
+孙进程存活；然后返回 124。`--timeout` 上限为 365 天（31536000 秒），
+更大的值在参数解析阶段就是 usage error（exit 2），不会被静默当成“无
+超时”；上限内的值按毫秒取整（0 也按 1 ms 看门狗处理），spawn 前若
+deadline 仍无法表示则报错，绝不关闭看门狗。
 
 **P1–P3 现状**：上面列出的生命周期事件都还没有发射。实际可见的
 engine 行是：`HAPSIM-ENGINE-CONFIG-OK`（`--check`，stdout）、
@@ -1298,16 +1333,28 @@ engine 行是：`HAPSIM-ENGINE-CONFIG-OK`（`--check`，stdout）、
 `HAPSIM-ENGINE-READY` 或 `HAPSIM-ENGINE-START-FAILED`、
 `HAPSIM-BOOTSTRAP-OK`、`HAPSIM-SA-HANDWRITTEN-OK`、
 `HAPSIM-SA-STUB-OK`、`HAPSIM-SA-CAPS`、`HAPSIM-SA-QUERY-OK`、
-`HAPSIM-BOOTSTRAP-DONE`。launch 模式结尾由 CLI 追加
+`HAPSIM-BOOTSTRAP-DONE`。CLI 还会向 stderr 打印
+`HAPSIM-WARN option-inert headless|window`，以及在 fd 3 状态行
+自相矛盾时打印
+`HAPSIM-WARN status-contradictory instance=<instance> (appStarted=true with bootstrapOnly=true; status normalized to runtime=unknown appStarted=false bootstrapOnly=false)`
+（`--json` 下同样只到 stderr，绝不进 JSON 文档）。launch 模式结尾由 CLI
+追加
 `HAPSIM-RUN exit status=<code> instance=... conf=... runtime=...
-appStarted=... bootstrapOnly=...`（engine 报告 reason 时追加
-`reason=<token>`：成功为 `ok`，失败为失败 token；非 `--json` 写 stdout；
-`--json` 写 stderr，stdout 仍只有 JSON 文档，退出码同时出现在文档的
-`exitCode`）。host 构建报告
+appStarted=... bootstrapOnly=...`（engine 报告失败 reason 时追加
+`reason=<token>`；成功运行不追加，fd 3 内部仍可能是 `ok`/`config-check`；
+非 `--json` 写 stdout，`--json` 写 stderr，stdout 仍只有 JSON 文档，退出码
+同时出现在文档的 `exitCode`）。host 构建报告
 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub`
 并以 exit 2 结束；OHOS 构建成功报告 `runtime=arkvm appStarted=false
 bootstrapOnly=true`；config-only/dry-run 的 JSON 文档报告
 `runtime="none"`、`appStarted=false bootstrapOnly=false`。
+
+**CLI 侧 fail-fast 与 engine 受控失败的形状不同**：engine 的受控致命路径
+发 `HAPSIM-ENGINE-START-FAILED ... reason=<token>` 并写 fd 3 状态行；
+CLI 在 spawn 之前就失败的情况（未知选项、profile 解析、engine 文件
+不存在、显式 `--instance` 指向存活实例等）只返回 `--json` 的
+`error.code`（`usage|io|profile|config|unsupported`），没有 engine 事件，
+也没有 fd 3 状态。
 
 **`--json` 契约**：成功时 stdout 恰好一个 JSON 文档，顶层
 `schemaVersion=1`。错误时也是恰好一个文档：
@@ -1317,20 +1364,22 @@ bootstrapOnly=true`；config-only/dry-run 的 JSON 文档报告
 run 文档在计划字段之外含 `mode`、`exitCode`、`instanceRunning`、
 `launcherConfWritten`、`launcherConf`（实例存活且未写时为 `null`）、
 `runtime`、`appStarted`、`bootstrapOnly`、`failureReason`（engine 报告的
-`reason=` token，即使成功也可能是 `ok`；未报告时为 `null`）、`engine`、
-`engineArgs`，launch 模式
-再加 `engineStdout`，config-only（或活实例未写）再加 `launcherConfText`。
+失败 `reason=` token；成功运行的内部 `ok`/`config-check` 不出现，没有
+失败时为 `null`）、`engine`、`engineArgs`，launch 模式
+再加 `engineStdout`，config-only/dry-run（或活实例未写）再加
+`launcherConfText`。
 
-**两类 exit 2 的区分**：不能只看退出码，要看 `reason=`。host/sysroot 的
+**三类 exit 2 的区分**：不能只看退出码，要看 `reason=`。host/sysroot 的
 runtime stub 一定伴随 `runtime=stub appStarted=false bootstrapOnly=false
 reason=runtime-stub` 与 START-FAILED；conf/usage/lock/socket 等失败发生在
 runtime 选定之前，`runtime=none`，`reason` 为 `config-error`、
 `usage-error`、`instance-locked`、`socket-error` 或 `internal-error`；
 abc 预检失败已进入 `runtime=arkvm`，`reason` 为 `abc-missing`/
 `abc-invalid`/`runtime-lib`。exit 3 的 `symbols`/`jsvm-create` 与 exit 1
-的 `bootstrap-failed` 同样带 reason。`runtime=unknown` 仍只表示 engine
-在报告终态前就死了（崩溃、被信号杀死或 fd 3 未接通）。是否拆分独立
-退出码，留到 P4 重新评估（见 §18）。
+的 `bootstrap-failed` 同样带 reason。`runtime=unknown` 表示 CLI 没有
+拿到可信终态（engine 在报告前死亡/被信号杀死/fd 3 未接通，或状态行不
+合法），且可与任意退出码（包括 0）并存，此时所有状态字段都不可信。
+是否拆分独立退出码，留到 P4 重新评估（见 §18.2 第 4 项）。
 
 ---
 
@@ -1369,7 +1418,7 @@ hapsim version
 |---|---|
 | `--profile NAME\|FILE` | phone（默认）/phone-small/foldable/tablet/tv/wear/car/2in1/JSON |
 | `--device-type TYPE` | phone/tablet/2in1/tv/wear/car |
-| `--instance NAME` | 数据沙箱 `~/.hapsim/run/NAME`。省略时用 bundleName；若该名已被运行中的实例占用，则派生 `<bundleName>-2`、`-3`…，避免多个实例争用同一 launcher.conf/control.sock/.lock |
+| `--instance NAME` | 数据沙箱 `~/.hapsim/run/NAME`。省略时用 bundleName；若该名已被运行中的实例占用，则派生 `<bundleName>-2`、`-3`…，避免多个实例争用同一 launcher.conf/control.sock/.lock。显式给出时不派生：launch 对存活实例 exit 2，`--config-only`/`--dry-run` 只打印、exit 0 |
 | `--hap FILE` | P4 前拒绝：exit 2（`HAPSIM-UNIMPL hap-preflight`） |
 | `--fresh` | 只清 `data/app`、`data/storage`、`cache`；保留 `data/bundles`、`data/param/persist.para` 与外部存储（`files`、`mnt`、`storage/emulated/0`、`sdcard` 链接） |
 | `--headless` / `--window` | 无窗口/强制窗口（P1–P3 接受但 inert：只设 `const.hapsim.headless`，发 `HAPSIM-WARN option-inert`） |
@@ -1403,13 +1452,15 @@ CLI 会以 unknown option 或 `HAPSIM-UNIMPL` 拒绝（exit 2）。
 `--config-only` / `--dry-run` 落在**存活实例**上时是“只打印”模式：绝不
 覆盖该实例的 `launcher.conf`，人类可读输出注明 `instance is running`。
 落在非存活实例上时照常写入并打印。这是有意行为，不是失败（退出码 0）。
-这是一处 **breaking change**：`--config-only --json` 的 `launcherConf`
-从“总是字符串”变成**可能为 `null`**，消费者必须处理 `null`（conf 文本
-仍在 `launcherConfText`）；JSON 文档用 `instanceRunning` /
+这是一处 **breaking change**：`--config-only --json` 与 `--dry-run --json`
+的 `launcherConf` 从“总是字符串”变成**可能为 `null`**，消费者必须处理
+`null`（conf 文本仍在 `launcherConfText`）；JSON 文档用 `instanceRunning` /
 `launcherConfWritten` 表达状态，不把提示文字塞进 JSON。
 
-`--timeout` 到点只杀 engine 这个直接子进程，不杀进程组（进程组清理是 P4
-的工作）。超大且无法表示成 deadline 的值会退回“无超时等待”，不会溢出。
+CLI 写 launcher.conf 前会先探测再持有实例 flock，写完才释放并 spawn
+engine，因此 probe→write 之间没有 TOCTOU。`--timeout` 到点时 CLI 杀掉
+engine 的整个进程组并返回 124；上限 365 天，更大的值是 usage error
+（exit 2），不会静默变成“无超时”。
 
 Want 参数（`--` 之后）：
 
@@ -1526,8 +1577,8 @@ Want 参数（`--` 之后）：
     "notifications": "partial"
   },
   "fakeSAs": [
-    { "id": 401, "name": "window_manager", "level": "hand-written", "methods": 42 },
-    { "id": 999, "name": "example_stub", "level": "empty", "methods": 0 }
+    { "id": 401, "name": "bundle_manager", "level": "hand-written", "methods": 42 },
+    { "id": 9000, "name": "window_manager", "level": "empty", "methods": 0 }
   ],
   "unsupported": [
     { "feature": "arm64 native libraries", "reason": "host ABI is x86_64" },
@@ -1809,8 +1860,17 @@ com.hapsim.fixture/
 6. **stub 仍 exit 2**：host 无运行时构建以 exit 2 结束，并带
    `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub`
    与 START-FAILED；用这些字段（尤其 `reason=`）与启动前的配置错误区分；
-   是否把两类 exit 2 拆成独立码，P4 再评估。理由：“什么都没启动”绝不能
-   被当成正常退出；P1–P3 还没有足够的第二类 exit 2 来支撑新码。
+   是否把这三类 exit 2（`runtime=stub|none|arkvm`）拆成独立码，P4 再
+   评估。理由：“什么都没启动”绝不能被当成正常退出；P1–P3 已有三类，但
+   仍用 `reason=` 区分，暂不需要新码。
+7. **沙箱权限**：实例目录、data root 与 `run/` 为 0700；`.lock`、
+   `launcher.conf`、`control.sock` 为 0600；engine 启动时把 `data/param`
+   下已存在的常规文件（含用户维护的 `persist.para`）收紧为 0600。engine
+   仍不创建、不写入 `persist.para`。理由：参数可能含用户数据，沙箱应与
+   实例目录同为私有；不替用户创建文件则保持“persist 是用户状态”。
+8. **超时进程组**：`--timeout` 在 spawn 时把 engine 放进独立进程组，到点
+   先 SIGTERM 整组、短暂宽限后 SIGKILL 整组；孙进程不会因父进程退出而
+   残留。
 
 ### 18.2 仍未决
 
@@ -1823,8 +1883,3 @@ com.hapsim.fixture/
    （native shim/启动器）让声明的顺序真正生效。
 4. **exit 2 是否拆分**：P4 有了 HAP 预检/安装失败等更多原因后重新评估
    （例如安装失败与无法启动是否分码）。
-5. **进程组清理**：`--timeout` 目前只杀直接子进程，P4 改为杀整个进程组，
-   避免孙进程泄漏。
-6. **`persist.para` 文件模式**：engine 只读该文件，不创建、不写入、也不
-   chmod，所以 0600 没有被强制；是否在读取时要求/收紧为用户私有模式，
-   待定（当前文档按“不强制”描述）。

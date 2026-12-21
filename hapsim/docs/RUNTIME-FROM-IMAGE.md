@@ -1,7 +1,7 @@
 # 用模拟器镜像的 so 作为 hapsim 运行时
 
 > 状态：P0 + P0.5 已验证；P0.6 离屏 ArkUI 首帧已验证；P3 bootstrap
-> 自检通过（2026-12-21，commit 110e356）
+> 自检通过（2026-12-21；docs at batch J commit，code/self-check at 5daf094 + 106d2a9 (batch K)）
 > 结论：**可以。** 不需要 DevEco 预览器，直接使用 HarmonyOS 7.0.1
 > 模拟器镜像里的 x86_64 运行时，就能在普通 Linux/WSL2 内核上创建 ArkTS VM
 > 并执行 `.abc`。
@@ -372,7 +372,7 @@ SDK 自带的 libc++ 命名空间是 `std::__n1`，与镜像不兼容，所以
 再分发许可；在此之前，DIST 只记录 manifest 的版本与 SHA-256，由安装步骤
 从用户本地镜像提取。这一点优先于“可分发”的目标表述。
 
-**P3 现状（2026-12-21，commit 110e356）**：`native/engine` 的 OHOS 构建
+**P3 现状（2026-12-21；docs at batch J commit，code/self-check at 5daf094 + 106d2a9 (batch K)）**：`native/engine` 的 OHOS 构建
 复用了本文的 JSNApi ABI（`Execute` + 24 字节 `std::__h::string`），执行
 `arkts/bootstrap` 编译出的 `hapsim-bootstrap.abc`，注册并查询 53 个注册
 项。ArkTS 侧只有 `Bootstrap`/`SamgrHost`/`FakeSAs`。其中 2 个是手写 SA
@@ -381,7 +381,10 @@ SDK 自带的 libc++ 命名空间是 `std::__n1`，与镜像不兼容，所以
 头文件），语义化方法名、registry-local、**不是 wire-compatible**；
 其余 51 个是占位 id 9000–9099 的空壳 stub。手写 SA 只能在 bootstrap
 注册表里按真实 id/name 找到，真实 framework 要等 P5 的同 SONAME native
-shim 才能调到（事件名 `HAPSIM-SA-HANDWRITTEN-OK`）。它还没有加载
+shim 才能调到（事件名 `HAPSIM-SA-HANDWRITTEN-OK`）。
+`arkts/bootstrap/selftest.js` 另行校验 53 项注册表、9000–9099 占位 id
+与真实 id 不相交、`window_manager` 的 `id=9000`/name，以及
+register/UNIMPL 消息的净化。它还没有加载
 AbilityRuntime/ArkUI，因此真实 HAP 页面仍停在 P0.5 的记录执行阶段。
 
 ## 8. 下一步
