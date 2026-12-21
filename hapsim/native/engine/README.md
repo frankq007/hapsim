@@ -35,11 +35,13 @@ Produced by `hapsim-launch` (`hapsim run --config-only`).
     separator;
   * `env`, `param_file` and `param` repeat the key, one entry each.
 * `${NAME}` is replaced by a `var.NAME` value; nested references are rejected.
+* `hapsim-launch` escapes CR/LF and other C0 controls in values as `\n`,
+  `\r`, `\xNN`, so a hostile bundle name cannot start a new `key = value`
+  line.  The engine does not unescape; it simply never sees a second line.
 
 Required keys: `var.H`, `var.SYSROOT`, `ark_lib`, `ui_lib`, `ability_lib`,
 `bundle_lib`, `window_lib`, `samgr_lib`, `instance_root`, `instance`, `env`,
-`classpath_abc`, `main_module`, `main_function`, `param_file`, `param`,
-`anr_timeout_ms`.
+`classpath_abc`, `main_module`, `main_function`, `param_file`, `param`.
 
 ## Instance and params (P1)
 
@@ -47,42 +49,61 @@ A real run (`--check` off) creates:
 
 ```
 <instance_root>/<instance>/
-├── launcher.conf         written by the CLI before exec
-├── .lock                 flock(LOCK_EX|LOCK_NB), pid written; held for lifetime
-├── control.sock          bound + listening Unix socket (P3 keeps it for lifetime)
+├── launcher.conf         written by the CLI before exec (0600)
+├── .lock                 flock(LOCK_EX|LOCK_NB), pid written, 0600; held for lifetime
+├── control.sock          bound + listening (P3 keeps it for lifetime; no accept)
 ├── cache/ files/ mnt/expand/
 ├── data/{app,bundles,param}/
-├── storage/emulated/0/
-└── sdcard -> storage/emulated/0
+├── data/storage/el1/bundle/
+├── data/storage/el2/base/
+├── storage/emulated/0/   real directory
+└── sdcard -> <instance>/storage/emulated/0   (absolute target)
 ```
 
-Param precedence (later wins): `data/param/persist.para` → each `param_file`
-→ `param` entries in launcher.conf.  The merged table is written back to
-`data/param/persist.para`; `engine: param K=V` lines mirror it.
+The instance directory itself is 0700; `.lock` and `launcher.conf` are
+0600.  `files/` and `mnt/expand/` are created but not written (no mount or
+path-mapping implementation); `data/log` and `storage/self/primary` are P4+.
+
+Param precedence (later wins): `system.para` → `hapsim.para` (both are the
+conf's `param_file` entries, in conf order) → `param` entries in
+launcher.conf → `data/param/persist.para`.  **`persist.para` is highest**;
+it holds only keys the user set, and the merged/derived table is **never
+written back** (a fresh instance has no `persist.para`).  `engine: param
+K=V` lines mirror the merged table; `--check` prints it as
+`HAPSIM-ENGINE-PARAM K=V` on stderr without touching the instance.
 
 `--fresh` is executed by the engine, not the CLI.  After `flock` succeeds
-(and before params are seeded or the socket is bound) the engine removes
+(and before any subdirectory is created, params are seeded, or the socket is
+bound) the engine removes
 `data/app`, `data/storage` and `cache`; `data/bundles`,
 `data/param/persist.para` and the external-storage tree survive.  A live lock
 is refused first, so a second start never deletes a live instance's data.
 
-The `env` entries in launcher.conf are **printed only**; the engine does not
-call `setenv`.  The caller must set `LD_LIBRARY_PATH` itself (the P3 test
-does), otherwise the OHOS build cannot find the image libraries.
+The `env` entries in launcher.conf are **printed only**; the engine handles
+them with `conf_require`/`conf_count`/`conf_print` and never calls
+`setenv`/`putenv`.  Keep the **conf-declared order** separate from the
+**path that actually takes effect at runtime**: the caller must set
+`LD_LIBRARY_PATH` itself (the P3 test does), otherwise the OHOS build
+cannot find the image libraries.  The full 18-entry order comes from
+`docs/RUNTIME-FROM-IMAGE.md` §2.1 (no `ndk`).  `p3.sh` only overlays
+`lib64/ndk/libffrt.so` into a temporary `lib64/` when the dev sysroot lacks
+`lib64/libffrt.so`; a real image ships it in `lib64` and the branch does not
+trigger.  That is test-environment-only, not a reason for `ndk` in the
+product conf.
 
 ## Locking and the control socket
 
-* The instance directory tree is created first; `.lock` is then opened and
-  `flock(LOCK_EX|LOCK_NB)` taken **before params are seeded and before the
-  socket is bound**.  The fd is never closed, so the kernel releases the lock
-  when the process exits (a crash cannot leave a stale lock).  A second
-  engine exits 2 with the pid read from `.lock`.  The `--fresh` reset runs
-  immediately after the lock is taken, so it can never touch a live
-  instance's data.
-* `control.sock` is bound after the lock.  On `EADDRINUSE` the engine first
-  `connect()`s to the path: a live listener makes it exit 2; a dead socket
-  (`ECONNREFUSED`/`ENOENT`/`ENOTSOCK`) is unlinked and rebound.  `listen`
-  uses `SOMAXCONN`.
+* The instance directory itself is created first; `.lock` is then opened and
+  `flock(LOCK_EX|LOCK_NB)` taken **before any subdirectory is created, params
+  are seeded, the socket is bound, or `--fresh` deletes anything**.  The fd
+  is never closed, so the kernel releases the lock when the process exits (a
+  crash cannot leave a stale lock).  A second engine exits 2 with the pid
+  read from `.lock`.  The CLI's liveness probe is the same non-blocking
+  flock; `control.sock` is not consulted.
+* `control.sock` is unlinked and rebound after the lock.  Because the lock
+  guarantees no other engine owns the instance, anything already at that
+  path is necessarily stale; there is no `connect()` probe.  `listen` uses
+  `SOMAXCONN`.
 * The socket is only bound and listening in P1–P3; there is no accept loop
   and no command is served.
 
@@ -93,15 +114,23 @@ does), otherwise the OHOS build cannot find the image libraries.
 through `panda::JSNApi::Execute` and the abc:
 
 1. installs `globalThis.samgr` (`SamgrHost.install`);
-2. registers 53 fake SAs (`FakeSAs.install`), **all of them stubs**, each
-   exposing only `queryInterface` and an `UNIMPL` `call`;
-3. queries every SA and prints
-   `HAPSIM-BOOTSTRAP-OK sas=53` / `HAPSIM-SA-QUERY-OK count=53`.
+2. registers 53 entries (`FakeSAs.install`): **2 hand-written SAs** —
+   `ability_manager` (real id 180, descriptor `ohos.aafwk.AbilityManager`)
+   and `bundle_manager` (401, `ohos.appexecfwk.BundleMgr`) — plus **51
+   stubs** with placeholder ids 9000–9099, always `stub:true` and exposing
+   only `queryInterface` and an `UNIMPL` `call`;
+3. queries every entry and prints
+   `HAPSIM-BOOTSTRAP-OK sas=53` / `HAPSIM-SA-QUERY-OK count=53`, plus
+   `HAPSIM-SA-HANDWRITTEN-OK id=180 ...` / `id=401 ...`,
+   `HAPSIM-SA-STUB-OK id=9000 ...` and `HAPSIM-SA-CAPS real=2 stub=51`.
 
-This is the ArkTS-side registry only; no framework method is dispatched and
-no `ParamStore`/`BundleDb`/`AbilityHost`/`WindowHost` exists yet.  The
-same-SONAME `libsamgr_proxy` / `libipc_single` native shims (needed to
-intercept framework calls) remain a P5 item.
+The hand-written SAs are semantic and registry-local: their method names are
+shims for this registry, **not wire-compatible**, and they are only findable
+by real id/name inside the bootstrap registry.  This is the ArkTS-side
+registry only; the real framework cannot reach them until the same-SONAME
+`libsamgr_proxy` / `libipc_single` native shims exist (P5).  No framework
+method is dispatched and no `ParamStore`/`BundleDb`/`AbilityHost`/
+`WindowHost` exists yet.
 
 ## Usage
 
@@ -117,18 +146,29 @@ intercept framework calls) remain a P5 item.
 
 Exit codes: `0` ok (config check, or a successful OHOS launch), `1` uncaught
 ArkTS exception, `2` config/usage error **or any live run of the host
-(no-runtime) build, which cannot start an app**, `3` JSVM creation/symbol
-failure.  The host build prints `HAPSIM-UNIMPL runtime-stub` on stderr and
-`HAPSIM-ENGINE-READY ... runtime=stub appStarted=false` on stdout before
-exiting 2.  The CLI owns `--timeout` and reports `124` after killing the
-engine; the engine itself has no timeout or ANR path.
+(no-runtime) build, which cannot start an app**, `3` JSVM/runtime-init
+failure (missing JSNApi symbols or `CreateJSVM` failure), a diagnostic
+subcode of `2`, `124` from the CLI's `--timeout`.  The host build prints
+`HAPSIM-UNIMPL runtime-stub` on stderr and
+`HAPSIM-ENGINE-START-FAILED ... runtime=stub appStarted=false
+bootstrapOnly=true reason=runtime-stub` on stdout before exiting 2 (never
+`READY`).  The distinction from a plain config exit 2 is those fields plus
+the START-FAILED line.  The CLI owns `--timeout` and kills only the direct
+child; process-group cleanup is P4.  The engine has no timeout or ANR path
+(hapsim targets OpenHarmony, not Android).
+
+On every exit path (including `hapsim_die`) the engine writes one
+`status runtime=<stub|arkvm|none> appStarted=<true|false>
+bootstrapOnly=<true|false> reason=<token>` line to a private fd 3 supplied
+by the CLI; the CLI falls back to the last `HAPSIM-ENGINE-` stdout line and
+reports `runtime=unknown` if the engine died before reporting.
 
 ## Not yet (P4+)
 
 - self re-exec / signal cleanup (`HAPSIM_ENGINE_REEXEC`);
 - control loop on `control.sock` (the socket is bound and listening but not
   served);
-- hilog ring buffer, ANR watchdog, timeout enforcement (the CLI owns the
-  timeout and kills the engine);
+- hilog ring buffer and timeout enforcement (the CLI owns the timeout and
+  kills the engine);
 - AbilityRuntime/ArkUI loading, HAP module records, input, screenshots;
 - native `libsamgr_proxy` / `libipc_single` shims.

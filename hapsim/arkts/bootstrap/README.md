@@ -3,10 +3,17 @@
 The first ArkTS program `hapsim_engine` runs (P3).
 
 - `bootstrap.js` — plain JS (an IIFE, no exported `main`) compiled by SDK
-  `es2abc`; installs `globalThis.samgr` (SamgrHost), registers 53 fake SAs,
-  queries every one.  All 53 are empty stubs: `queryInterface` answers and
-  `call` returns `{code: -1, message: "UNIMPL <name>.<method>"}`.  There is
-  no `ParamStore`, `BundleDb`, `AbilityHost`, `WindowHost` or `AppRunner`.
+  `es2abc`; installs `globalThis.samgr` (SamgrHost), registers 53 entries,
+  queries every one.  **2 are hand-written SAs**: `ability_manager` (real id
+  180, descriptor `ohos.aafwk.AbilityManager`) and `bundle_manager` (401,
+  `ohos.appexecfwk.BundleMgr`), with semantic method names that are
+  **not wire-compatible** and are registry-local (framework-reachable only
+  after the P5 native shim).  The **51 stubs** use placeholder ids
+  9000–9099 (disjoint from real `system_ability_definition.h` constants),
+  are always `stub:true`, answer `queryInterface`, and return
+  `{code: -1, message: "UNIMPL <name>.<method>"}` from `call`.  There is no
+  `ParamStore`, `BundleDb`, `AbilityHost`, `WindowHost` or `AppRunner`.
+  The hand-written event is `HAPSIM-SA-HANDWRITTEN-OK` (not `...-REAL-OK`).
 - `build.sh [OUT]` — compiles to
   `.work/sysroot/system/framework/hapsim-bootstrap.abc` by default.
 
@@ -14,6 +21,10 @@ Expected output on the image runtime:
 
 ```
 HAPSIM-BOOTSTRAP-OK sas=53
+HAPSIM-SA-HANDWRITTEN-OK id=180 name=ability_manager scope=registry-local methods="semantic hand-written, not wire-compatible"
+HAPSIM-SA-HANDWRITTEN-OK id=401 name=bundle_manager scope=registry-local methods="semantic hand-written, not wire-compatible"
+HAPSIM-SA-STUB-OK id=9000 name=window_manager scope=registry-local
+HAPSIM-SA-CAPS real=2 stub=51 scope=registry-local methods="semantic hand-written, not wire-compatible"
 HAPSIM-SA-QUERY-OK count=53
 HAPSIM-BOOTSTRAP-DONE
 ```
