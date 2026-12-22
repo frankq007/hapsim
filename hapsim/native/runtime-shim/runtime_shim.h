@@ -1,0 +1,56 @@
+/*
+ * hapsim runtime-shim — the only place that knows the ArkVM JSNApi ABI.
+ *
+ * P1-P3 executed classpath_abc as a script (JSNApi::Execute).  P4 takes the
+ * entry contract from launcher.conf instead: the abc is a merged module, its
+ * record is named after main_module (`.` -> `/`, wrapped in `@bundle:`), and
+ * main_function names the export to call with one string[] argument.
+ *
+ * The record instantiation, export lookup, callability check and the call
+ * itself are all sealed in here.  launcher.c only passes strings and maps the
+ * result code to a reason token (DESIGN §7.3, §7.13).
+ */
+#ifndef HAPSIM_RUNTIME_SHIM_H
+#define HAPSIM_RUNTIME_SHIM_H
+
+/* One argv element, verbatim.  No concatenation, escaping or reordering
+ * happens here: argv[argc] is passed to main as a JS string[] in order. */
+typedef struct {
+    const char *ark_lib;
+    const char *classpath_abc;
+    const char *main_module;
+    const char *main_function;
+    const char *const *argv;
+    int argc;
+    const char *instance_dir;
+} HapsimRuntimeConfig;
+
+typedef enum {
+    /* The module and export were found, main() ran, and
+     * HasPendingException was available to prove no exception is pending. */
+    HAPSIM_RUNTIME_OK = 0,
+    /* main() ran but success cannot be proven because HasPendingException
+     * is missing.  The caller must report bootstrap-unverified, never ok. */
+    HAPSIM_RUNTIME_UNVERIFIED,
+    /* The module was instantiated but main() raised (or module execution
+     * failed).  bootstrapOnly is true: the bootstrap did start. */
+    HAPSIM_RUNTIME_BOOTSTRAP_FAILED,
+    /* The module record or the named export does not exist, or the export is
+     * not callable.  bootstrapOnly stays false: main() never started. */
+    HAPSIM_RUNTIME_ENTRY_MISSING,
+    /* Pre-bootstrap runtime failures.  bootstrapOnly stays false. */
+    HAPSIM_RUNTIME_LIB,
+    HAPSIM_RUNTIME_SYMBOLS,
+    HAPSIM_RUNTIME_JSVM,
+    HAPSIM_RUNTIME_ABC_MISSING,
+    HAPSIM_RUNTIME_ABC_INVALID
+} HapsimRuntimeResult;
+
+/* Returns a HapsimRuntimeResult.  Diagnostics go to stderr; stdout is the
+ * engine's machine-readable event stream. */
+HapsimRuntimeResult hapsim_runtime_start(const HapsimRuntimeConfig *config);
+
+/* True when the result means main() actually began (bootstrapOnly). */
+int hapsim_runtime_started(HapsimRuntimeResult result);
+
+#endif /* HAPSIM_RUNTIME_SHIM_H */

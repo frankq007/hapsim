@@ -1,7 +1,7 @@
 # 用模拟器镜像的 so 作为 hapsim 运行时
 
 > 状态：P0 + P0.5 已验证；P0.6 离屏 ArkUI 首帧已验证；P3 bootstrap
-> 自检通过（2026-12-21；docs at batch J commit，code/self-check at 5daf094 + 106d2a9 (batch K)）
+> 自检通过；P4 的 `main_module`/`main_function` 入口调用已验证（2026-12-22）
 > 结论：**可以。** 不需要 DevEco 预览器，直接使用 HarmonyOS 7.0.1
 > 模拟器镜像里的 x86_64 运行时，就能在普通 Linux/WSL2 内核上创建 ArkTS VM
 > 并执行 `.abc`。
@@ -255,6 +255,43 @@ layout 结果；真实 `@Entry` 页面首帧仍要等 P5/P6 的 ArkNativeEngine 
 `./spikes/p06/spike.sh libruntime`、`./spikes/p06/spike.sh arkui`、
 `./spikes/p06/selftest.sh`。
 
+## 4.7 P4：engine 调用 `main_module` / `main_function`（已验证）
+
+`native/engine` 的 runtime 构建把 `classpath_abc`、`main_module`、
+`main_function` 与 Bootstrap argv 交给 `native/runtime-shim`。该层是仓内
+**唯一**直接使用 ArkVM ABI 的代码；engine 只看到
+`HapsimRuntimeConfig` / `HapsimRuntimeResult`。调用链（全部 mangled 符号
+已用 `nm -D` 核实）：
+
+```
+dlopen(ark_lib)
+CreateJSVM(RuntimeOption{})                      # 零值 64 KiB buffer
+EnableUserUncaughtErrorHandler(vm)               # 可选，缺失只 WARN
+ExecuteModuleBufferSecure(vm, abc, size, ohmUrl, true, NULL)
+GetExportObjectFromOhmUrl(vm, ohmUrl, main_function)
+JSValueRef::IsFunction(vm, entry)                # 缺失/非函数 -> entry-missing
+StringRef::NewFromUtf8(vm, argv[i], -1)          # 每个元素一个 StringRef
+ArrayRef::New(vm, argc)
+ArrayRef::SetValueAt(vm, array, i, str)
+FunctionRef::Call(vm, entry, entry, {array}, 1)  # 单个 string[] 实参
+HasPendingException(vm)                          # 缺失 -> unverified
+```
+
+记录的对应关系：`main_module` 的 `.` 换成 `/` 就是 abc 记录名，ohm URL 为
+`@bundle:` + 该记录名。bootstrap 用
+`es2abc --module --merge-abc --record-name com/hapsim/Bootstrap` 编译，
+因此 launcher.conf 的 `main_module = com.hapsim.Bootstrap` 解析为
+`@bundle:com/hapsim/Bootstrap`，`main_function = main` 命中
+`export function main(args)`。`SetAssetPath` 未使用：它要求设备端
+`/data/storage/el1/bundle/` 路径（§4.5、§5.1），而 engine 的
+ExecuteModuleBufferSecure 路线不需要它。
+
+**已知限制（诚实记录）**：本镜像的 `GetExportObjectFromOhmUrl` 对不存在的
+具名导出也返回可调用的模块对象（§6 表），所以真镜像上无法证明“导出缺失”。
+`bootstrap-entry-missing` 的判定与验收由 `native/engine/tests/stub_runtime.c`
+（可注入 `HAPSIM_STUB_ENTRY_MISSING` / `HAPSIM_STUB_ENTRY_NOT_FUNCTION`）
+覆盖；真镜像只保证正常入口与 `main` 抛异常两条路径。
+
 ## 5. 逆向到的 ABI（HarmonyOS 7.0.0 x86_64）
 
 ### 5.1 入口
@@ -382,7 +419,7 @@ SDK 自带的 libc++ 命名空间是 `std::__n1`，与镜像不兼容，所以
 | `DestroyJSVM` | ✅ |
 | `SetAssetPath` 设备路径校验（`ValidateAbcPath`） | ✅（P0.5） |
 | `@bundle:` 记录执行 HAP `ets/modules.abc` | ✅（P0.5；fixture 干净通过；真实 HAP 执行到入口后因缺少全局而 exit 1） |
-| `GetExportObjectFromOhmUrl` 取导出 | ⚠️ 调用可用，但对缺失名字也返回模块对象，不能证明具名导出存在 |
+| `GetExportObjectFromOhmUrl` 取导出 | ⚠️ 调用可用，但对缺失名字也返回模块对象，不能证明具名导出存在（P4 的 entry-missing 只在 fake VM 上可证，见 §4.7） |
 | 未捕获异常 → exit 1 | ✅（需先 `EnableUserUncaughtErrorHandler`，否则顶层 throw 被默认处理器吞掉） |
 | 非法/空 abc → exit 2（预检 header） | ✅（P0；magic 合法但结构损坏的 abc 仍可能在 runtime 内 abort） |
 | `dlopen(libruntime.z.so)`（完整闭包） | ✅（P0.6；`RTLD_LAZY`，导出符号可解析） |
@@ -419,8 +456,7 @@ SDK 自带的 libc++ 命名空间是 `std::__n1`，与镜像不兼容，所以
 从用户本地镜像提取。这一点优先于“可分发”的目标表述。
 
 **P3 现状（2026-12-21；docs at batch J commit，code/self-check at 5daf094 + 106d2a9 (batch K)）**：`native/engine` 的 OHOS 构建
-复用了本文的 JSNApi ABI（`Execute` + 24 字节 `std::__h::string`），执行
-`arkts/bootstrap` 编译出的 `hapsim-bootstrap.abc`，注册并查询 53 个注册
+执行 `arkts/bootstrap` 编译出的 `hapsim-bootstrap.abc`，注册并查询 53 个注册
 项。ArkTS 侧只有 `Bootstrap`/`SamgrHost`/`FakeSAs`。其中 2 个是手写 SA
 （`ability_manager`=180、`bundle_manager`=401，描述符
 `ohos.aafwk.AbilityManager` / `ohos.appexecfwk.BundleMgr` 取自真实接口
@@ -432,6 +468,15 @@ shim 才能调到（事件名 `HAPSIM-SA-HANDWRITTEN-OK`）。
 与真实 id 不相交、`window_manager` 的 `id=9000`/name，以及
 register/UNIMPL 消息的净化。它还没有加载
 AbilityRuntime/ArkUI，因此真实 HAP 页面仍停在 P0.5 的记录执行阶段。
+
+**P4 现状（2026-12-22）**：engine 的 runtime 构建不再用 `Execute` 跑
+脚本，而是按 launcher.conf 的 `main_module`/`main_function` 调用
+`com.hapsim.Bootstrap.main(args)`（§4.7）。`bootstrap.js` 已改成
+ES module（`export function main`），编译时 `--merge-abc` 且记录名为
+`com/hapsim/Bootstrap`。argv 逐元素原样传入；成功事件为
+`HAPSIM-BOOTSTRAP-OK` + fd 3 `reason=ok appStarted=false
+bootstrapOnly=true`（方案 A；B/C 只需改 engine 的
+`emit_bootstrap_success` 一处加文档/测试）。
 
 ## 8. 下一步
 

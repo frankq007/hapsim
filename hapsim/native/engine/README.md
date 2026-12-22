@@ -1,4 +1,4 @@
-# native/engine — P1–P3 engine
+# native/engine — P1–P4 engine
 
 `hapsim_engine` is the process that hosts ArkVM, the fake SystemAbility
 registry and (later) ArkUI inside one address space.  It is built three ways
@@ -7,20 +7,26 @@ from the same sources:
 | binary | build | runtime |
 |---|---|---|
 | `out/hapsim_engine` | host `cc -DHAPSIM_NO_RUNTIME` | config check, instance tree, param seeding; a live run reports `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` and exits 2 (cannot start) |
-| `out/hapsim_engine_ohos` | OHOS clang + image musl loader | additionally `dlopen`s `libark_jsruntime.so` and executes `classpath_abc` (the bootstrap) |
-| `out/hapsim_engine_runtime` | host `cc` without `-DHAPSIM_NO_RUNTIME` | built only by `selftest.sh`; runs the `#ifndef HAPSIM_NO_RUNTIME` `run_bootstrap` path against a stub ArkVM so the missing-symbol WARNs and the `bootstrap-unverified` degradation are covered |
+| `out/hapsim_engine_ohos` | OHOS clang + image musl loader | additionally calls `com.hapsim.Bootstrap.main(args)` through `native/runtime-shim` |
+| `out/hapsim_engine_runtime` | host `cc` without `-DHAPSIM_NO_RUNTIME` | built only by `selftest.sh`; runs the same P4 entry path against a fake ArkVM so the argv contract, entry-missing/failed mapping and the missing-symbol WARNs are covered |
 
 ```
 native/engine/
 ├── conf.c / conf.h       launcher.conf parser, ${H}/${SYSROOT}, required keys
-├── launcher.c            argv, instance dirs/lock/control.sock, params, ArkVM
+├── launcher.c            argv, instance dirs/lock/control.sock, params,
+│                         Bootstrap argv, runtime result -> reason/exit
 ├── build.sh              host build (config + instance + params)
-├── build-ohos.sh         image-runtime build (adds ArkVM bootstrap)
-├── selftest.sh           config, instance, param, lock, missing-symbol cases
+├── build-ohos.sh         image-runtime build (runtime-shim + ArkVM)
+├── selftest.sh           config, instance, param, lock, entry/argv, failures
 ├── tests/launcher.conf   fixture
-├── tests/stub_runtime.c  stub ArkVM exporting CreateJSVM + Execute (with
-│                         -DHAPSIM_STUB_HAS_PENDING: + HasPendingException)
+├── tests/stub_runtime.c  fake ArkVM: required symbols + argv trace file,
+│                         fault injection (-DHAPSIM_STUB_HAS_PENDING adds
+│                         HasPendingException for the verified path)
 └── out/                  build output (gitignored)
+
+native/runtime-shim/
+├── runtime_shim.h        HapsimRuntimeConfig / result codes
+└── runtime_shim.c        the only ArkVM JSNApi ABI user
 ```
 
 ## launcher.conf format
@@ -46,6 +52,10 @@ Produced by `hapsim-launch` (`hapsim run --config-only`).
 Required keys: `var.H`, `var.SYSROOT`, `ark_lib`, `ui_lib`, `ability_lib`,
 `bundle_lib`, `window_lib`, `samgr_lib`, `instance_root`, `instance`, `env`,
 `classpath_abc`, `main_module`, `main_function`, `param_file`, `param`.
+`bundle`, `module`, `ability` and `hap` are optional.  From P4 on,
+`main_module`/`main_function` are not just copied: an empty value is
+`config-error`/exit 2 exactly like a missing one, and a non-empty pair drives
+the module/export lookup described below.
 
 ## Instance and params (P1)
 
@@ -138,11 +148,62 @@ product conf.
 * The socket is only bound in P1–P3; there is no listen/accept loop and no
   command is served.
 
-## Bootstrap (P3)
+## Bootstrap entry and argv (P4)
 
-`arkts/bootstrap/bootstrap.js` is compiled by SDK `es2abc` into
-`<sysroot>/system/framework/hapsim-bootstrap.abc`.  The OHOS engine loads it
-through `panda::JSNApi::Execute` and the abc:
+The runtime build no longer executes `classpath_abc` as a script.  It hands
+`classpath_abc`, `main_module`, `main_function` and the Bootstrap argv to
+`native/runtime-shim` (`HapsimRuntimeConfig` / `hapsim_runtime_start`).  That
+layer `dlopen`s `ark_lib`, instantiates the merged module with
+`ExecuteModuleBufferSecure`, looks up the export with
+`GetExportObjectFromOhmUrl`, checks `JSValueRef::IsFunction`, builds one
+`ArrayRef` of `StringRef`s and calls `FunctionRef::Call` with a single
+`string[]` argument.  The module record is `main_module` with `.` mapped to
+`/` (`com.hapsim.Bootstrap` -> `com/hapsim/Bootstrap`, ohm URL
+`@bundle:com/hapsim/Bootstrap`); the exact symbols are listed in
+`docs/RUNTIME-FROM-IMAGE.md`.
+
+Bootstrap argv, one element per slot, never concatenated/escaped/reordered:
+
+```
+argv[0] = bundle name (opt->bundle, else launcher.conf bundle; never the host HAP path)
+"--instance", <launcher.conf instance>
+"--module",   <opt->module, else launcher.conf module, else "">
+["--ability", <opt->ability>]      (the pair is omitted when --ability is absent)
+["--headless"]
+"--"                               (always, even with no want params)
+for each want, in engine-argv order: <--ps|--pi|--pb|--psn|--pp>, <key>, <value>
+```
+
+`selftest.sh` makes the fake ArkVM write one element per line to
+`HAPSIM_STUB_TRACE_FILE`, so the entry name and the argv array (including an
+empty element and the trailing `--`) are asserted verbatim.
+
+Result mapping:
+
+| runtime result | fd 3 / exit |
+|---|---|
+| verified success | `reason=ok`, `appStarted=false bootstrapOnly=true`, `HAPSIM-BOOTSTRAP-OK` |
+| `HasPendingException` missing | `reason=bootstrap-unverified`, same booleans, no `BOOTSTRAP-OK`, exit 0 |
+| module/export missing or not callable | `reason=bootstrap-entry-missing`, `bootstrapOnly=false`, exit 2, no READY |
+| uncaught exception in `main` (or module execution false) | `reason=bootstrap-failed`, `bootstrapOnly=true`, exit 1 |
+
+The success event is emitted by one function (`emit_bootstrap_success`).
+Plan A is implemented now: `HAPSIM-BOOTSTRAP-OK` + `reason=ok` is the success
+event and `appStarted` stays false.  If the owner chooses B
+(`HAPSIM-APP-STARTED`, appStarted=false) or C (appStarted=true), only that
+function plus docs/tests change.
+
+The host (`HAPSIM_NO_RUNTIME`) build stays honest: it never resolves the entry
+or fakes a run.  It reports `runtime=stub appStarted=false bootstrapOnly=false
+reason=runtime-stub` and exits 2.
+
+## Bootstrap registry (P3)
+
+`arkts/bootstrap/bootstrap.js` is compiled by SDK `es2abc` as a merged module
+(`--merge-abc`, record `com/hapsim/Bootstrap`) into
+`<sysroot>/system/framework/hapsim-bootstrap.abc`.  The engine reaches it via
+the P4 entry path above (`ExecuteModuleBufferSecure` + `GetExportObjectFromOhmUrl`
++ `Call`), and `export function main(args)` does:
 
 1. installs `globalThis.samgr` (`SamgrHost.install`);
 2. registers 53 entries (`FakeSAs.install`): **2 hand-written SAs** —
@@ -194,7 +255,9 @@ bootstrap; **or** a bootstrap that could not be verified —
 `Execute` returning false (`reason=bootstrap-failed`), `2` config/usage error
 **or any live run of the host (no-runtime) build, which cannot start an app**,
 `3` JSVM/runtime-init failure (`reason=symbols` or `jsvm-create`), a diagnostic
-subcode of `2`, `124` from the CLI's `--timeout`.  The host build prints
+subcode of `2`, `124` from the CLI's `--timeout`.  A missing/non-callable
+module export is `bootstrap-entry-missing` (exit 2, `bootstrapOnly=false`); an
+exception in `main` is `bootstrap-failed` (exit 1).  The host build prints
 `HAPSIM-UNIMPL runtime-stub` on stderr and
 `HAPSIM-ENGINE-START-FAILED ... runtime=stub appStarted=false
 bootstrapOnly=false reason=runtime-stub` on stdout before exiting 2 (never
@@ -203,8 +266,9 @@ usage — emits the same START-FAILED event with a reason token, so the
 distinction between exit-2 causes is the token, not the exit code:
 `usage-error`, `config-error`, `instance-locked`, `socket-error`,
 `abc-missing`, `abc-invalid`, `runtime-lib`, `runtime-stub`,
-`fresh-partial`, `internal-error` (all exit 2), `symbols`/`jsvm-create` (exit 3),
-`bootstrap-failed` (exit 1), and `bootstrap-unverified` (exit 0).  A verified
+`bootstrap-entry-missing`, `fresh-partial`, `internal-error` (all exit 2),
+`symbols`/`jsvm-create` (exit 3), `bootstrap-failed` (exit 1), and
+`bootstrap-unverified` (exit 0).  A verified
 bootstrap (`reason=ok`, `HAPSIM-BOOTSTRAP-OK`) requires
 `HasPendingException` to be present; when that optional symbol is missing the
 engine cannot prove success, so it prints the WARN, omits
@@ -212,9 +276,9 @@ engine cannot prove success, so it prints the WARN, omits
 `appStarted=false bootstrapOnly=true` while still exiting 0.  Exit 0 therefore
 means only that the process ended normally, not that the bootstrap succeeded.
 `bootstrapOnly` is a fact: it stays false
-until the bootstrap actually starts, so every pre-bootstrap failure reports
-false; a successful P1–P3 run reports `appStarted=false
-bootstrapOnly=true`.  The CLI normalizes a contradictory `appStarted=true
+until the bootstrap actually starts, so every pre-bootstrap failure (including
+`bootstrap-entry-missing`) reports false; a successful P4 run reports
+`appStarted=false bootstrapOnly=true`.  The CLI normalizes a contradictory `appStarted=true
 bootstrapOnly=true` status to `runtime=unknown` with both booleans false and
 prints
 `HAPSIM-WARN status-contradictory instance=<instance> (appStarted=true with bootstrapOnly=true; status normalized to runtime=unknown appStarted=false bootstrapOnly=false)`
@@ -250,7 +314,7 @@ initial value.  The CLI falls back to the last `HAPSIM-ENGINE-` stdout line
 and reports `runtime=unknown` when there is no fd 3 line and no parseable
 terminal event.
 
-## Not yet (P4+)
+## Not yet (P5+)
 
 - self re-exec / signal cleanup (`HAPSIM_ENGINE_REEXEC`);
 - control loop on `control.sock` (the socket is bound but not listening,

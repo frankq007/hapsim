@@ -42,7 +42,7 @@
 #include <unistd.h>
 
 #ifndef HAPSIM_NO_RUNTIME
-#include <dlfcn.h>
+#include "../runtime-shim/runtime_shim.h"
 #endif
 
 static const char *g_instance = NULL;
@@ -769,197 +769,17 @@ static void print_params(const ParamMap *params)
                 params->items[i].value);
 }
 
-/* ------------------------------------------------------------------ */
-/* optional ArkVM bootstrap                                           */
-
-#ifndef HAPSIM_NO_RUNTIME
-typedef void *(*CreateJSVM)(const void *option);
-/* The real symbol returns bool (see docs/RUNTIME-FROM-IMAGE.md §5.1): true
- * means the executor reported success, false means it reported a failure.
- * It cannot replace HasPendingException: false does not say whether the
- * failure was an uncaught JS exception, and it carries no exception details. */
-typedef bool (*ExecBuffer)(void *vm, const unsigned char *buf, int size,
-                           const void *entry, const void *filename,
-                           int needUpdate, void *data);
-typedef int (*HasPendingFn)(const void *vm);
-typedef void (*EnableUncaughtFn)(void *vm);
-typedef void (*PrintExceptionFn)(const void *vm);
-typedef void *(*GetAndClearFn)(const void *vm);
-typedef void (*DestroyJSVM)(void *vm);
-
-#define SYM_CREATE "_ZN5panda6JSNApi10CreateJSVMERKNS_13RuntimeOptionE"
-#define SYM_EXEC                                                                     \
-    "_ZN5panda6JSNApi7ExecuteEPNS_10ecmascript6EcmaVMEPKhiRKNSt3__h12basic_stringIcNS6_11char_traitsIcEENS6_9allocatorIcEEEESE_bPv"
-#define SYM_PENDING "_ZN5panda6JSNApi19HasPendingExceptionEPKNS_10ecmascript6EcmaVME"
-#define SYM_ENABLE_UNCAUGHT                                                          \
-    "_ZN5panda6JSNApi30EnableUserUncaughtErrorHandlerEPNS_10ecmascript6EcmaVME"
-#define SYM_PRINTEX "_ZN5panda6JSNApi18PrintExceptionInfoEPKNS_10ecmascript6EcmaVME"
-#define SYM_CLEAREX                                                                  \
-    "_ZN5panda6JSNApi28GetAndClearUncaughtExceptionEPKNS_10ecmascript6EcmaVME"
-#define SYM_DESTROY "_ZN5panda6JSNApi11DestroyJSVMEPNS_10ecmascript6EcmaVME"
-
-typedef struct {
-    unsigned char b[24];
-} hstr;
-
-static void hstr_init(hstr *s, const char *str)
-{
-    size_t n = strlen(str);
-    memset(s, 0, sizeof(*s));
-    if (n <= 22) {
-        s->b[0] = (unsigned char)(n << 1);
-        memcpy(s->b + 1, str, n);
-    } else {
-        char *heap = xstrdup(str);
-        unsigned long long head = ((unsigned long long)n + 1) * 2 + 1;
-        memcpy(s->b + 0, &head, 8);
-        memcpy(s->b + 8, &n, 8);
-        memcpy(s->b + 16, &heap, 8);
-    }
-}
-
-static unsigned char *read_file(const char *path, long *size)
-{
-    FILE *fp = fopen(path, "rb");
-    if (fp == NULL)
-        return NULL;
-    fseek(fp, 0, SEEK_END);
-    *size = ftell(fp);
-    fseek(fp, 0, SEEK_SET);
-    if (*size <= 0) {
-        fclose(fp);
-        return NULL;
-    }
-    unsigned char *buf = malloc((size_t)*size);
-    if (buf == NULL || fread(buf, 1, (size_t)*size, fp) != (size_t)*size) {
-        free(buf);
-        fclose(fp);
-        return NULL;
-    }
-    fclose(fp);
-    return buf;
-}
-
-/* Optional symbols keep the bootstrap running, but their absence narrows what
- * the engine can observe.  HasPendingException is the important one: it is the
- * only way to learn whether an uncaught JS exception is pending (Execute's
- * bool only reports executor failure, not the exception itself).  Without it
- * the engine cannot prove the bootstrap succeeded, so it must not report
- * reason=ok.  Say that on stderr; stdout is the machine-readable event stream. */
-static void warn_missing_bootstrap_symbol(const char *symbol, const char *consequence)
-{
-    fprintf(stderr, "HAPSIM-WARN bootstrap-symbol-missing symbol=%s %s\n", symbol,
-            consequence);
-}
-
-static int run_bootstrap(const char *ark_lib, const char *abc_path)
-{
-    void *h = dlopen(ark_lib, RTLD_NOW | RTLD_GLOBAL);
-    if (h == NULL) {
-        fprintf(stderr, "engine: dlopen %s: %s\n", ark_lib, dlerror());
-        g_status.reason = "runtime-lib";
-        return 2;
-    }
-    CreateJSVM create = (CreateJSVM)dlsym(h, SYM_CREATE);
-    ExecBuffer exec = (ExecBuffer)dlsym(h, SYM_EXEC);
-    HasPendingFn pending = (HasPendingFn)dlsym(h, SYM_PENDING);
-    EnableUncaughtFn enable = (EnableUncaughtFn)dlsym(h, SYM_ENABLE_UNCAUGHT);
-    PrintExceptionFn print_ex = (PrintExceptionFn)dlsym(h, SYM_PRINTEX);
-    GetAndClearFn clear_ex = (GetAndClearFn)dlsym(h, SYM_CLEAREX);
-    DestroyJSVM destroy = (DestroyJSVM)dlsym(h, SYM_DESTROY);
-    if (create == NULL || exec == NULL) {
-        fprintf(stderr, "engine: missing JSNApi symbols in %s\n", ark_lib);
-        g_status.reason = "symbols";
-        return 3;
-    }
-    /* Optional capabilities: warn instead of failing, but name what is lost.
-     * pending is special: without it the engine cannot prove the bootstrap
-     * succeeded, so run_bootstrap reports bootstrap-unverified instead of ok. */
-    if (pending == NULL)
-        warn_missing_bootstrap_symbol("pending", "bootstrap-exception-undetectable");
-    if (enable == NULL)
-        warn_missing_bootstrap_symbol("enable", "uncaught-handler-unregistered");
-    if (print_ex == NULL)
-        warn_missing_bootstrap_symbol("print_ex", "exception-details-unavailable");
-    if (clear_ex == NULL)
-        warn_missing_bootstrap_symbol("clear_ex", "exception-not-cleared");
-    if (destroy == NULL)
-        warn_missing_bootstrap_symbol("destroy", "vm-not-destroyed");
-
-    void *option = calloc(1, 64 * 1024);
-    if (option == NULL)
-        hapsim_die_reason("internal-error", "out of memory");
-    void *vm = create(option);
-    if (vm == NULL) {
-        fprintf(stderr, "engine: CreateJSVM failed\n");
-        g_status.reason = "jsvm-create";
-        return 3;
-    }
-
-    long size = 0;
-    unsigned char *abc = read_file(abc_path, &size);
-    if (abc == NULL) {
-        fprintf(stderr, "engine: cannot read %s\n", abc_path);
-        g_status.reason = "abc-missing";
-        if (destroy)
-            destroy(vm);
-        return 2;
-    }
-    if (size < 16 || memcmp(abc, "PANDA", 5) != 0) {
-        fprintf(stderr, "engine: %s is not a panda abc file\n", abc_path);
-        g_status.reason = "abc-invalid";
-        free(abc);
-        if (destroy)
-            destroy(vm);
-        return 2;
-    }
-
-    /* From here the bootstrap is actually starting: it is no longer a
-     * pre-bootstrap failure, so bootstrapOnly becomes true. */
-    g_status.bootstrap_only = 1;
-    /* The real signature is Execute(vm, data, size, entry, filename, ...);
-     * passing abc_path for both is what P1-P3 already did. */
-    hstr filename, entry;
-    hstr_init(&filename, abc_path);
-    hstr_init(&entry, abc_path);
-    if (enable)
-        enable(vm);
-    bool exec_ok = exec(vm, abc, (int)size, &entry, &filename, 0, NULL);
-
-    int failed = 0;
-    if (pending != NULL) {
-        if (pending(vm)) {
-            fprintf(stderr, "engine: uncaught exception in %s\n", abc_path);
-            if (print_ex)
-                print_ex(vm);
-            if (clear_ex)
-                clear_ex(vm);
-            g_status.reason = "bootstrap-failed";
-            failed = 1;
-        } else if (!exec_ok) {
-            /* Execute caught a failure that did not leave a pending
-             * exception; it is still a failed bootstrap. */
-            fprintf(stderr, "engine: Execute reported failure for %s\n", abc_path);
-            g_status.reason = "bootstrap-failed";
-            failed = 1;
-        }
-    }
-    if (destroy)
-        destroy(vm);
-    free(abc);
-    if (failed)
-        return 1;
-    /* A clean return from Execute is not proof of success when the pending
-     * exception query is missing: the bootstrap may have thrown and swallowed
-     * the exception.  Report an explicit degradation instead of a false ok.
-     * This is deliberate even though the process still exits 0. */
-    g_status.reason = (pending != NULL) ? "ok" : "bootstrap-unverified";
-    return 0;
-}
-#endif /* HAPSIM_NO_RUNTIME */
 
 /* ------------------------------------------------------------------ */
 /* argv                                                               */
+
+typedef struct {
+    /* `flag` keeps the argv spelling ("--ps" ...) so the Bootstrap argv is a
+     * verbatim replay, never a rebuilt string. */
+    const char *flag;
+    const char *key;
+    const char *value;
+} WantArg;
 
 typedef struct {
     const char *conf;
@@ -971,6 +791,9 @@ typedef struct {
     int headless;
     int fresh;
     int check;
+    WantArg *want;
+    size_t want_len;
+    size_t want_cap;
 } Options;
 
 static void usage(const char *argv0)
@@ -981,6 +804,21 @@ static void usage(const char *argv0)
             "       [--fresh] [--check] [--ps/--pi/--pb/--psn/--pp KEY VALUE]\n",
             argv0);
     status_fail("usage-error", 2);
+}
+
+static void want_push(Options *opt, const char *flag, const char *key,
+                      const char *value)
+{
+    if (opt->want_len == opt->want_cap) {
+        opt->want_cap = opt->want_cap ? opt->want_cap * 2 : 8;
+        opt->want = realloc(opt->want, opt->want_cap * sizeof(*opt->want));
+        if (opt->want == NULL)
+            hapsim_die_reason("internal-error", "out of memory");
+    }
+    opt->want[opt->want_len].flag = flag;
+    opt->want[opt->want_len].key = key;
+    opt->want[opt->want_len].value = value;
+    opt->want_len++;
 }
 
 static void parse_args(int argc, char **argv, Options *opt)
@@ -1011,6 +849,7 @@ static void parse_args(int argc, char **argv, Options *opt)
                     strcmp(a, "--pp") == 0) &&
                    i + 2 < argc) {
             fprintf(stderr, "engine: want %s %s %s\n", a + 2, argv[i + 1], argv[i + 2]);
+            want_push(opt, a, argv[i + 1], argv[i + 2]);
             i += 2;
         } else if (a[0] == '-') {
             fprintf(stderr, "engine: unknown option '%s'\n", a);
@@ -1025,6 +864,113 @@ static void parse_args(int argc, char **argv, Options *opt)
     if (opt->conf == NULL)
         usage(argv[0]);
 }
+
+#ifndef HAPSIM_NO_RUNTIME
+/* Build the argv handed to com.hapsim.Bootstrap.main(args) (DESIGN Step 6).
+ *
+ * Every element is a pointer into launcher.conf or the engine's own argv:
+ * nothing is concatenated, escaped or reordered.  `--` is always present, even
+ * when there are no want triples, and an absent module/ability is represented
+ * exactly as the contract says (empty string for module, the pair omitted for
+ * ability). */
+static const char **build_bootstrap_argv(const Options *opt, const char *bundle,
+                                         const char *instance, const char *module,
+                                         int *out_argc)
+{
+    size_t n = 6 + 3 * opt->want_len;
+    if (opt->ability != NULL)
+        n += 2;
+    if (opt->headless)
+        n += 1;
+    const char **list = malloc(n * sizeof(*list));
+    if (list == NULL)
+        hapsim_die_reason("internal-error", "out of memory");
+    size_t i = 0;
+    list[i++] = bundle;
+    list[i++] = "--instance";
+    list[i++] = instance;
+    list[i++] = "--module";
+    list[i++] = module;
+    if (opt->ability != NULL) {
+        list[i++] = "--ability";
+        list[i++] = opt->ability;
+    }
+    if (opt->headless)
+        list[i++] = "--headless";
+    list[i++] = "--";
+    for (size_t k = 0; k < opt->want_len; k++) {
+        list[i++] = opt->want[k].flag;
+        list[i++] = opt->want[k].key;
+        list[i++] = opt->want[k].value;
+    }
+    *out_argc = (int)i;
+    return list;
+}
+
+/* The single place that emits the post-bootstrap success event.
+ *
+ * Owner decision pending (A/B/C): plan A is implemented now — no new token,
+ * `HAPSIM-BOOTSTRAP-OK` plus fd 3 `reason=ok` IS the success event and
+ * `appStarted` stays false (the application does not start until P5's
+ * AppRunner).  If B (`HAPSIM-APP-STARTED`, appStarted=false) or C
+ * (appStarted=true) is chosen, only this function and the docs/tests change. */
+static void emit_bootstrap_success(const char *instance, const char *dir,
+                                   size_t params, const char *abc, int verified)
+{
+    printf("HAPSIM-ENGINE-READY instance=%s dir=%s params=%zu runtime=arkvm "
+           "appStarted=false bootstrapOnly=true\n",
+           instance, dir, params);
+    if (verified)
+        printf("HAPSIM-BOOTSTRAP-OK instance=%s abc=%s\n", instance, abc);
+}
+
+static void runtime_result_fields(HapsimRuntimeResult result, const char **reason,
+                                  int *code)
+{
+    switch (result) {
+    case HAPSIM_RUNTIME_OK:
+        *reason = "ok";
+        *code = 0;
+        break;
+    case HAPSIM_RUNTIME_UNVERIFIED:
+        *reason = "bootstrap-unverified";
+        *code = 0;
+        break;
+    case HAPSIM_RUNTIME_BOOTSTRAP_FAILED:
+        *reason = "bootstrap-failed";
+        *code = 1;
+        break;
+    case HAPSIM_RUNTIME_ENTRY_MISSING:
+        *reason = "bootstrap-entry-missing";
+        *code = 2;
+        break;
+    case HAPSIM_RUNTIME_LIB:
+        *reason = "runtime-lib";
+        *code = 2;
+        break;
+    case HAPSIM_RUNTIME_SYMBOLS:
+        *reason = "symbols";
+        *code = 3;
+        break;
+    case HAPSIM_RUNTIME_JSVM:
+        *reason = "jsvm-create";
+        *code = 3;
+        break;
+    case HAPSIM_RUNTIME_ABC_MISSING:
+        *reason = "abc-missing";
+        *code = 2;
+        break;
+    case HAPSIM_RUNTIME_ABC_INVALID:
+        *reason = "abc-invalid";
+        *code = 2;
+        break;
+    default:
+        *reason = "internal-error";
+        *code = 2;
+        break;
+    }
+}
+#endif /* HAPSIM_NO_RUNTIME */
 
 int main(int argc, char **argv)
 {
@@ -1075,6 +1021,25 @@ int main(int argc, char **argv)
         hapsim_die_reason("config-error",
                           "--bundle '%s' does not match launcher.conf bundle '%s'", opt.bundle,
                           conf_bundle);
+    /* P4 resolves the entry keys for real: an empty value is as unusable as a
+     * missing one.  conf_require above still owns the missing-key reason. */
+    if (conf_first(&conf, "main_module")[0] == '\0')
+        hapsim_die_reason("config-error", "main_module: must not be empty");
+    if (conf_first(&conf, "main_function")[0] == '\0')
+        hapsim_die_reason("config-error", "main_function: must not be empty");
+    const char *conf_module = conf_first(&conf, "module");
+#ifndef HAPSIM_NO_RUNTIME
+    /* argv[0] is the bundle name, never the host HAP path.  opt->bundle and
+     * the conf value were already proven equal above; the empty string keeps
+     * the element contract (one element per slot) when neither exists. */
+    const char *bundle_name =
+        opt.bundle != NULL ? opt.bundle : (conf_bundle != NULL ? conf_bundle : "");
+    const char *module_name =
+        opt.module != NULL ? opt.module : (conf_module != NULL ? conf_module : "");
+#else
+    (void)conf_bundle;
+    (void)conf_module;
+#endif
 
     char *v;
     fprintf(stderr, "engine: mode %s\n", opt.check ? "config-check" : "launch");
@@ -1147,22 +1112,35 @@ int main(int argc, char **argv)
         fprintf(stderr, "engine: classpath_abc not found: %s\n", abc_path);
         status_fail("abc-missing", 2);
     }
-    int rc = run_bootstrap(ark_lib, abc_path);
-    if (rc == 0) {
-        /* P1-P3 ran only the bootstrap: the application did not start.
-         * run_bootstrap already chose the terminal reason: `ok` only when the
-         * pending-exception query was available (a verified success), and
-         * `bootstrap-unverified` when it was missing.  Exit 0 means the
-         * process ended normally, not that the bootstrap succeeded. */
-        int verified = strcmp(g_status.reason, "ok") == 0;
-        printf("HAPSIM-ENGINE-READY instance=%s dir=%s params=%zu runtime=arkvm "
-               "appStarted=false bootstrapOnly=%s\n",
-               instance, instance_dir, params.len,
-               g_status.bootstrap_only ? "true" : "false");
-        if (verified)
-            printf("HAPSIM-BOOTSTRAP-OK instance=%s abc=%s\n", instance, abc_path);
+    int bootstrap_argc = 0;
+    const char **bootstrap_argv = build_bootstrap_argv(
+        &opt, bundle_name, instance, module_name, &bootstrap_argc);
+    HapsimRuntimeConfig config = {
+        .ark_lib = ark_lib,
+        .classpath_abc = abc_path,
+        .main_module = conf_first(&conf, "main_module"),
+        .main_function = conf_first(&conf, "main_function"),
+        .argv = bootstrap_argv,
+        .argc = bootstrap_argc,
+        .instance_dir = instance_dir,
+    };
+    HapsimRuntimeResult result = hapsim_runtime_start(&config);
+    free(bootstrap_argv);
+    const char *reason = "internal-error";
+    int code = 2;
+    runtime_result_fields(result, &reason, &code);
+    g_status.reason = reason;
+    /* bootstrapOnly is a fact: only a result that actually entered the module
+     * entry counts.  entry-missing and every pre-bootstrap failure stay false. */
+    g_status.bootstrap_only = hapsim_runtime_started(result) ? 1 : 0;
+    if (code != 0) {
+        status_fail(reason, code);
     } else {
-        status_fail(g_status.reason, rc);
+        /* Plan A success event: HAPSIM-BOOTSTRAP-OK + reason=ok.  A missing
+         * pending symbol degrades to reason=bootstrap-unverified and no
+         * BOOTSTRAP-OK; exit 0 only means the process ended normally. */
+        emit_bootstrap_success(instance, instance_dir, params.len, abc_path,
+                               strcmp(reason, "ok") == 0);
     }
 #else
     /* Host build has no runtime: nothing ran.  Report a failed start (exit 2,

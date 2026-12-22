@@ -130,7 +130,13 @@ const FALLBACK_REAL_IDS = [
 ];
 
 function loadBootstrap() {
-    const source = fs.readFileSync(BOOTSTRAP, "utf8");
+    /* bootstrap.js is an ES module exporting main(args).  vm.runInContext
+     * evaluates a script, so strip the one `export` keyword and call main with
+     * an empty argv in the same context; the module body's behaviour and the
+     * exposed table are unchanged. */
+    const source = fs
+        .readFileSync(BOOTSTRAP, "utf8")
+        .replace(/^export\s+function\s+main\s*\(/m, "function main(");
     const printed = [];
     const context = {
         print: function (line) {
@@ -138,7 +144,7 @@ function loadBootstrap() {
         }
     };
     vm.createContext(context);
-    vm.runInContext(source, context, { filename: BOOTSTRAP });
+    vm.runInContext(source + "\nmain([]);", context, { filename: BOOTSTRAP });
     return { printed: printed, context: context };
 }
 

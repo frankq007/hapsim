@@ -521,7 +521,7 @@ engine 解析导出符号（`dlsym`）：
   用 `JSNApi::Execute` 执行整个 abc；`bootstrap.js` 是一个 IIFE，没有
   `main(args)` 入口，`main_module` / `main_function` 只出现在 conf 中并被
   `conf_require` 检查存在性，engine 不据此查找模块或函数；
-- **P4 目标（owner 2026-12-22 裁决，见 §18.1 第 11 项）**：调用 conf 中
+- **P4 已实现（第 2 轮，owner 2026-12-22 裁决，见 §18.1 第 11 项）**：调用 conf 中
   `main_module` / `main_function` 指定的入口 `com.hapsim.Bootstrap.main(args)`，
   启动参数以字符串数组 argv 传入。加载与传参路径：
   1. engine 从 conf 读 `main_module`（模块名）与 `main_function`（导出函数名）。
@@ -533,7 +533,7 @@ engine 解析导出符号（`dlsym`）：
      ArkVM 上实例化 `main_module` 对应的模块记录，取出 `main_function`
      指定的导出，确认它是可调用函数，再以**单个 `string[]` 参数**调用；
      模块记录实例化、导出获取与函数调用的具体 JSNApi 序列封闭在
-     runtime-shim 内，P4 实现时把实际符号补进 `docs/RUNTIME-FROM-IMAGE.md`；
+     runtime-shim 内，实际符号见 `docs/RUNTIME-FROM-IMAGE.md` §4.7；
   3. 模块或导出不存在、或导出不是函数 → `bootstrap-entry-missing`、
      exit 2，`bootstrapOnly=false`（bootstrap 没有真正开始）；`main` 调用
      期间抛未捕获异常 → `bootstrap-failed`、exit 1，`bootstrapOnly=true`；
@@ -542,6 +542,10 @@ engine 解析导出符号（`dlsym`）：
      的成功契约一致；缺 `pending` 时同样降级为
      `reason=bootstrap-unverified` 且不打印 `HAPSIM-BOOTSTRAP-OK`；
      `appStarted` 要到 P5 的 AppRunner 才可能为 true；
+  5. **已知镜像限制**：本镜像的 `GetExportObjectFromOhmUrl` 对缺失具名导出
+     也返回可调用对象，真镜像无法证明 entry-missing；该路径由
+     `native/engine/tests/stub_runtime.c` 的 fake ArkVM 注入并覆盖
+     （`HAPSIM_STUB_ENTRY_MISSING` / `HAPSIM_STUB_ENTRY_NOT_FUNCTION`）；
 - **`args`（argv）契约**：argv 是 CLI `hapsim <hap> [options] [-- want-params]`
   的规范化重放，每个元素一个字符串，顺序固定：
   - `argv[0]`：bundle 名（`<hap>` / `run <bundleName>` 解析出的 bundleName，
@@ -551,14 +555,15 @@ engine 解析导出符号（`dlsym`）：
   - `--module <moduleName>`；
   - 可选 `--ability <abilityName>`（缺省时整对省略，不发空占位）；
   - 可选 `--headless`；
-  - `--` 分隔符；
+  - `--` 分隔符；**即使没有任何 want 也输出**（PM 2026-12-22 确认），
+    因此它是无 want 时的最后一个元素；
   - 每个 want 参数展开为三个元素：`--ps|--pi|--pb|--psn|--pp`、`<key>`、
     `<value>`（与 `launcher.conf` 的注释、`hapsim-plan` 的 `engine_args`
     同形），按 CLI 出现顺序排列。
   引擎与运行时不对元素做拼接、转义或重排；
 - CLI 传给 engine 的 argv 是：`--instance`、`--bundle`、`--module`、
   `[--ability]`、`[--headless]`、`[--fresh]`、`[--hap]`（真实 `run --hap`
-  会传已安装的 HAP 路径；engine 解析但目前忽略，安装由 CLI 完成）
+  会传 `--hap` 源文件路径；engine 解析但目前忽略，安装由 CLI 完成）
   以及 want 参数；这是 engine 的 argv，与上面传给 Bootstrap 的 argv 是
   **两份不同的契约**（`--fresh`/`--hap` 等 engine 私有项不进入 Bootstrap
   argv）；
@@ -935,11 +940,11 @@ CLI 设计要点：
 
 | 模块 | 职责 |
 |---|---|
-| `launcher.c` | 配置解析、实例创建、参数灌入、运行时 dlopen、ArkVM 创建、Bootstrap 调用（P4 起按 conf 的 `main_module`/`main_function` 调用 `Bootstrap.main(args)`；P1–P3 为执行 IIFE 的 C 路径；presenter/runtime-shim 接 C++ ABI 时再拆分） |
+| `launcher.c` | 配置解析、实例创建、参数灌入、Bootstrap argv 构造、runtime 结果到 reason/exit 的映射；不再直接使用 ArkVM ABI（P4 起按 conf 的 `main_module`/`main_function` 经 `runtime-shim` 调用 `Bootstrap.main(args)`） |
 | `controlLoop` | Unix socket、命令转发、响应回写（P7 目标；P1–P3 只 bind，不 listen/accept） |
 | `logbuf` | hilog 环形缓冲（默认 2 万行）、crash report、`logcat` 请求（P4+） |
 | `presenter` | 离屏 CPU 帧（Rosen 录制 + Skia 回放，P0.6 已验证）、输入、剪贴板、vsync；窗口后端可选（SDL2 需 musl 交叉编译） |
-| `runtime-shim` | 对宿主 OpenHarmony 库的 ABI 适配（不同 SDK 版本符号可能变化） |
+| `runtime-shim` | **P4 已实现**：`native/runtime-shim/runtime_shim.{h,c}`，仓内唯一使用 ArkVM JSNApi ABI 的代码；实例化 `main_module`、取 `main_function`、校验可调用、以单个 `string[]` 调用 |
 | `inspector` | ArkUI 树遍历的 native 侧辅助（Node 指针/属性读取） |
 
 设计约束：
@@ -949,42 +954,41 @@ CLI 设计要点：
 
 ### 7.3 host runtime 初始化（runtime-shim）
 
-`runtime_api.h` 定义一组稳定接口：
+`runtime_shim.h` 定义一组稳定接口（P4 实现的最小面；后续字段随
+presenter/logbuf 扩展）：
 
 ```cpp
 struct HapsimRuntimeConfig {
-  const char* sysroot;
-  /* 无 boot_abc：1.1 内建对象在 libark_jsruntime 内，镜像 etsstdlib 不兼容 */
+  const char* ark_lib;          /* libark_jsruntime.so 路径 */
   const char* classpath_abc;
   const char* main_module;
   const char* main_function;
-  const char* const* argv;      /* P4: 传给 main 的 string[]，逐元素原样 */
+  const char* const* argv;      /* 传给 main 的 string[]，逐元素原样 */
   int         argc;
   const char* instance_dir;
-  const char* native_modules;   // 逗号分隔
-  const char* vm_options;       // 换行分隔
-  bool        jit;
-  int         api_version;
-  void*       display;          // DisplayInfo
-  void*       callbacks;        // log/input/clipboard/vsync
+  /* 后续阶段：sysroot/native_modules/vm_options/jit/api_version/
+     display/callbacks（P5+ 再落） */
 };
 
-int hapsim_runtime_start(const HapsimRuntimeConfig*);
-int hapsim_runtime_shutdown();
-const char* hapsim_runtime_api_version();
+HapsimRuntimeResult hapsim_runtime_start(const HapsimRuntimeConfig*);
+int hapsim_runtime_started(HapsimRuntimeResult);  /* bootstrapOnly 事实 */
 ```
+
+（更早的 `sysroot`/`native_modules`/`vm_options`/`jit`/`api_version`/
+`display`/`callbacks` 字段是目标形态；当前实现不消费它们。）
 
 `main_module`/`main_function` 在 P1–P3 只是从 conf 拷进结构体，
 `hapsim_runtime_start` 不读它们，而是用 `JSNApi::Execute` 跑整个
-`classpath_abc`（IIFE，Step 6 现状）。P4 起 `hapsim_runtime_start` 在
+`classpath_abc`（IIFE）。**P4 已实现**：`hapsim_runtime_start` 在
 实例化 `classpath_abc` 后按这两个键定位模块与导出，并以配置里的
 `argv`/`argc` 构造单个 `string[]` 调用 `main`；导出不存在或不是函数时
 返回 `HAPSIM_RUNTIME_ENTRY_MISSING`（engine 映射为
-`bootstrap-entry-missing`、exit 2），调用期未捕获异常返回
-`HAPSIM_RUNTIME_BOOTSTRAP_FAILED`（engine 映射为 `bootstrap-failed`、
-exit 1）。模块记录实例化、导出获取与函数调用的 JSNApi 符号序列只出现在
-这一层，不泄漏到 `launcher.c`；P4 实现时把实际符号补进
-`docs/RUNTIME-FROM-IMAGE.md`。argv 的元素内容与顺序见 Step 6。
+`bootstrap-entry-missing`、exit 2，`bootstrapOnly=false`），调用期未捕获
+异常返回 `HAPSIM_RUNTIME_BOOTSTRAP_FAILED`（engine 映射为
+`bootstrap-failed`、exit 1，`bootstrapOnly=true`）。模块记录实例化、导出
+获取与函数调用的 JSNApi 符号序列只出现在
+这一层，不泄漏到 `launcher.c`；实际符号见
+`docs/RUNTIME-FROM-IMAGE.md` §4.7。argv 的元素内容与顺序见 Step 6。
 
 实现策略（按工程量从低到高）：
 
@@ -1211,14 +1215,14 @@ hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
 如果 ArkTS 无法直接实现某些系统接口，用 NAPI（C++）实现
 （`HostWindow`/`HostIme`/`HostAudio`/`HostNetwork`/`ControlServer`/`Inspector`）。
 
-**P3 现状（P1–P3，保持不动）**：`bootstrap.js` 实际只有
-`Bootstrap`/`SamgrHost`/`FakeSAs` 三部分（写成普通 JS 的 IIFE，没有导出
-`main(args)`，用 SDK `es2abc` 编译）。上表其余模块（`ParamStore`、
-`BundleDb`、`AbilityHost`、`AppRunner`、`WindowHost`、`ControlServer`
-等）都还不存在。**P4 目标**（§18.1 第 11 项）：把 `bootstrap.js` 改成
-ES module 并导出 `main(args: string[])`，让 conf 的 `main_module`
-（`com.hapsim.Bootstrap`）与 `main_function`（`main`）成为真正的入口契约
-（Step 6）；P4 落地前 IIFE 路径保持现状，同一构建不会同时存在两种入口。
+**P3/P4 现状**：`bootstrap.js` 实际只有
+`Bootstrap`/`SamgrHost`/`FakeSAs` 三部分。**P4 已落地**（§18.1 第 11 项）：
+文件已改成 ES module 并导出 `main(args: string[])`，用 SDK `es2abc`
+`--module --merge-abc --record-name com/hapsim/Bootstrap` 编译，conf 的
+`main_module`（`com.hapsim.Bootstrap`）与 `main_function`（`main`）是真正的
+入口契约（Step 6）；同一构建只有这一种入口，IIFE 路径已删除。上表其余
+模块（`ParamStore`、`BundleDb`、`AbilityHost`、`AppRunner`、`WindowHost`、
+`ControlServer` 等）都还不存在。
 53 个注册项中：
 
 - **2 个手写 SA**：`ability_manager`（真实 id 180）与 `bundle_manager`
@@ -1760,10 +1764,11 @@ hook 走同一个出口），并且不会发 READY。`appStarted`/`bootstrapOnly
 | true | true | 矛盾；CLI 归一化为 `runtime=unknown`、两个布尔均 false |
 
 `bootstrapOnly` 只有在 bootstrap **实际开始执行**时才置 true；任何
-bootstrap 之前的失败都报 false。因此 P1–P3 成功时是
+bootstrap 之前的失败都报 false。因此 P4 成功跑完 `main` 时是
 `appStarted=false bootstrapOnly=true`（`reason=ok`），缺 `pending` 的
 降级成功同样如此，只是 `reason=bootstrap-unverified`；而 `abc-missing`、
-`abc-invalid`、`runtime-lib`、`symbols`、`jsvm-create` 等启动前失败是
+`abc-invalid`、`runtime-lib`、`symbols`、`jsvm-create`、
+`bootstrap-entry-missing` 等启动前失败是
 `appStarted=false bootstrapOnly=false`。CLI 收到的状态行若同时给出
 `appStarted=true` 与 `bootstrapOnly=true`，按上表归一化，不回显矛盾值。
 
@@ -1783,7 +1788,7 @@ P1–P3 已实现）：
 | `abc-missing` | 2 | `classpath_abc` 不存在或不可读 |
 | `abc-invalid` | 2 | `classpath_abc` 不是 panda abc |
 | `runtime-lib` | 2 | `dlopen(ark_lib)` 失败 |
-| `symbols` | 3 | ArkVM 缺 JSNApi 符号：`run_bootstrap` 查找 7 个 `panda::JSNApi` 符号（`CreateJSVM`、`Execute`、`HasPendingException`、`EnableUserUncaughtErrorHandler`、`PrintExceptionInfo`、`GetAndClearUncaughtException`、`DestroyJSVM`）；其中 `CreateJSVM`/`Execute` 必需，缺失即 exit 3。其余为可选能力，缺任一都在 stderr 发 `HAPSIM-WARN bootstrap-symbol-missing symbol=<name> <consequence>`（每个符号一行），不写 stdout。**可选 ≠ 可以假绿**：真实 `Execute` 返回 `bool`（见 `docs/RUNTIME-FROM-IMAGE.md` §5.1），但该 bool 只表示 executor 是否报告失败，不能替代 `HasPendingException` 判定未捕获异常，也不提供异常详情。因此 `pending` 缺失时引擎无法证明 bootstrap 成功：即使 `Execute` 正常返回，也不打印 `HAPSIM-BOOTSTRAP-OK`、不写 `reason=ok`，改报 `bootstrap-unverified`（见下行；exit 0）。`enable`（只注册用户未捕获错误处理器）、`print_ex`/`clear_ex`（只影响失败后的详情与清理）、`destroy`（只影响清理）缺失不改变成功判定，只保留 WARN |
+| `symbols` | 3 | ArkVM 缺 JSNApi 符号。**P4 起**（`native/runtime-shim`）必需 8 个：`CreateJSVM`、`ExecuteModuleBufferSecure`、`GetExportObjectFromOhmUrl`、`JSValueRef::IsFunction`、`StringRef::NewFromUtf8`、`ArrayRef::New`、`ArrayRef::SetValueAt`、`FunctionRef::Call`；缺任一即 exit 3。可选 5 个：`HasPendingException`、`EnableUserUncaughtErrorHandler`、`PrintExceptionInfo`、`GetAndClearUncaughtException`、`DestroyJSVM`，缺任一都在 stderr 发 `HAPSIM-WARN bootstrap-symbol-missing symbol=<name> <consequence>`（每个符号一行），不写 stdout。**可选 ≠ 可以假绿**：`ExecuteModuleBufferSecure` 返回的 bool 只表示 executor 是否报告失败，不能替代 `HasPendingException` 判定未捕获异常，也不提供异常详情。因此 `pending` 缺失时引擎无法证明 bootstrap 成功：即使调用正常返回，也不打印 `HAPSIM-BOOTSTRAP-OK`、不写 `reason=ok`，改报 `bootstrap-unverified`（见下行；exit 0）。`enable`（只注册用户未捕获错误处理器）、`print_ex`/`clear_ex`（只影响失败后的详情与清理）、`destroy`（只影响清理）缺失不改变成功判定，只保留 WARN |
 | `bootstrap-unverified` | 0 | bootstrap 已执行但成功不可证明：`pending`（`HasPendingException`）缺失，引擎不能排除未捕获异常。stdout 仍有 `HAPSIM-ENGINE-READY`，但**没有** `HAPSIM-BOOTSTRAP-OK`；fd 3 终态为 `appStarted=false bootstrapOnly=true reason=bootstrap-unverified`。**exit 0 只表示进程正常结束，不表示 bootstrap 成功**；CLI 把它带进 `failureReason`（非 `ok`/`config-check`），agent 必须读该字段 |
 | `jsvm-create` | 3 | `CreateJSVM` 返回空 |
 | `bootstrap-failed` | 1 | bootstrap 执行期未捕获异常（P4 起含 `main(args)` 调用期） |
@@ -2419,12 +2424,12 @@ warning（目录级 `file=null`）。只有“一个可读 profile 都没有”�
 | P2 | CLI run/plan/profile/instances | `hapsim profiles`、`instances`、`path`、`completion`、`run --headless`（含 `--fresh`、`--engine`）✅；HAP 预检/安装仍属 P4 |
 | P3 | Bootstrap + SamgrHost + SA 注册表 | 53 个注册项（2 个手写 SA + 51 个空壳）注册并逐个查询通过，bootstrap 在镜像 ArkVM 上由 engine 执行 ✅；手写 SA 是 semantic/registry-local，native samgr/ipc 同 SONAME shim（拦截 framework 调用）留到 P5 |
 | P4-A | HAP 预检：`zip` crate（central directory + DEFLATE）+ `module.json`/`config.json` 元数据校验 | ✅ 2026-12-22：`hapsim <hap>` 与 `run --hap` 只预检；ZIP64/多盘/加密/未知压缩/路径逃逸/符号链接/zip-bomb 全部 fail-closed；`validate_metadata` 已接线；不安装、不写 data root、不 exec。`cargo test` + `p4.sh` 覆盖（详见 §5 Step 1 与下方 P4 前置验收） |
-| P4-B | BundleDb + 安装 + AppRunner + Bootstrap 入口改 `main(args)` | **第 1 轮 ✅ 2026-12-22**：真实 `run --hap` 原子安装到 `data/bundles/<bundle>/<version>/`（`bundle.json`/`base.hap`，0600/0700），同版本幂等、版本共存、`install-locked`/`install-io`/`install-atomic`/版本拒绝正确且零写，`--dry-run`/`--config-only` 只预检；`cargo test` + `p4.sh` 覆盖。**第 2 轮待做**：engine 按 `main_module`/`main_function` 调用 `com.hapsim.Bootstrap.main(args)`、`started` 事件、AppRunner、卸载/列表/去重（详见下方 P4 入口验收） |
+| P4-B | BundleDb + 安装 + AppRunner + Bootstrap 入口改 `main(args)` | **第 1 轮 ✅ 2026-12-22**：真实 `run --hap` 原子安装到 `data/bundles/<bundle>/<version>/`（`bundle.json`/`base.hap`，0600/0700），同版本幂等、版本共存、`install-locked`/`install-io`/`install-atomic`/版本拒绝正确且零写，`--dry-run`/`--config-only` 只预检；`cargo test` + `p4.sh` 覆盖。**第 2 轮 ✅ 2026-12-22**：engine 经 `native/runtime-shim` 按 `main_module`/`main_function` 调用 `com.hapsim.Bootstrap.main(args)`；argv 契约（含无 want 的尾部 `--`）、entry-missing/exit 2/bootstrapOnly=false、bootstrap-failed/exit 1、成功事件（方案 A）、host stub 诚实；`selftest.sh` 的 fake ArkVM 逐元素断言。**仍待**：started 事件 owner 裁决 B/C、AppRunner、卸载/列表/去重 |
 | P5 | AbilityHost + 入口解析（镜像运行时；`libruntime.z.so`/`libappkit_native.z.so`/`libabilityms.z.so`，samgr/ipc native shim 先行） | UIAbility onCreate/onForeground 被调用 |
 | P6 | ArkUI（`libace_compatible.z.so`）+ 离屏 surface + 首帧 | 最小页面渲染，`window-first-frame` 事件 |
 | P7 | 控制面 + dump-views + screenshot | JSON 树/PNG 可用；UI 线程一致 |
 | P8 | 输入 + IME | tap/key/text 能改变 UI 状态 |
-| P9 | 日志/事件/退出码/超时 | 0/2/3/124 可复现；3 是 2 的诊断子码（JSVM/运行时初始化失败）；1 仅 fake-engine 转发验证（production 的 `run_bootstrap` bootstrap-failed 分支需 OHOS 构建/spike 手工复现） |
+| P9 | 日志/事件/退出码/超时 | 0/2/3/124 可复现；3 是 2 的诊断子码（JSVM/运行时初始化失败）；1 由 fake-engine 转发验证，且 P4 起 `selftest.sh` 的 fake ArkVM（`HAPSIM_STUB_MAIN_THROW`）直接在 runtime 构建上复现 `bootstrap-failed` |
 | P10 | hdc 兼容 + am + dumpsys | `hdc shell aa start`、`hdc install` |
 | P11 | 通知/权限/音频/网络/剪贴板 | 宿主桥接；deny-permissions 生效 |
 | P12 | 原生库 + NDK 垫片 + ElfFixup | x86_64 HAP 的 so 能 dlopen |
@@ -2432,18 +2437,27 @@ warning（目录级 `file=null`）。只有“一个可读 profile 都没有”�
 | P14 | uitest/aa test 兼容 | `uitest dumpLayout`/`uiInput` |
 | P15 | 打包/分发/doctor/文档 | pack + SHA-256 + CI 无显示运行 |
 
-**P4 入口验收（`main_module`/`main_function` 契约）**：
+**P4 入口验收（`main_module`/`main_function` 契约；第 2 轮已实现，2026-12-22）**：
 
-1. 调用的是 `main_module`/`main_function` 指定的 `main`：用 fake VM（或
-   bootstrap 内打点）断言 `com.hapsim.Bootstrap.main` 被调用，而不是仅
-   执行了文件；
+1. 调用的是 `main_module`/`main_function` 指定的 `main`：fake ArkVM 把收到的
+   记录名/导出名写入 trace 文件，`selftest.sh` 断言
+   `module @bundle:com/hapsim/Bootstrap` + `function main`，并断言改
+   `main_module`/`main_function` 后 trace 随之变化——不是仅执行了文件；
 2. argv 原样透传：逐元素断言内容与顺序（`argv[0]` bundle、
    `--instance`、`--module`、可选 `--ability`/`--headless`、`--`、want
-   三元组），不拼接、不转义、不重排；
+   三元组），不拼接、不转义、不重排；**没有 want 时仍以 `--` 结尾**；
 3. 缺键或指向不存在的模块/函数 → 非零退出 + 明确 reason（缺键/空串
-   `config-error`、指向不存在 `bootstrap-entry-missing`），不得静默成功；
-4. 与 P1–P3 互不干扰：P1–P3 的 IIFE 路径保持现状，`HAPSIM-P1-P3-OK`
-   继续通过；P4 入口失败不改变 P1–P3 成功状态行的语义。
+   `config-error`、指向不存在/不可调用 `bootstrap-entry-missing` 且
+   `bootstrapOnly=false`），不得静默成功；`main` 抛异常 →
+   `bootstrap-failed`/exit 1/`bootstrapOnly=true`；
+4. 成功：`HAPSIM-BOOTSTRAP-OK` + fd 3 `reason=ok appStarted=false
+   bootstrapOnly=true`（方案 A）；started 事件的 B/C 方案仅改
+   `emit_bootstrap_success` 一处加文档/测试；
+5. 与 P1–P3 互不干扰：P1–P3 的 IIFE 路径保持现状，`HAPSIM-P1-P3-OK`
+   继续通过；P4 入口失败不改变 P1–P3 成功状态行的语义；
+6. host（`HAPSIM_NO_RUNTIME`）构建不解析入口、不伪造运行：
+   `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub`、
+   exit 2。
 
 **P4 前置验收（HAP 元数据）**（与 P4 入口验收并列，二者都是 P4 的准入
 门槛）：
@@ -2715,13 +2729,14 @@ com.hapsim.fixture/
     随镜像版本失效、没有干净的回退路径）。二者已被否决，文档不再保留
     「或 `LD_PRELOAD`」这类备选措辞。
 11. **bootstrap 入口 = `com.hapsim.Bootstrap.main(args)`**（owner 2026-12-22
-    裁决，P4 目标）：P4 起 engine 按 conf 的 `main_module`/`main_function`
+    裁决，P4 目标；**P4-B 第 2 轮已落地**）：engine 按 conf 的
+    `main_module`/`main_function`
     调用真正的 `main` 入口，启动参数以字符串数组 argv 传入（Step 6）。
     理由：与真实应用入口一致（框架最终也走 `main`）；argv 可测，可逐元素
     断言顺序与内容；避免 IIFE 包装层把“执行文件”与“调用入口”混为一谈
     造成语义漂移。代价：P1–P3 的 `bootstrap.js` 是 IIFE，P4 需要把包装
-    重写成导出 `main(args)` 的模块；P1–P3 在本裁决下保持现状，P4 落地前
-    IIFE 仍是唯一实现的路径。
+    重写成导出 `main(args)` 的模块；该改写与 `--merge-abc` 记录名
+    `com/hapsim/Bootstrap` 已随第 2 轮完成，IIFE 路径已删除。
 12. **schemas 不作为契约**（owner 2026-12-22 裁决）：`schemas/*.json` 降级为
     **设计参考 / 文档辅助**，不是运行时契约，也不是验收门禁；不接入任何
     测试或运行时校验。字段契约以代码（struct/序列化实现）与 DESIGN/README
@@ -2896,8 +2911,34 @@ com.hapsim.fixture/
       只预检、零写、不安装。预检的文本/JSON 既有字段不变（版本字段只
       供安装使用）。host engine 仍是 stub（`runtime=stub
       appStarted=false`，exit 2），安装成功不得被报告为启动成功。
-    - 仍然不做：engine `Bootstrap.main(args)`/`started`、AppRunner、
-      原生库解包到 `data/app`、ABI/API/签名门禁。
+    - 仍然不做：engine `Bootstrap.main(args)`/`started`（第 2 轮，见第
+      20 项）、AppRunner、原生库解包到 `data/app`、ABI/API/签名门禁。
+
+20. **P4-B 第 2 轮：`main_module`/`main_function` 入口 + argv + 成功事件**
+    （owner 2026-12-22 派发，2026-12-22 实现）：
+    - engine 不再用 `Execute` 跑 IIFE，而是把 `classpath_abc` 与两个入口键
+      交给 `native/runtime-shim`（`hapsim_runtime_start`），由后者完成
+      模块实例化、导出获取、可调用校验与单个 `string[]` 调用；实际
+      JSNApi 序列见 `docs/RUNTIME-FROM-IMAGE.md` §4.7。
+    - Bootstrap argv 逐元素、零加工：`argv[0]` 是 bundle 名，然后
+      `--instance`/`--module`、可选 `--ability` 对、可选 `--headless`、
+      **总是** `--`、再按 CLI 顺序展开 want 三元组；无 want 时 `--` 是
+      最后一个元素（PM 2026-12-22 确认）。engine 收集 want 而不是只打印。
+    - 结果映射：`bootstrap-entry-missing` exit 2/`bootstrapOnly=false`；
+      `bootstrap-failed` exit 1/`bootstrapOnly=true`；成功
+      `HAPSIM-BOOTSTRAP-OK` + `reason=ok appStarted=false
+      bootstrapOnly=true`；缺 `pending` 仍 `bootstrap-unverified`，绝不
+      伪造 `ok`。
+    - **started 事件 owner 裁决未定（A/B/C）**：当前实现**方案 A**——
+      不新增 token，`HAPSIM-BOOTSTRAP-OK` + `reason=ok` 即成功事件，
+      `appStarted=false`。若 owner 选 B（新增 `HAPSIM-APP-STARTED`，
+      appStarted 仍 false）或 C（appStarted=true），改动集中在
+      `emit_bootstrap_success()` 一处加文档/测试，不影响 argv 与结果映射。
+    - 已知镜像限制：`GetExportObjectFromOhmUrl` 对缺失具名导出也返回可调
+      用对象，entry-missing 只能由 fake ArkVM 注入验证。
+    - host（`HAPSIM_NO_RUNTIME`）构建保持诚实：不解析入口、不伪造运行，
+      `runtime=stub appStarted=false bootstrapOnly=false`、exit 2。
+    - 仍然不做：`started` 事件 B/C、AppRunner、卸载/列表/去重。
 
 ### 18.2 仍未决
 
@@ -2912,3 +2953,9 @@ com.hapsim.fixture/
    仍按 P5 计划实施，本项保持开放。
 4. **exit 2 是否拆分**：P4 有了 HAP 预检/安装失败等更多原因后重新评估
    （例如安装失败与无法启动是否分码）。
+5. **started 事件的 A/B/C 方案**：P4-B 第 2 轮先按方案 A 落地（不新增
+   token，`HAPSIM-BOOTSTRAP-OK` + `reason=ok` 即成功事件，
+   `appStarted=false`）。owner 若选 B（`HAPSIM-APP-STARTED`，
+   appStarted=false）或 C（appStarted=true），只需改
+   `emit_bootstrap_success()` 一处并同步文档/测试；在此之前
+   `appStarted=true` 仍只属于 P5 AppRunner。

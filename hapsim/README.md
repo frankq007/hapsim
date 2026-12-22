@@ -4,25 +4,30 @@
 
 本仓库目前包含：完整设计规格（[DESIGN.md](DESIGN.md)）、P0–P0.6 的实验证据
 （[spikes/](spikes/)），以及 **P1–P3 的可运行实现**：配置驱动的 launcher、
-实例/param 沙箱、能 `dlopen` 镜像 ArkVM 并执行 bootstrap 的 engine。
+实例/param 沙箱、能 `dlopen` 镜像 ArkVM 并调用 `com.hapsim.Bootstrap.main(args)` 的 engine。
 bootstrap 注册表共 53 项：**2 个手写 SA**（`ability_manager`=180、
 `bundle_manager`=401）加 **51 个空壳 stub**。手写 SA 是
 semantic/registry-local、不是 wire-compatible，真实 framework 要等 P5 的
 native shim；stub 只实现 `queryInterface` 与返回 UNIMPL 的 `call`。
 **P4-A 的 HAP 预检**（ZIP/central directory/DEFLATE + `module.json`/
-`config.json` 元数据校验）与 **P4-B 第 1 轮的安装/run 接线**已实现：
+`config.json` 元数据校验）与 **P4-B 的安装 + bootstrap 入口**已实现：
 真实的 `run <bundle> --hap FILE` 先零写预检，再在实例锁内把 HAP 原子安装到
 `<data-root>/data/bundles/<bundleName>/<versionName>/`（`bundle.json` +
 `base.hap` + 解压树），然后照旧生成 launcher.conf 并 exec engine。
 `--dry-run`/`--config-only` 与 `--hap` 同用仍是“只预检、零写、不安装”。
-engine 的 `Bootstrap.main(args)` 与 `started` 事件、AppRunner、
-AbilityRuntime 与 ArkUI 页面仍属 P4-B 第 2 轮及以后。
+engine 按 conf 的 `main_module`/`main_function` 找到模块记录与导出，并以
+**逐元素原样**的 argv 调用 `com.hapsim.Bootstrap.main(args)`；入口缺失报
+`bootstrap-entry-missing`（exit 2），`main` 抛未捕获异常报
+`bootstrap-failed`（exit 1），已验证成功仍是 `reason=ok` +
+`HAPSIM-BOOTSTRAP-OK`、`appStarted=false bootstrapOnly=true`。`started`
+事件的最终语义仍等 owner 裁决（当前按 A：成功事件就是 BOOTSTRAP-OK）。
+AppRunner、AbilityRuntime 与 ArkUI 页面仍属后续阶段。
 各能力的实现/未实现/验证方式见下方“状态”表。
 
 ## 目录：现在 vs 目标
 
 ```
-现在（P1–P3 + P4-A 预检 + P4-B 安装）  目标（DESIGN §6）
+现在（P1–P3 + P4-A 预检 + P4-B 安装/入口）  目标（DESIGN §6）
 ─────────────────────────────────────   ─────────────────────────────────────
 DESIGN.md, README.md, docs/             docs/（使用、架构、能力边界）
 Cargo.toml                              Cargo.toml
@@ -30,7 +35,8 @@ crates/hapsim-{dscore,profile,          crates/hapsim-{cli,run,plan,profile,
   plan,launch,run,cli,hap,install}/       launch,dscore,hap,...}/
 config/profiles/*.json                  config/profiles/*.json
 native/engine/{conf.c,launcher.c,       native/engine/（launcher、control、
-  build.sh,build-ohos.sh}                 logbuf、presenter、runtime-shim）
+  build.sh,build-ohos.sh}                 logbuf、presenter）
+native/runtime-shim/{runtime_shim.c,h}  native/runtime-shim/
 arkts/bootstrap/                        arkts/{bootstrap,fakesa,...}/
 spikes/{p0,p06}/                        tests/（fixture 与回归）
 tests/integration/{p1,p3,p4,run-all}.sh tests/integration/
@@ -58,11 +64,12 @@ tools/                                  tools/
 | [crates/hapsim-profile/](crates/hapsim-profile/) | profile JSON 解析/校验、参数派生 |
 | [crates/hapsim-plan/](crates/hapsim-plan/) | 启动计划：profile/instance/ability/want |
 | [crates/hapsim-launch/](crates/hapsim-launch/) | `launcher.conf` 生成与原子写入 |
-| [native/engine/](native/engine/) | engine：conf/argv、实例目录、flock 锁、`control.sock` bind、param 灌入；OHOS 构建加载镜像 ArkVM 并执行 bootstrap |
+| [native/engine/](native/engine/) | engine：conf/argv、实例目录、flock 锁、`control.sock` bind、param 灌入、Bootstrap argv 构造与结果映射 |
+| [native/runtime-shim/](native/runtime-shim/) | 唯一接触 ArkVM JSNApi ABI 的层：模块记录实例化、导出查找、可调用性检查、以单个 `string[]` 调用 `main`；缺 `HasPendingException` 时降级 |
 | [tests/integration/p1.sh](tests/integration/p1.sh) | P1/P2 验收：config-only、dry-run、engine exec、实例/param、`--fresh`/`--timeout`、instances/path |
 | [tests/integration/p3.sh](tests/integration/p3.sh) | P3 验收：镜像 ArkVM 执行 bootstrap，逐个查询 53 个注册项，断言 2 个手写 SA 与 stub 划分（`window_manager` 同时断言 `id=9000` 和 `name`） |
 | [tests/integration/run-all.sh](tests/integration/run-all.sh) | P1–P3 一条命令全跑：cargo test、engine selftest、bootstrap selftest（缺 node 则 exit 2）、P1/P2、P3；缺镜像 sysroot 时 P3 不运行，打印 `HAPSIM-P1-P3-SKIPPED` 并以 exit 2 结束（显式 `HAPSIM_ALLOW_P3_SKIP=1` 时 exit 0；两种情况都不打印 OK，见下） |
-| [arkts/bootstrap/](arkts/bootstrap/) | `bootstrap.js`/`selftest.js` 与 `hapsim-bootstrap.abc`：SamgrHost + 53 个注册项（2 个手写 SA + 51 个空壳） |
+| [arkts/bootstrap/](arkts/bootstrap/) | `bootstrap.js`/`selftest.js` 与 `hapsim-bootstrap.abc`：ES module 导出 `main(args)`；SamgrHost + 53 个注册项（2 个手写 SA + 51 个空壳） |
 | [spikes/p0/](spikes/p0/) | P0/P0.5 演示：执行 `.abc`；`hap_host` 按 `@bundle:` 记录执行 HAP 的 `ets/modules.abc` |
 | [spikes/p0/runtime-manifest.json](spikes/p0/runtime-manifest.json) | 固定运行时：image/loader/ArkVM/etsstdlib 的版本与 SHA-256；`env.sh` 校验已提取库，`verify-runtime.sh` 校验三张镜像 |
 | [spikes/p06/](spikes/p06/) | P0.6：`libruntime.z.so` / ArkUI 的 dlopen、同 SONAME shim 注入，以及镜像 ArkUI/Rosen + CPU Skia 的离屏首帧（`out/first-frame.png`） |
@@ -86,15 +93,16 @@ bootstrap，真实 HAP 不会被解析或安装。
 | `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 179 个：160 单元 + 19 CLI 黑盒契约）+ `p1.sh` |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
-| OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并执行 bootstrap | 已实现（依赖本地镜像 sysroot） | `p3.sh` |
+| OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并按 `main_module`/`main_function` 调用 `Bootstrap.main(args)` | 已实现（依赖本地镜像 sysroot）；入口缺失 `bootstrap-entry-missing`，`main` 未捕获异常 `bootstrap-failed`，缺 `HasPendingException` 降级 `bootstrap-unverified` | `selftest.sh`（fake VM：入口名/argv 逐元素、entry-missing、throw、成功事件）+ `p3.sh` |
+| Bootstrap argv 契约 | 已实现：`<bundle>`、`--instance`、`--module`、可选 `--ability`/`--headless`、`--`、want 三元组，逐元素原样；空 want 时 `--` 仍是最后一个元素 | `selftest.sh`（fake VM 记录一元素一行，含空串边界与顺序） |
 | SA 注册表：53 项 = 2 个手写 + 51 个空壳 | 已实现；手写 SA 是 semantic/registry-local，非 wire-compatible | `p3.sh`（`sas=53` / `count=53` / `HAPSIM-SA-HANDWRITTEN-OK` / `HAPSIM-SA-CAPS`）+ `arkts/bootstrap/selftest.js` |
 | control.sock 命令循环 | 未实现：只 `bind`，不 `listen`/`accept`/服务 | — |
 | `--headless` / `--window` 的窗口呈现 | 未实现；标志只写 `const.hapsim.headless` 并打印 `HAPSIM-WARN option-inert` | `p1.sh`（参数存在） |
 | GPU 渲染、宿主音频 | 未实现；`--renderer gpu` / `--audio host` exit 2（`HAPSIM-UNIMPL`） | `p1.sh` |
-| 退出码 1 | 已实现转发：bootstrap 执行期未捕获异常（`bootstrap-failed`），CLI 原样保留子进程退出码，不改号 | `cargo test`：`crates/hapsim-cli/tests/run_contract.rs` 的 `bootstrap_failure_exit_one_is_forwarded_verbatim`（fake engine）；production 路径是 `launcher.c` 的 `run_bootstrap` bootstrap-failed 分支，需 OHOS 构建/手工复现 |
+| 退出码 1 | 已实现转发：bootstrap 执行期未捕获异常（`bootstrap-failed`），CLI 原样保留子进程退出码，不改号 | `cargo test`：`crates/hapsim-cli/tests/run_contract.rs` 的 `bootstrap_failure_exit_one_is_forwarded_verbatim`（fake engine）；production 路径由 `native/engine/selftest.sh` 的 fake ArkVM（`HAPSIM_STUB_MAIN_THROW=1`）在 runtime 构建上复现 |
 | 退出码 3 | 已实现：JSVM/运行时初始化失败（缺 JSNApi 符号、`CreateJSVM` 失败），是 exit 2 的诊断子码，agent 按“无法启动”处理；没有 Android 式 ANR | `p1.sh`（fake engine 断言 exit 3） |
 | HAP 预检（P4-A）：`zip` crate（central directory + DEFLATE），取 `module.json`/`config.json`，`hap_meta::validate_metadata` 已接线；同时提取 `app.versionName`/`versionCode` 与 abilities 列表（不改变既有文本/JSON 字段） | 已实现；预检本身不安装、不写 data root、不 exec、不校验签名 | `cargo test`（`hapsim-hap` 单测）+ `p4.sh`（32 个 fixture：两种压缩、FA/stage、缺条目、坏元数据、zip-slip/绝对路径/符号链接、空名/NUL/反斜杠/盘符、EOCD 少报条目、cd_size 缩短隐藏条目、前置字节（相对 cd_offset）、条目数超限、实际遍历超 4 MiB 而 cd_size 谎报、超大/zip-bomb/声明总量超限、非 ZIP、加密、bundle 不一致，以及 P4-B 的 installable-v1/v2、version-missing/version-invalid） |
-| HAP 安装（P4-B 第 1 轮）：真实 `run --hap` 在实例锁内预检 → 安装 → 写 launcher.conf → exec；`<data-root>/data/bundles/<bundle>/<version>/` 含解压树 + `bundle.json`（0600）+ `base.hap`（0600）；同版本重装幂等、不同版本共存；失败时回滚，正常成功与本机可复现的失败都不留 `.tmp-*`/`.old-*`；若新版本已激活但删除上一版本树失败，返回 `install-atomic`、错误文本给出残留 `.old-*` 路径，新版本保持 active 且不打印 `HAPSIM-BUNDLE-INSTALLED`；锁被占用时 `install-locked` | 已实现；engine 的 `Bootstrap.main(args)`/`started` 事件、AppRunner、签名校验仍未实现（第 2 轮及以后） | `cargo test`（`hapsim-install` 单测：树/权限/manifest/SHA-256/幂等/共存/失败原子性）+ `p4.sh`（安装树/0600/0700/bundle.json 字段/base.hap 摘要/engine 标记、--json 单文档、幂等、共存、install-locked、版本拒绝零写、0555 失败后旧版本完好；root 跳过打印 `HAPSIM-P4B-ATOMIC-SKIPPED reason=root`） |
+| HAP 安装（P4-B 第 1 轮）：真实 `run --hap` 在实例锁内预检 → 安装 → 写 launcher.conf → exec；`<data-root>/data/bundles/<bundle>/<version>/` 含解压树 + `bundle.json`（0600）+ `base.hap`（0600）；同版本重装幂等、不同版本共存；失败时回滚，正常成功与本机可复现的失败都不留 `.tmp-*`/`.old-*`；若新版本已激活但删除上一版本树失败，返回 `install-atomic`、错误文本给出残留 `.old-*` 路径，新版本保持 active 且不打印 `HAPSIM-BUNDLE-INSTALLED`；锁被占用时 `install-locked` | 已实现；P4-B 第 2 轮的 bootstrap 入口已接线（见上行）；AppRunner、签名校验仍未实现 | `cargo test`（`hapsim-install` 单测：树/权限/manifest/SHA-256/幂等/共存/失败原子性）+ `p4.sh`（安装树/0600/0700/bundle.json 字段/base.hap 摘要/engine 标记、--json 单文档、幂等、共存、install-locked、版本拒绝零写、0555 失败后旧版本完好；root 跳过打印 `HAPSIM-P4B-ATOMIC-SKIPPED reason=root`） |
 | AbilityRuntime / ArkUI / 首帧 / dump-views / 输入 | 未实现（P5–P8）；只有 P0.6 的离屏绘制 spike 证据 | `spikes/p06/` |
 | native `libsamgr_proxy` / `libipc_single` 同 SONAME shim | 未实现（P5） | — |
 | CLI 并发拒绝 | 已实现：写 conf 前用非阻塞 `flock` 探测并持有 `.lock` 整个写路径（不看 `control.sock`）；`--fresh` 的删除在 engine 持锁后执行，`p1.sh` 用外部 `flock` 验证不会删除活实例的数据 | 见下 |
@@ -293,7 +301,11 @@ engine 的受控致命路径（usage/conf/lock/socket/abc 预检等）都会发
 形状是 `--json` 的 `error.code`（`usage|io|profile|profiles-missing|profiles-unreadable|config|unsupported|data-root-not-dedicated|fresh-partial`），
 没有 engine 事件。exit 2 内部按 `runtime` 分三类：`stub`（host 无运行时）、
 `none`（选定运行时之前的 conf/usage/lock/socket 失败）、`arkvm`（abc 预检
-失败），详见 DESIGN §7.13“三类 exit 2 的区分”。用 `--engine` 可指向
+失败或 `bootstrap-entry-missing`），详见 DESIGN §7.13“三类 exit 2 的区分”。
+`bootstrap-entry-missing` 表示 `main_module`/`main_function` 指向的模块或
+导出不存在、或导出不可调用：exit 2、`bootstrapOnly=false`，不发
+READY/BOOTSTRAP-OK；`main` 调用期的未捕获异常是 `bootstrap-failed`（exit 1、
+`bootstrapOnly=true`）。用 `--engine` 可指向
 host 版（配置/实例/param）或 OHOS 版（额外加载镜像 ArkVM 与 bootstrap）。
 
 `instances` 列出 `~/.hapsim/run/*` 的运行状态（`.lock` 的 flock 是否被
@@ -427,7 +439,7 @@ archive-offset 重定位；相对 `cd_offset` 的前置写法可用。绝对 `cd
 fixture 在 [tests/hap/](tests/hap/) 并以二进制提交；离线重新生成用
 `python3 tests/hap/make_fixtures.py`，测试运行本身不需要 Python。
 
-### HAP 安装（P4-B 第 1 轮）
+### HAP 安装与 bootstrap 入口（P4-B）
 
 真实的 `hapsim run <bundleName> --hap FILE` 按以下顺序执行；任何一步失败
 都不会留下半安装的包：
@@ -445,9 +457,10 @@ fixture 在 [tests/hap/](tests/hap/) 并以二进制提交；离线重新生成�
    写 `base.hap` 并解压；解压复用 P4-A 的路径/符号链接/单条目与 64 MiB
    总量上限（每项 `take(declared+1)` 且 produced 必须等于 declared）；
 5. **launcher.conf**：安装成功后才生成（既有 Profile/Plan 逻辑不变）；
-6. **exec engine**：host 版 engine 仍是 stub，报告
-   `runtime=stub appStarted=false` 并以 exit 2 结束；安装成功不会被伪装成
-   应用启动成功。
+6. **exec engine**：engine 构造 Bootstrap argv，并按 conf 的
+   `main_module`/`main_function` 调用 `main(args)`；host 版 engine 仍是
+   stub，报告 `runtime=stub appStarted=false` 并以 exit 2 结束，安装成功
+   不会被伪装成应用启动成功。
 
 目录布局（版本根即解压根）：
 
@@ -605,8 +618,8 @@ token 在 stderr，stdout 只有一个 JSON 文档。`bundle.json` 的
   看不到被丢弃的终态行，同样会得到 `runtime=unknown`（事件行本身不会丢）。
   CLI 不会为这些运行合成 reason（`failureReason` 为 `null`）。
   `appStarted`/`bootstrapOnly` 是
-  事实：`bootstrapOnly` 只在 bootstrap 实际开始后为 `true`（P1–P3 成功
-  跑完 bootstrap 时为 `appStarted=false bootstrapOnly=true`，启动前失败
+  事实：`bootstrapOnly` 只在 bootstrap 实际开始后为 `true`（P4 成功
+  跑完 `main` 时为 `appStarted=false bootstrapOnly=true`，启动前失败
   为 false）；engine 若送来自相矛盾的 `appStarted=true bootstrapOnly=true`，
   CLI 归一化为 `runtime=unknown`、两个布尔均 false，并在 **stderr**
   （`--json` 时同样只在 stderr，绝不进 JSON 文档）打印
@@ -782,7 +795,7 @@ RenderService/EGL/GPU；`selftest.sh` 校验 PNG 尺寸、颜色与文字像素�
 空壳 `libsamgr_proxy`/`libipc_single` 原生 shim 仍未实现（符号面可枚举，
 465 个未定义符号）；P3 的 SA 注册表在 ArkTS 侧，供 bootstrap 自检。
 
-**P1–P3 自检通过（2026-12-21；docs at batch J commit，code/self-check at 5daf094 + 106d2a9 (batch K)）；P4-A 自检通过（2026-12-22）；P4-B 第 1 轮（安装 + run 接线）自检通过（2026-12-22）**。
+**P1–P3 自检通过（2026-12-21；docs at batch J commit，code/self-check at 5daf094 + 106d2a9 (batch K)）；P4-A 自检通过（2026-12-22）；P4-B（安装 + run 接线 + bootstrap 入口）自检通过（2026-12-22）**。
 这里说的“通过”是自检脚本和单元测试层面，不等于产品能力已经完整：
 
 - **P1**：`--config-only` 生成 `launcher.conf`；`--dry-run` 输出完整计划
@@ -796,8 +809,10 @@ RenderService/EGL/GPU；`selftest.sh` 校验 PNG 尺寸、颜色与文字像素�
   `--fresh`、`--engine`；`run --headless` 可真实执行。已由 `p1.sh` 覆盖。
   注意 `--headless` 只是 inert 标志（见上）。
 - **P3**：`arkts/bootstrap` 经 SDK `es2abc` 编译为
-  `hapsim-bootstrap.abc`；OHOS 版 engine `dlopen` 镜像
-  `libark_jsruntime.so`，执行 bootstrap，注册并逐个查询 53 个注册项
+  `hapsim-bootstrap.abc`（P4 起是 merged ES module，记录名
+  `com/hapsim/Bootstrap`，导出 `main(args)`）；OHOS 版 engine `dlopen` 镜像
+  `libark_jsruntime.so`，按 conf 的 `main_module`/`main_function` 调用该
+  入口，注册并逐个查询 53 个注册项
   （`HAPSIM-BOOTSTRAP-OK sas=53`、`HAPSIM-SA-QUERY-OK count=53`）。
   其中 2 个是手写 SA（180/401，semantic、registry-local、非
   wire-compatible），51 个是空壳 stub（保留 id 9000–9099，恒
@@ -817,14 +832,20 @@ RenderService/EGL/GPU；`selftest.sh` 校验 PNG 尺寸、颜色与文字像素�
   对 bundle/module/main ability/abilities 逐项调用
   `hap_meta::validate_metadata`。预检本身不安装、不写 data root、不 exec；
   `p4.sh` 用 32 个提交的 fixture 断言文本/JSON 两面与「目录未创建」。
-- **P4-B 第 1 轮**：真实 `run --hap` 在预检与版本门禁之后、实例锁内调用
+- **P4-B**：真实 `run --hap` 在预检与版本门禁之后、实例锁内调用
   `hapsim-install`，把 HAP 原子安装到
   `data/bundles/<bundle>/<version>/`，再走既有 launcher.conf/exec 路径。
   `p4.sh` 覆盖安装树与 0600/0700、`bundle.json`/`base.hap`、同版本幂等、
   版本共存、`install-locked`、版本拒绝零写与 0555 失败后旧版本完好，
   并证明 host stub 仍以 `runtime=stub appStarted=false` exit 2 结束
-  （安装成功不被伪装成启动成功）。engine 的 `Bootstrap.main(args)`/
-  `started` 事件属于第 2 轮，未实现。
+  （安装成功不被伪装成启动成功）。第 2 轮把 engine 入口改成按
+  `main_module`/`main_function` 调用 `Bootstrap.main(args)`：`selftest.sh`
+  用 fake VM 逐元素断言入口名与 argv（含空 want 的 `--` 结尾、多个 want
+  的顺序、空串边界）、`bootstrap-entry-missing`（exit 2 /
+  `bootstrapOnly=false`）、`bootstrap-failed`（exit 1 /
+  `bootstrapOnly=true`）与成功事件；`p3.sh` 在真实镜像上走同一入口。
+  `started` 事件的最终形态仍等 owner 裁决，当前按 A（BOOTSTRAP-OK +
+  `reason=ok` 即成功事件）。AppRunner 仍未实现。
 
 `tests/integration/run-all.sh` 一条命令跑完：`cargo test`（数量见上）、
 engine selftest、bootstrap selftest（node 不存在时 exit 2）、P1/P2 与
@@ -840,10 +861,9 @@ Ability/ArkUI 行为没有任何集成测试，因为对应实现还不存在；
 
 后续按 [DESIGN.md](DESIGN.md) §12：
 
-1. **P4**：P4-A（HAP ZIP 元数据预检）与 P4-B 第 1 轮（安装布局、
-   `bundle.json`、run 接线）已完成；剩余是 engine 的
-   `Bootstrap.main(args)`/`started` 事件（第 2 轮）、ABI/API 门禁与
-   AppRunner；
+1. **P4**：P4-A（HAP ZIP 元数据预检）与 P4-B（安装布局、
+   `bundle.json`、run 接线、`Bootstrap.main(args)` 入口与 argv 契约）已完成；
+   剩余是 `started` 事件的最终裁定、ABI/API 门禁与 AppRunner；
 2. **P5**：AbilityRuntime/AbilityHost + native `libsamgr_proxy`/`libipc_single`
    同 SONAME shim，把 framework 调用转进 SA 表；
 3. **P6**：ArkUI `libace_compatible.z.so` + 离屏 surface，把真实页面

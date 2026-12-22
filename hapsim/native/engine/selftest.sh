@@ -49,6 +49,19 @@ grep -v '^main_function' "$here/tests/launcher.conf" >"$tmp/missing.conf"
 expect_fail "$tmp/missing.conf" --check
 grep -q "missing required key 'main_function'" "$out/log.txt" || fail "missing key message"
 
+# P4 resolves the entry keys for real: an empty value is a config error too,
+# with the same exit 2 / config-error as a missing key.
+sed 's/^main_module.*/main_module   =/' "$here/tests/launcher.conf" \
+    >"$tmp/empty-main-module.conf"
+expect_fail "$tmp/empty-main-module.conf" --check
+grep -q 'main_module: must not be empty' "$out/log.txt" \
+    || fail "empty main_module message"
+sed 's/^main_function.*/main_function =/' "$here/tests/launcher.conf" \
+    >"$tmp/empty-main-function.conf"
+expect_fail "$tmp/empty-main-function.conf" --check
+grep -q 'main_function: must not be empty' "$out/log.txt" \
+    || fail "empty main_function message"
+
 sed 's|${H}|${NOPE}|' "$here/tests/launcher.conf" >"$tmp/unknown-var.conf"
 expect_fail "$tmp/unknown-var.conf" --check
 grep -q "unknown variable 'NOPE'" "$out/log.txt" || fail "unknown variable message"
@@ -196,7 +209,8 @@ fi
 cc=${CC:-cc}
 rt_engine=$out/hapsim_engine_runtime
 "$cc" -std=c11 -O2 -Wall -Wextra -Werror -I"$here" \
-    -o "$rt_engine" "$here/conf.c" "$here/launcher.c" -ldl || fail "runtime host engine build"
+    -o "$rt_engine" "$here/conf.c" "$here/launcher.c" \
+    "$here/../runtime-shim/runtime_shim.c" -ldl || fail "runtime host engine build"
 stub_dir=$tmp/host/lib64/platformsdk
 mkdir -p "$stub_dir" "$tmp/sysroot/system/framework"
 "$cc" -std=c11 -O2 -Wall -Wextra -Werror -shared -fPIC \
@@ -273,7 +287,8 @@ mkdir -p "$ok_stub_dir"
     -o "$ok_stub_dir/libark_jsruntime.so" "$here/tests/stub_runtime.c" \
     || fail "pending stub runtime build"
 sed "s|$tmp/host|$tmp/host-ok|g" "$tmp/live.conf" >"$tmp/live-ok.conf"
-run_runtime ok "$tmp/live-ok.conf" --bundle com.example --headless
+trace=$tmp/trace.txt
+HAPSIM_STUB_TRACE_FILE=$trace run_runtime ok "$tmp/live-ok.conf" --bundle com.example --headless
 [ "$run_code" -eq 0 ] || fail "healthy run: expected exit 0, got $run_code"
 grep -qx 'status runtime=arkvm appStarted=false bootstrapOnly=true reason=ok' \
     "$run_status" || fail "healthy run: fd 3 did not report reason=ok"
@@ -282,6 +297,25 @@ grep -q 'HAPSIM-BOOTSTRAP-OK instance=selftest' "$run_stdout" \
 if grep -q 'symbol=pending' "$run_stderr"; then
     fail "healthy run: warned about pending even though it is exported"
 fi
+
+# P4 entry contract: the fake VM records main_module/main_function and the
+# Bootstrap argv one element per line.  No want: `--` is the last element and
+# a missing --module keeps its slot as an empty string (element count stays
+# exact; nothing is dropped or joined).
+grep -qx "$(printf 'module\t@bundle:com/hapsim/Bootstrap')" "$trace" \
+    || fail "entry trace: main_module did not become @bundle:com/hapsim/Bootstrap"
+grep -qx "$(printf 'function\tmain')" "$trace" \
+    || fail "entry trace: main_function was not main"
+grep -qx "$(printf 'argc\t1')" "$trace" || fail "entry trace: main got more than one argument"
+[ "$(awk -F'\t' '$1 == "argv" { n++ } END { print n + 0 }' "$trace")" -eq 7 ] \
+    || fail "entry trace: argv array does not hold 7 elements"
+trace_argv=$(awk -F'\t' '$1 == "argv" { print $2 }' "$trace")
+expected_argv=$(printf '%s\n' com.example --instance selftest --module '' --headless --)
+[ "$trace_argv" = "$expected_argv" ] || {
+    printf '%s\n' "$trace_argv" >&2
+    fail "entry trace: argv elements/order differ from the contract"
+}
+echo "ok: entry/argv trace (no want, trailing --, empty module slot)"
 unset HAPSIM_STUB_EXEC_RC
 
 # Execute's real return value is bool.  A false return with HasPendingException
@@ -300,6 +334,80 @@ if grep -q 'HAPSIM-BOOTSTRAP-OK' "$run_stdout"; then
     fail "Execute-failure run: claimed BOOTSTRAP-OK after Execute returned false"
 fi
 echo "ok: healthy pending path stays verified; Execute=false fails"
+
+# Multiple want triples and an ability: order and element content are a
+# verbatim replay of the engine argv, no reordering.
+HAPSIM_STUB_TRACE_FILE=$trace run_runtime want3 "$tmp/live-ok.conf" \
+    --bundle com.example --module entry --ability Main --headless \
+    --ps k1 v1 --pi k2 42 --pb k3 true --psn k4 a,b --pp k5 '{"x":1}'
+[ "$run_code" -eq 0 ] || fail "want replay: expected exit 0, got $run_code"
+grep -qx "$(printf 'argc\t1')" "$trace" || fail "want replay: main got more than one argument"
+[ "$(awk -F'\t' '$1 == "argv" { n++ } END { print n + 0 }' "$trace")" -eq 24 ] \
+    || fail "want replay: argv array does not hold 24 elements"
+trace_argv=$(awk -F'\t' '$1 == "argv" { print $2 }' "$trace")
+expected_argv=$(printf '%s\n' com.example --instance selftest --module entry \
+    --ability Main --headless -- \
+    --ps k1 v1 --pi k2 42 --pb k3 true --psn k4 a,b --pp k5 '{"x":1}')
+[ "$trace_argv" = "$expected_argv" ] || {
+    printf '%s\n' "$trace_argv" >&2
+    fail "want replay: argv elements/order differ from the contract"
+}
+echo "ok: want triples replay in order (ability/headless/-- preserved)"
+
+# The entry keys are parsed, not copied: changing them changes what the
+# runtime asks the VM to instantiate and call.
+sed -e 's/^main_module.*/main_module   = com.hapsim.Other/' \
+    -e 's/^main_function.*/main_function = boot/' \
+    "$tmp/live-ok.conf" >"$tmp/entry-other.conf"
+HAPSIM_STUB_TRACE_FILE=$trace run_runtime entryother "$tmp/entry-other.conf" \
+    --bundle com.example --headless
+[ "$run_code" -eq 0 ] || fail "entry-other: expected exit 0, got $run_code"
+grep -qx "$(printf 'module\t@bundle:com/hapsim/Other')" "$trace" \
+    || fail "entry-other: main_module was ignored"
+grep -qx "$(printf 'function\tboot')" "$trace" \
+    || fail "entry-other: main_function was ignored"
+echo "ok: main_module/main_function drive the entry lookup"
+
+# Missing module/export and a non-callable export are the same contract:
+# bootstrap-entry-missing, exit 2, bootstrapOnly=false, never READY/OK.
+for fault in entry_missing entry_not_function; do
+    if [ "$fault" = entry_missing ]; then
+        HAPSIM_STUB_ENTRY_MISSING=1 HAPSIM_STUB_TRACE_FILE=$trace \
+            run_runtime "$fault" "$tmp/live-ok.conf" --bundle com.example --headless
+    else
+        HAPSIM_STUB_ENTRY_NOT_FUNCTION=1 HAPSIM_STUB_TRACE_FILE=$trace \
+            run_runtime "$fault" "$tmp/live-ok.conf" --bundle com.example --headless
+    fi
+    [ "$run_code" -eq 2 ] || fail "$fault: expected exit 2, got $run_code"
+    grep -qx 'status runtime=arkvm appStarted=false bootstrapOnly=false reason=bootstrap-entry-missing' \
+        "$run_status" || fail "$fault: wrong fd 3 status"
+    if grep -q 'HAPSIM-ENGINE-READY\|HAPSIM-BOOTSTRAP-OK' "$run_stdout"; then
+        fail "$fault: a missing entry was reported as success"
+    fi
+    if grep -q 'reason=ok' "$run_status"; then
+        fail "$fault: fd 3 claimed ok"
+    fi
+    grep -q 'reason=bootstrap-entry-missing' "$run_stdout" \
+        || fail "$fault: no START-FAILED event"
+done
+echo "ok: entry-missing (module or non-function export) is honest"
+
+# main() raising an uncaught exception: bootstrap-failed, exit 1, and
+# bootstrapOnly=true because the entry was actually called.
+HAPSIM_STUB_MAIN_THROW=1 HAPSIM_STUB_TRACE_FILE=$trace \
+    run_runtime mainthrow "$tmp/live-ok.conf" --bundle com.example --headless
+[ "$run_code" -eq 1 ] || fail "main throw: expected exit 1, got $run_code"
+grep -qx 'status runtime=arkvm appStarted=false bootstrapOnly=true reason=bootstrap-failed' \
+    "$run_status" || fail "main throw: wrong fd 3 status"
+if grep -q 'HAPSIM-BOOTSTRAP-OK' "$run_stdout"; then
+    fail "main throw: claimed BOOTSTRAP-OK"
+fi
+grep -q 'engine: uncaught exception ' "$run_stderr" \
+    || fail "main throw: no diagnostic on stderr"
+grep -qx "$(printf 'argc\t1')" "$trace" \
+    && [ "$(awk -F'\t' '$1 == "argv" { n++ } END { print n + 0 }' "$trace")" -eq 7 ] \
+    || fail "main throw: main was not reached with the argv array"
+echo "ok: main() exception maps to bootstrap-failed exit 1"
 
 # --fresh: not atomic, but never silently half-deleted.  Each subtree is
 # reported on the fd 3 status line; a subtree counts as deleted only when it

@@ -1,0 +1,313 @@
+/*
+ * runtime_shim.c — ArkVM JSNApi ABI adapter for the P4 bootstrap entry.
+ *
+ * The symbol set below is the one verified in docs/RUNTIME-FROM-IMAGE.md §5:
+ * CreateJSVM, ExecuteModuleBufferSecure, GetExportObjectFromOhmUrl,
+ * JSValueRef::IsFunction, StringRef::NewFromUtf8, ArrayRef::New,
+ * ArrayRef::SetValueAt and FunctionRef::Call.  HasPendingException stays the
+ * only way to prove success, so it remains optional in the symbol table but
+ * decisive for the result code.
+ *
+ * Local<T> is a single uintptr_t in this ABI (jsnapi_expo.h), so it travels
+ * as an integer over these C function pointers.  That is the same assumption
+ * the existing 24-byte std::__h::string adapter makes.
+ */
+#define _POSIX_C_SOURCE 200809L
+
+#include "runtime_shim.h"
+
+#include <dlfcn.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef void *(*CreateJSVM)(const void *option);
+typedef bool (*ExecModuleSecure)(void *vm, unsigned char *buf, int size,
+                                 const void *filename, int needUpdate,
+                                 void *fileMapper);
+typedef uintptr_t (*GetExportFn)(void *vm, const void *ohm_url,
+                                 const void *key);
+typedef bool (*IsFunctionFn)(void *self, const void *vm);
+typedef uintptr_t (*StringNewFn)(const void *vm, const char *utf8, int length);
+typedef uintptr_t (*ArrayNewFn)(const void *vm, unsigned int length);
+typedef bool (*ArraySetFn)(const void *vm, uintptr_t array,
+                           unsigned int index, uintptr_t value);
+typedef uintptr_t (*CallFn)(void *self, const void *vm, uintptr_t this_obj,
+                            const uintptr_t *argv, int argc);
+typedef bool (*HasPendingFn)(const void *vm);
+typedef void (*EnableUncaughtFn)(void *vm);
+typedef void (*PrintExceptionFn)(const void *vm);
+typedef uintptr_t (*GetAndClearFn)(const void *vm);
+typedef void (*DestroyJSVM)(void *vm);
+
+#define SYM_CREATE "_ZN5panda6JSNApi10CreateJSVMERKNS_13RuntimeOptionE"
+#define SYM_EXECM                                                                    \
+    "_ZN5panda6JSNApi25ExecuteModuleBufferSecureEPNS_10ecmascript6EcmaVMEPhiRKNSt3__h12basic_stringIcNS5_11char_traitsIcEENS5_9allocatorIcEEEEbPv"
+#define SYM_EXPORT                                                                   \
+    "_ZN5panda6JSNApi25GetExportObjectFromOhmUrlEPNS_10ecmascript6EcmaVMERKNSt3__h12basic_stringIcNS4_11char_traitsIcEENS4_9allocatorIcEEEESC_"
+#define SYM_ISFN "_ZN5panda10JSValueRef10IsFunctionEPKNS_10ecmascript6EcmaVME"
+#define SYM_STR                                                                      \
+    "_ZN5panda9StringRef11NewFromUtf8EPKNS_10ecmascript6EcmaVMEPKci"
+#define SYM_ARR "_ZN5panda8ArrayRef3NewEPKNS_10ecmascript6EcmaVMEj"
+#define SYM_ARRSET                                                                   \
+    "_ZN5panda8ArrayRef10SetValueAtEPKNS_10ecmascript6EcmaVMENS_5LocalINS_10JSValueRefEEEjS7_"
+#define SYM_CALL                                                                     \
+    "_ZN5panda11FunctionRef4CallEPKNS_10ecmascript6EcmaVMENS_5LocalINS_10JSValueRefEEEPKS7_ib"
+#define SYM_PENDING "_ZN5panda6JSNApi19HasPendingExceptionEPKNS_10ecmascript6EcmaVME"
+#define SYM_ENABLE_UNCAUGHT                                                          \
+    "_ZN5panda6JSNApi30EnableUserUncaughtErrorHandlerEPNS_10ecmascript6EcmaVME"
+#define SYM_PRINTEX "_ZN5panda6JSNApi18PrintExceptionInfoEPKNS_10ecmascript6EcmaVME"
+#define SYM_CLEAREX                                                                  \
+    "_ZN5panda6JSNApi28GetAndClearUncaughtExceptionEPKNS_10ecmascript6EcmaVME"
+#define SYM_DESTROY "_ZN5panda6JSNApi11DestroyJSVMEPNS_10ecmascript6EcmaVME"
+
+/* 24-byte std::__h::basic_string, classic libc++ layout. */
+typedef struct {
+    unsigned char b[24];
+} hstr;
+
+static void hstr_init(hstr *s, const char *str)
+{
+    size_t n = strlen(str);
+    memset(s, 0, sizeof(*s));
+    if (n <= 22) {
+        s->b[0] = (unsigned char)(n << 1);
+        memcpy(s->b + 1, str, n);
+    } else {
+        char *heap = malloc(n + 1);
+        if (heap == NULL)
+            return;
+        memcpy(heap, str, n + 1);
+        unsigned long long head = ((unsigned long long)n + 1) * 2 + 1;
+        memcpy(s->b + 0, &head, 8);
+        memcpy(s->b + 8, &n, 8);
+        memcpy(s->b + 16, &heap, 8);
+    }
+}
+
+static unsigned char *read_file(const char *path, long *size)
+{
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL)
+        return NULL;
+    fseek(fp, 0, SEEK_END);
+    *size = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (*size <= 0) {
+        fclose(fp);
+        return NULL;
+    }
+    unsigned char *buf = malloc((size_t)*size);
+    if (buf == NULL || fread(buf, 1, (size_t)*size, fp) != (size_t)*size) {
+        free(buf);
+        fclose(fp);
+        return NULL;
+    }
+    fclose(fp);
+    return buf;
+}
+
+/* main_module is a logical module name; the bootstrap abc records it with
+ * slashes, addressed through an ohm URL.  "com.hapsim.Bootstrap" therefore
+ * becomes "@bundle:com/hapsim/Bootstrap".  This is a string transformation
+ * only: argv elements are never touched. */
+static char *bootstrap_ohm_url(const char *main_module)
+{
+    size_t n = strlen(main_module);
+    char *url = malloc(n + sizeof("@bundle:"));
+    if (url == NULL)
+        return NULL;
+    memcpy(url, "@bundle:", sizeof("@bundle:") - 1);
+    for (size_t i = 0; i < n; i++)
+        url[sizeof("@bundle:") - 1 + i] =
+            main_module[i] == '.' ? '/' : main_module[i];
+    url[sizeof("@bundle:") - 1 + n] = '\0';
+    return url;
+}
+
+/* Optional symbols keep the bootstrap running, but their absence narrows what
+ * the engine can observe.  HasPendingException is the important one: it is the
+ * only way to learn whether an uncaught JS exception is pending.  Without it
+ * the engine cannot prove the bootstrap succeeded, so it must not report
+ * reason=ok.  Say that on stderr; stdout is the machine-readable event stream. */
+static void warn_missing_bootstrap_symbol(const char *symbol,
+                                          const char *consequence)
+{
+    fprintf(stderr, "HAPSIM-WARN bootstrap-symbol-missing symbol=%s %s\n", symbol,
+            consequence);
+}
+
+int hapsim_runtime_started(HapsimRuntimeResult result)
+{
+    return result == HAPSIM_RUNTIME_OK || result == HAPSIM_RUNTIME_UNVERIFIED ||
+           result == HAPSIM_RUNTIME_BOOTSTRAP_FAILED;
+}
+
+HapsimRuntimeResult hapsim_runtime_start(const HapsimRuntimeConfig *config)
+{
+    void *h = dlopen(config->ark_lib, RTLD_NOW | RTLD_GLOBAL);
+    if (h == NULL) {
+        fprintf(stderr, "engine: dlopen %s: %s\n", config->ark_lib, dlerror());
+        return HAPSIM_RUNTIME_LIB;
+    }
+    CreateJSVM create = (CreateJSVM)dlsym(h, SYM_CREATE);
+    ExecModuleSecure exec_module = (ExecModuleSecure)dlsym(h, SYM_EXECM);
+    GetExportFn get_export = (GetExportFn)dlsym(h, SYM_EXPORT);
+    IsFunctionFn is_function = (IsFunctionFn)dlsym(h, SYM_ISFN);
+    StringNewFn string_new = (StringNewFn)dlsym(h, SYM_STR);
+    ArrayNewFn array_new = (ArrayNewFn)dlsym(h, SYM_ARR);
+    ArraySetFn array_set = (ArraySetFn)dlsym(h, SYM_ARRSET);
+    CallFn call = (CallFn)dlsym(h, SYM_CALL);
+    HasPendingFn pending = (HasPendingFn)dlsym(h, SYM_PENDING);
+    EnableUncaughtFn enable = (EnableUncaughtFn)dlsym(h, SYM_ENABLE_UNCAUGHT);
+    PrintExceptionFn print_ex = (PrintExceptionFn)dlsym(h, SYM_PRINTEX);
+    GetAndClearFn clear_ex = (GetAndClearFn)dlsym(h, SYM_CLEAREX);
+    DestroyJSVM destroy = (DestroyJSVM)dlsym(h, SYM_DESTROY);
+    if (create == NULL || exec_module == NULL || get_export == NULL ||
+        is_function == NULL || string_new == NULL || array_new == NULL ||
+        array_set == NULL || call == NULL) {
+        fprintf(stderr, "engine: missing JSNApi symbols in %s\n", config->ark_lib);
+        return HAPSIM_RUNTIME_SYMBOLS;
+    }
+    /* Optional capabilities: warn instead of failing, but name what is lost. */
+    if (pending == NULL)
+        warn_missing_bootstrap_symbol("pending", "bootstrap-exception-undetectable");
+    if (enable == NULL)
+        warn_missing_bootstrap_symbol("enable", "uncaught-handler-unregistered");
+    if (print_ex == NULL)
+        warn_missing_bootstrap_symbol("print_ex", "exception-details-unavailable");
+    if (clear_ex == NULL)
+        warn_missing_bootstrap_symbol("clear_ex", "exception-not-cleared");
+    if (destroy == NULL)
+        warn_missing_bootstrap_symbol("destroy", "vm-not-destroyed");
+
+    void *option = calloc(1, 64 * 1024);
+    if (option == NULL)
+        return HAPSIM_RUNTIME_JSVM;
+    void *vm = create(option);
+    if (vm == NULL) {
+        fprintf(stderr, "engine: CreateJSVM failed\n");
+        free(option);
+        return HAPSIM_RUNTIME_JSVM;
+    }
+
+    long size = 0;
+    unsigned char *abc = read_file(config->classpath_abc, &size);
+    if (abc == NULL) {
+        fprintf(stderr, "engine: cannot read %s\n", config->classpath_abc);
+        if (destroy)
+            destroy(vm);
+        free(option);
+        return HAPSIM_RUNTIME_ABC_MISSING;
+    }
+    if (size < 16 || memcmp(abc, "PANDA", 5) != 0) {
+        fprintf(stderr, "engine: %s is not a panda abc file\n",
+                config->classpath_abc);
+        free(abc);
+        if (destroy)
+            destroy(vm);
+        free(option);
+        return HAPSIM_RUNTIME_ABC_INVALID;
+    }
+
+    char *ohm_url = bootstrap_ohm_url(config->main_module);
+    if (ohm_url == NULL) {
+        free(abc);
+        if (destroy)
+            destroy(vm);
+        free(option);
+        return HAPSIM_RUNTIME_JSVM;
+    }
+    hstr function_name, url_string;
+    hstr_init(&function_name, config->main_function);
+    hstr_init(&url_string, ohm_url);
+
+    if (enable)
+        enable(vm);
+    bool exec_ok =
+        exec_module(vm, abc, (int)size, &url_string, 0, NULL);
+
+    /* Module record instantiation + export lookup + callability.  All of it
+     * stays inside this function; launcher.c never sees a JSNApi symbol. */
+    uintptr_t entry = get_export(vm, &url_string, &function_name);
+    if (entry == 0 || !is_function((void *)entry, vm)) {
+        fprintf(stderr,
+                "engine: bootstrap entry not found: module=%s function=%s\n",
+                config->main_module, config->main_function);
+        free(ohm_url);
+        free(abc);
+        if (destroy)
+            destroy(vm);
+        free(option);
+        return HAPSIM_RUNTIME_ENTRY_MISSING;
+    }
+    if (!exec_ok) {
+        /* Execute reported a failure that did not leave the entry
+         * unresolvable; it is still a failed bootstrap. */
+        fprintf(stderr, "engine: Execute reported failure for %s\n",
+                config->classpath_abc);
+        if (pending != NULL && pending(vm)) {
+            if (print_ex)
+                print_ex(vm);
+            if (clear_ex)
+                clear_ex(vm);
+        }
+        free(ohm_url);
+        free(abc);
+        if (destroy)
+            destroy(vm);
+        free(option);
+        return HAPSIM_RUNTIME_BOOTSTRAP_FAILED;
+    }
+
+    /* One JS string[] argument, element order preserved. */
+    uintptr_t args = array_new(vm, (unsigned int)config->argc);
+    int build_failed = args == 0;
+    for (int i = 0; !build_failed && i < config->argc; i++) {
+        uintptr_t value = string_new(vm, config->argv[i], -1);
+        if (value == 0 || !array_set(vm, args, (unsigned int)i, value))
+            build_failed = 1;
+    }
+    if (build_failed) {
+        fprintf(stderr, "engine: cannot build the bootstrap argv array\n");
+        free(ohm_url);
+        free(abc);
+        if (destroy)
+            destroy(vm);
+        free(option);
+        return HAPSIM_RUNTIME_BOOTSTRAP_FAILED;
+    }
+
+    /* main(args).  The export object is the receiver; argv is one element
+     * (the string array). */
+    uintptr_t call_argv[1] = {args};
+    call((void *)entry, vm, entry, call_argv, 1);
+
+    HapsimRuntimeResult result;
+    if (pending != NULL) {
+        if (pending(vm)) {
+            fprintf(stderr, "engine: uncaught exception in %s\n",
+                    config->classpath_abc);
+            if (print_ex)
+                print_ex(vm);
+            if (clear_ex)
+                clear_ex(vm);
+            result = HAPSIM_RUNTIME_BOOTSTRAP_FAILED;
+        } else {
+            result = HAPSIM_RUNTIME_OK;
+        }
+    } else {
+        /* A clean call is not proof of success when the pending exception
+         * query is missing.  Report an explicit degradation, never ok. */
+        result = HAPSIM_RUNTIME_UNVERIFIED;
+    }
+
+    free(ohm_url);
+    free(abc);
+    if (destroy)
+        destroy(vm);
+    free(option);
+    return result;
+}

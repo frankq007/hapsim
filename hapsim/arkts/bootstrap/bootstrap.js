@@ -18,9 +18,18 @@
  *
  * Plain JS on purpose: es2abc 1.1 accepts it and the image runtime only needs
  * `print` (no NAPI module is registered yet).
+ *
+ * P4 entry: this file is compiled as an ES module whose record is
+ * `com/hapsim/Bootstrap`; launcher.conf's main_module/main_function resolve
+ * to `export function main(args)` below.  `args` is the engine's Bootstrap
+ * argv (Step 6) and is passed through untouched; P3's work does not depend on
+ * it yet.
  */
-(function () {
+export function main(args) {
     "use strict";
+    if (!Array.isArray(args)) {
+        throw new Error("Bootstrap.main expects a string[] argument");
+    }
 
     /*
      * Ids verified against the bundled OpenHarmony source:
@@ -444,4 +453,4 @@
         " scope=registry-local methods=\"semantic hand-written, not wire-compatible\"");
     print("HAPSIM-SA-QUERY-OK count=" + queried);
     print("HAPSIM-BOOTSTRAP-DONE");
-})();
+}
