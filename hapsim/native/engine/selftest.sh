@@ -172,12 +172,10 @@ fi
 [ "$(cat "$tmp/run/selftest/data/param/persist.para")" = "$user_persist" ] \
     || fail "--fresh corrupted persist.para"
 
-# Optional-symbol warning: build the runtime host engine (no
-# HAPSIM_NO_RUNTIME) and a stub ArkVM that exports only the two required
-# symbols.  Execute returns void, so without HasPendingException the engine
-# cannot see an uncaught bootstrap exception: it still exits 0 and prints
-# READY.  That silent success is the documented degradation, but it must be
-# visible on stderr and must never leak into the stdout event stream.
+# Optional-symbol paths: build the runtime host engine (no
+# HAPSIM_NO_RUNTIME) and stub ArkVMs.  The default stub exports only the two
+# required symbols; a second build also exports HasPendingException so the
+# healthy path stays verified.
 cc=${CC:-cc}
 rt_engine=$out/hapsim_engine_runtime
 "$cc" -std=c11 -O2 -Wall -Wextra -Werror -I"$here" \
@@ -190,17 +188,43 @@ mkdir -p "$stub_dir" "$tmp/sysroot/system/framework"
 # A panda abc: only the magic and a plausible size matter to the preflight.
 printf 'PANDA-stub-bootstrap-payload\n' >"$tmp/sysroot/system/framework/hapsim-bootstrap.abc"
 
-set +e
-"$rt_engine" "$tmp/live.conf" --bundle com.example --headless \
-    >"$out/warn-stdout.txt" 2>"$out/warn-stderr.txt"
-warn_code=$?
-set -e
-# This is the degradation's premise: a bootstrap that could have thrown still
-# reports success.  The test pins it so a future fix (making pending required)
-# has to update the documented expectation deliberately.
-[ "$warn_code" -eq 0 ] || fail "symbol-warning run: expected exit 0, got $warn_code"
-grep -q 'HAPSIM-ENGINE-READY ' "$out/warn-stdout.txt" \
+# Run the runtime engine with a real fd 3 status channel (a FIFO plus a
+# background reader).  Sets run_code and the run_stdout/run_stderr/run_status
+# paths, so the fd 3 terminal state is assertable like the CLI sees it.
+run_runtime() {
+    prefix=$1
+    shift
+    fifo=$out/$prefix.pipe
+    rm -f "$fifo" "$out/$prefix.status"
+    mkfifo "$fifo"
+    cat "$fifo" >"$out/$prefix.status" &
+    reader=$!
+    set +e
+    "$rt_engine" "$@" >"$out/$prefix.stdout" 2>"$out/$prefix.stderr" 3>"$fifo"
+    run_code=$?
+    set -e
+    wait "$reader" || true
+    rm -f "$fifo"
+    run_stdout=$out/$prefix.stdout
+    run_stderr=$out/$prefix.stderr
+    run_status=$out/$prefix.status
+}
+
+# Missing pending means the engine cannot prove the bootstrap succeeded: it
+# must degrade explicitly (exit 0 is only "the process ended normally"), never
+# print BOOTSTRAP-OK, and never write reason=ok.
+run_runtime warn "$tmp/live.conf" --bundle com.example --headless
+[ "$run_code" -eq 0 ] || fail "symbol-warning run: expected exit 0, got $run_code"
+grep -q '^status runtime=arkvm appStarted=false bootstrapOnly=true reason=bootstrap-unverified$' \
+    "$run_status" || fail "symbol-warning run: fd 3 did not report reason=bootstrap-unverified"
+if grep -q 'reason=ok' "$run_status"; then
+    fail "symbol-warning run: fd 3 reported reason=ok without HasPendingException"
+fi
+grep -q 'HAPSIM-ENGINE-READY ' "$run_stdout" \
     || fail "symbol-warning run: no READY marker"
+if grep -q 'HAPSIM-BOOTSTRAP-OK' "$run_stdout"; then
+    fail "symbol-warning run: claimed BOOTSTRAP-OK without an exception check"
+fi
 # Every missing optional symbol has one fixed consequence string.  Match each
 # whole line: a prefix match would stay green if the engine stopped naming the
 # right degradation (e.g. symbol=destroy vm-not-destroyed -> vm-leak), which is
@@ -209,7 +233,7 @@ grep -q 'HAPSIM-ENGINE-READY ' "$out/warn-stdout.txt" \
 while IFS='|' read -r sym consequence; do
     [ -n "$sym" ] || continue
     grep -qx "HAPSIM-WARN bootstrap-symbol-missing symbol=$sym $consequence" \
-        "$out/warn-stderr.txt" \
+        "$run_stderr" \
         || fail "warning for missing optional symbol $sym (want '$consequence')"
 done <<'EOF'
 pending|bootstrap-exception-undetectable
@@ -218,10 +242,47 @@ print_ex|exception-details-unavailable
 clear_ex|exception-not-cleared
 destroy|vm-not-destroyed
 EOF
-if grep -q 'HAPSIM-WARN' "$out/warn-stdout.txt"; then
+if grep -q 'HAPSIM-WARN' "$run_stdout"; then
     fail "symbol warning leaked into the stdout event stream"
 fi
-echo "ok: missing optional symbols warn on stderr without failing the run"
+echo "ok: missing pending degrades to bootstrap-unverified, never ok"
+
+# Healthy control: with HasPendingException exported and Execute returning
+# true, the verified path must still report ok + BOOTSTRAP-OK.  This pins that
+# the degradation did not swallow a genuinely verified bootstrap.
+ok_stub_dir=$tmp/host-ok/lib64/platformsdk
+mkdir -p "$ok_stub_dir"
+"$cc" -std=c11 -O2 -Wall -Wextra -Werror -shared -fPIC -DHAPSIM_STUB_HAS_PENDING \
+    -o "$ok_stub_dir/libark_jsruntime.so" "$here/tests/stub_runtime.c" \
+    || fail "pending stub runtime build"
+sed "s|$tmp/host|$tmp/host-ok|g" "$tmp/live.conf" >"$tmp/live-ok.conf"
+run_runtime ok "$tmp/live-ok.conf" --bundle com.example --headless
+[ "$run_code" -eq 0 ] || fail "healthy run: expected exit 0, got $run_code"
+grep -qx 'status runtime=arkvm appStarted=false bootstrapOnly=true reason=ok' \
+    "$run_status" || fail "healthy run: fd 3 did not report reason=ok"
+grep -q 'HAPSIM-BOOTSTRAP-OK instance=selftest' "$run_stdout" \
+    || fail "healthy run: no BOOTSTRAP-OK marker"
+if grep -q 'symbol=pending' "$run_stderr"; then
+    fail "healthy run: warned about pending even though it is exported"
+fi
+unset HAPSIM_STUB_EXEC_RC
+
+# Execute's real return value is bool.  A false return with HasPendingException
+# present means the bootstrap failed even without a pending JS exception, and
+# must not be reported as ok.
+HAPSIM_STUB_EXEC_RC=0
+export HAPSIM_STUB_EXEC_RC
+run_runtime execfail "$tmp/live-ok.conf" --bundle com.example --headless
+unset HAPSIM_STUB_EXEC_RC
+[ "$run_code" -eq 1 ] || fail "Execute-failure run: expected exit 1, got $run_code"
+grep -qx 'status runtime=arkvm appStarted=false bootstrapOnly=true reason=bootstrap-failed' \
+    "$run_status" || fail "Execute-failure run: fd 3 did not report bootstrap-failed"
+grep -q 'engine: Execute reported failure ' "$run_stderr" \
+    || fail "Execute-failure run: no diagnostic on stderr"
+if grep -q 'HAPSIM-BOOTSTRAP-OK' "$run_stdout"; then
+    fail "Execute-failure run: claimed BOOTSTRAP-OK after Execute returned false"
+fi
+echo "ok: healthy pending path stays verified; Execute=false fails"
 
 [ "$status" -eq 0 ] && echo "HAPSIM-ENGINE-SELFTEST-OK"
 exit "$status"

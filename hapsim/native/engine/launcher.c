@@ -13,10 +13,12 @@
  *                 [--ps KEY VALUE | --pi KEY N | --pb KEY true|false
  *                  | --psn KEY V1,V2 | --pp KEY JSON]
  *
- * Exit codes: 0 ok, 1 uncaught ArkTS exception, 2 config/usage error, or 2 from
- * the host (no-runtime) build, which cannot start anything.  3 is a
- * JSVM/runtime-init failure (load, symbols, CreateJSVM); it stays distinct
- * from the config/usage exit 2.
+ * Exit codes: 0 the process ended normally (the bootstrap success is only
+ * proven when the fd 3 status says reason=ok; reason=bootstrap-unverified is
+ * also exit 0 and means success could not be established), 1 uncaught ArkTS
+ * exception, 2 config/usage error, or 2 from the host (no-runtime) build,
+ * which cannot start anything.  3 is a JSVM/runtime-init failure (load,
+ * symbols, CreateJSVM); it stays distinct from the config/usage exit 2.
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -28,6 +30,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -608,8 +611,12 @@ static void print_params(const ParamMap *params)
 
 #ifndef HAPSIM_NO_RUNTIME
 typedef void *(*CreateJSVM)(const void *option);
-typedef void (*ExecBuffer)(void *vm, const unsigned char *buf, int size,
-                           const void *filename, const void *entry,
+/* The real symbol returns bool (see docs/RUNTIME-FROM-IMAGE.md §5.1): true
+ * means the executor reported success, false means it reported a failure.
+ * It cannot replace HasPendingException: false does not say whether the
+ * failure was an uncaught JS exception, and it carries no exception details. */
+typedef bool (*ExecBuffer)(void *vm, const unsigned char *buf, int size,
+                           const void *entry, const void *filename,
                            int needUpdate, void *data);
 typedef int (*HasPendingFn)(const void *vm);
 typedef void (*EnableUncaughtFn)(void *vm);
@@ -671,10 +678,11 @@ static unsigned char *read_file(const char *path, long *size)
 }
 
 /* Optional symbols keep the bootstrap running, but their absence narrows what
- * the engine can observe.  HasPendingException is the important one: Execute
- * returns void, so without it an uncaught exception is invisible and this
- * process reports exit 0 + reason=ok for a bootstrap that actually failed.
- * Say that on stderr; stdout is the machine-readable event stream. */
+ * the engine can observe.  HasPendingException is the important one: it is the
+ * only way to learn whether an uncaught JS exception is pending (Execute's
+ * bool only reports executor failure, not the exception itself).  Without it
+ * the engine cannot prove the bootstrap succeeded, so it must not report
+ * reason=ok.  Say that on stderr; stdout is the machine-readable event stream. */
 static void warn_missing_bootstrap_symbol(const char *symbol, const char *consequence)
 {
     fprintf(stderr, "HAPSIM-WARN bootstrap-symbol-missing symbol=%s %s\n", symbol,
@@ -701,8 +709,9 @@ static int run_bootstrap(const char *ark_lib, const char *abc_path)
         g_status.reason = "symbols";
         return 3;
     }
-    /* Optional capabilities: warn instead of failing, but name what is lost so
-     * "exit 0 + reason=ok" is not mistaken for a verified clean bootstrap. */
+    /* Optional capabilities: warn instead of failing, but name what is lost.
+     * pending is special: without it the engine cannot prove the bootstrap
+     * succeeded, so run_bootstrap reports bootstrap-unverified instead of ok. */
     if (pending == NULL)
         warn_missing_bootstrap_symbol("pending", "bootstrap-exception-undetectable");
     if (enable == NULL)
@@ -745,27 +754,44 @@ static int run_bootstrap(const char *ark_lib, const char *abc_path)
     /* From here the bootstrap is actually starting: it is no longer a
      * pre-bootstrap failure, so bootstrapOnly becomes true. */
     g_status.bootstrap_only = 1;
+    /* The real signature is Execute(vm, data, size, entry, filename, ...);
+     * passing abc_path for both is what P1-P3 already did. */
     hstr filename, entry;
     hstr_init(&filename, abc_path);
     hstr_init(&entry, abc_path);
     if (enable)
         enable(vm);
-    exec(vm, abc, (int)size, &filename, &entry, 0, NULL);
+    bool exec_ok = exec(vm, abc, (int)size, &entry, &filename, 0, NULL);
 
     int failed = 0;
-    if (pending && pending(vm)) {
-        fprintf(stderr, "engine: uncaught exception in %s\n", abc_path);
-        if (print_ex)
-            print_ex(vm);
-        if (clear_ex)
-            clear_ex(vm);
-        g_status.reason = "bootstrap-failed";
-        failed = 1;
+    if (pending != NULL) {
+        if (pending(vm)) {
+            fprintf(stderr, "engine: uncaught exception in %s\n", abc_path);
+            if (print_ex)
+                print_ex(vm);
+            if (clear_ex)
+                clear_ex(vm);
+            g_status.reason = "bootstrap-failed";
+            failed = 1;
+        } else if (!exec_ok) {
+            /* Execute caught a failure that did not leave a pending
+             * exception; it is still a failed bootstrap. */
+            fprintf(stderr, "engine: Execute reported failure for %s\n", abc_path);
+            g_status.reason = "bootstrap-failed";
+            failed = 1;
+        }
     }
     if (destroy)
         destroy(vm);
     free(abc);
-    return failed ? 1 : 0;
+    if (failed)
+        return 1;
+    /* A clean return from Execute is not proof of success when the pending
+     * exception query is missing: the bootstrap may have thrown and swallowed
+     * the exception.  Report an explicit degradation instead of a false ok.
+     * This is deliberate even though the process still exits 0. */
+    g_status.reason = (pending != NULL) ? "ok" : "bootstrap-unverified";
+    return 0;
 }
 #endif /* HAPSIM_NO_RUNTIME */
 
@@ -960,13 +986,18 @@ int main(int argc, char **argv)
     }
     int rc = run_bootstrap(ark_lib, abc_path);
     if (rc == 0) {
-        /* P1-P3 ran only the bootstrap: the application did not start. */
-        g_status.reason = "ok";
+        /* P1-P3 ran only the bootstrap: the application did not start.
+         * run_bootstrap already chose the terminal reason: `ok` only when the
+         * pending-exception query was available (a verified success), and
+         * `bootstrap-unverified` when it was missing.  Exit 0 means the
+         * process ended normally, not that the bootstrap succeeded. */
+        int verified = strcmp(g_status.reason, "ok") == 0;
         printf("HAPSIM-ENGINE-READY instance=%s dir=%s params=%zu runtime=arkvm "
                "appStarted=false bootstrapOnly=%s\n",
                instance, instance_dir, params.len,
                g_status.bootstrap_only ? "true" : "false");
-        printf("HAPSIM-BOOTSTRAP-OK instance=%s abc=%s\n", instance, abc_path);
+        if (verified)
+            printf("HAPSIM-BOOTSTRAP-OK instance=%s abc=%s\n", instance, abc_path);
     } else {
         status_fail(g_status.reason, rc);
     }

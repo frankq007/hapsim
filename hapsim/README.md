@@ -106,7 +106,7 @@ conf；config-only/dry-run 走 print-only）；`p1.sh` 的 held-lock 用例
 
 ```bash
 tests/integration/run-all.sh       # cargo test + engine/boot selftest + P1/P2 + P3
-cargo test                         # workspace 测试（97 个）
+cargo test                         # workspace 测试（98 个）
 native/engine/selftest.sh          # 配置/实例/param/锁
 node arkts/bootstrap/selftest.js   # SA 表/占位 id/消息净化（run-all 已包含）
 tests/integration/p1.sh            # P1/P2 验收
@@ -343,7 +343,12 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
   engine 自身在可选 JSNApi 符号（`pending`/`enable`/`print_ex`/`clear_ex`/
   `destroy`）缺失时也只向 **stderr** 打印每个符号一行
   `HAPSIM-WARN bootstrap-symbol-missing symbol=<name> <consequence>`（见
-  DESIGN §7.13 的 `symbols` 行），不写 stdout，也不改变退出码。
+  DESIGN §7.13 的 `symbols` 行），不写 stdout。`pending`
+  （`HasPendingException`）缺失时无法证明 bootstrap 成功：engine 不打印
+  `HAPSIM-BOOTSTRAP-OK`、fd 3 报 `reason=bootstrap-unverified`，进程仍
+  exit 0，所以 `failureReason` 为 `"bootstrap-unverified"`（不是 `null`）；
+  **exit 0 只表示进程正常结束，不表示 bootstrap 成功**。其余可选符号缺失
+  只告警，不改变成功判定与退出码。
 - 失败时 `--json` 也是恰好一个文档：
   `{"schemaVersion":1,"error":{"code":"...","message":"..."}}`，`code` 为
   `usage|io|profile|profiles-missing|profiles-unreadable|config|unsupported` 之一（都 exit 2）。
@@ -516,7 +521,7 @@ RenderService/EGL/GPU；`selftest.sh` 校验 PNG 尺寸、颜色与文字像素�
   `p3.sh` 需要本机已提取的镜像 sysroot 才会运行，否则 `run-all.sh` 打印
   `P3 integration SKIPPED`。
 
-`tests/integration/run-all.sh` 一条命令跑完：`cargo test`（60 个）、
+`tests/integration/run-all.sh` 一条命令跑完：`cargo test`（98 个）、
 engine selftest、bootstrap selftest（node 不存在时 exit 2）、P1/P2 与
 （镜像 sysroot 存在时的）P3 集成测试。脚本用 bash `set -o pipefail`：
 任一子测试失败会立即停止，不会在失败后仍打印 OK。缺镜像 sysroot 时 P3

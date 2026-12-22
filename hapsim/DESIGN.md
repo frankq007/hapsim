@@ -420,9 +420,11 @@ engine 解析导出符号（`dlsym`）：
   3. 模块或导出不存在、或导出不是函数 → `bootstrap-entry-missing`、
      exit 2，`bootstrapOnly=false`（bootstrap 没有真正开始）；`main` 调用
      期间抛未捕获异常 → `bootstrap-failed`、exit 1，`bootstrapOnly=true`；
-  4. 成功仍打印 `HAPSIM-BOOTSTRAP-OK ...`，fd 3 终态仍是 `reason=ok`、
-     `appStarted=false bootstrapOnly=true`（§7.13），与 P1–P3 的成功契约
-     一致；`appStarted` 要到 P5 的 AppRunner 才可能为 true；
+  4. 已验证的成功仍打印 `HAPSIM-BOOTSTRAP-OK ...`，fd 3 终态仍是
+     `reason=ok`、`appStarted=false bootstrapOnly=true`（§7.13），与 P1–P3
+     的成功契约一致；缺 `pending` 时同样降级为
+     `reason=bootstrap-unverified` 且不打印 `HAPSIM-BOOTSTRAP-OK`；
+     `appStarted` 要到 P5 的 AppRunner 才可能为 true；
 - **`args`（argv）契约**：argv 是 CLI `hapsim <hap> [options] [-- want-params]`
   的规范化重放，每个元素一个字符串，顺序固定：
   - `argv[0]`：bundle 名（`<hap>` / `run <bundleName>` 解析出的 bundleName，
@@ -1489,7 +1491,7 @@ HAPSIM-RUN exit status= instance= conf= runtime= appStarted= bootstrapOnly= [rea
 
 | 码 | 语义 |
 |---:|---|
-| 0 | 正常结束/窗口关闭/`ctl quit`（P1–P3 控制面不可用，`ctl quit` 不是可用路径）；**`exitCode=0` 也可能与 `runtime=unknown` 并存，那不是失败也不是干净成功的证明，见 §18.1 第 9 项** |
+| 0 | 正常结束/窗口关闭/`ctl quit`（P1–P3 控制面不可用，`ctl quit` 不是可用路径）；**`exitCode=0` 也可能与 `runtime=unknown` 并存，那不是失败也不是干净成功的证明，见 §18.1 第 9 项**。P1–P3 的 `reason=bootstrap-unverified` 同样是 exit 0：只表示进程正常结束，bootstrap 成功未经证实（§7.13） |
 | 1 | 应用崩溃（未捕获异常或致命信号） |
 | 2 | 无法启动（坏 HAP/坏 ABI（host 运行时初始化失败见 3）/API/无入口/安装失败/坏参数/无显示；host 构建无运行时也走这里） |
 | 3 | JSVM/运行时初始化失败（缺 JSNApi 符号、`CreateJSVM` 失败）；是 **2 的诊断子码**，agent 一律按“无法启动”处理 |
@@ -1520,8 +1522,12 @@ stdout 里**以 `HAPSIM-ENGINE-` 开头的最后一行**，普通应用输出永
 存储，**没有 fd 3** 的 engine 的回退解析因此看不到被丢弃的终态行，同样
 报告 `runtime=unknown`（不只是 engine 早死才会出现）。
 
-进入 runtime/bootstrap 之后：成功只发 `HAPSIM-ENGINE-READY ...
+进入 runtime/bootstrap 之后：进程正常结束只发 `HAPSIM-ENGINE-READY ...
 runtime=<...> appStarted=<...> bootstrapOnly=<...>`，不发 START-FAILED。
+READY 只表示引擎走到了这一步；**bootstrap 是否成功要看后续的
+`HAPSIM-BOOTSTRAP-OK` 与 fd 3 的 `reason=ok`**。缺 `pending` 的降级运行
+同样发 READY，但不发 `HAPSIM-BOOTSTRAP-OK`，fd 3 为
+`reason=bootstrap-unverified`（exit 0）。
 **每条致命路径都会发 `HAPSIM-ENGINE-START-FAILED ... reason=<token>`**，
 包括 runtime 之前的 `hapsim_die`/conf/usage 错误（它们经 launcher 的 fail
 hook 走同一个出口），并且不会发 READY。`appStarted`/`bootstrapOnly` 是
@@ -1530,14 +1536,15 @@ hook 走同一个出口），并且不会发 READY。`appStarted`/`bootstrapOnly
 | appStarted | bootstrapOnly | 含义 |
 |---|---|---|
 | false | false | 什么都没启动：conf/usage/lock/socket 错误、abc 预检失败、`bootstrap-entry-missing`、host stub |
-| false | true | 只跑了 bootstrap：P1–P3 成功路径与 P4 成功跑完 `main`；bootstrap 内未捕获异常为 exit 1 |
+| false | true | 只跑了 bootstrap：P1–P3 的 `reason=ok`（已验证成功）或 `reason=bootstrap-unverified`（缺 `pending`，显式降级），以及 P4 成功跑完 `main`；bootstrap 内未捕获异常为 exit 1 |
 | true | false | 应用真正启动（P4+） |
 | true | true | 矛盾；CLI 归一化为 `runtime=unknown`、两个布尔均 false |
 
 `bootstrapOnly` 只有在 bootstrap **实际开始执行**时才置 true；任何
 bootstrap 之前的失败都报 false。因此 P1–P3 成功时是
-`appStarted=false bootstrapOnly=true`，而 `abc-missing`、`abc-invalid`、
-`runtime-lib`、`symbols`、`jsvm-create` 等启动前失败是
+`appStarted=false bootstrapOnly=true`（`reason=ok`），缺 `pending` 的
+降级成功同样如此，只是 `reason=bootstrap-unverified`；而 `abc-missing`、
+`abc-invalid`、`runtime-lib`、`symbols`、`jsvm-create` 等启动前失败是
 `appStarted=false bootstrapOnly=false`。CLI 收到的状态行若同时给出
 `appStarted=true` 与 `bootstrapOnly=true`，按上表归一化，不回显矛盾值。
 
@@ -1553,16 +1560,19 @@ P1–P3 已实现）：
 | `abc-missing` | 2 | `classpath_abc` 不存在或不可读 |
 | `abc-invalid` | 2 | `classpath_abc` 不是 panda abc |
 | `runtime-lib` | 2 | `dlopen(ark_lib)` 失败 |
-| `symbols` | 3 | ArkVM 缺 JSNApi 符号：`run_bootstrap` 查找 7 个 `panda::JSNApi` 符号（`CreateJSVM`、`Execute`、`HasPendingException`、`EnableUserUncaughtErrorHandler`、`PrintExceptionInfo`、`GetAndClearUncaughtException`、`DestroyJSVM`）；其中 `CreateJSVM`/`Execute` 必需，缺失即 exit 3。其余按可选能力降级，但**降级不等于完整检测**：`pending`（`HasPendingException`）缺失时，bootstrap 抛出的未捕获异常不可检测（`Execute` 返回 void，engine 也不检查它的结果），engine 仍可能报 exit 0 + `reason=ok`；enable/print_ex/clear_ex/destroy 缺失同样缩小可观测性。缺任一可选符号时 engine 在 stderr 发 `HAPSIM-WARN bootstrap-symbol-missing symbol=<name> <consequence>`（至少含 `symbol=pending bootstrap-exception-undetectable`），不写 stdout，也不改变退出码 |
+| `symbols` | 3 | ArkVM 缺 JSNApi 符号：`run_bootstrap` 查找 7 个 `panda::JSNApi` 符号（`CreateJSVM`、`Execute`、`HasPendingException`、`EnableUserUncaughtErrorHandler`、`PrintExceptionInfo`、`GetAndClearUncaughtException`、`DestroyJSVM`）；其中 `CreateJSVM`/`Execute` 必需，缺失即 exit 3。其余为可选能力，缺任一都在 stderr 发 `HAPSIM-WARN bootstrap-symbol-missing symbol=<name> <consequence>`（每个符号一行），不写 stdout。**可选 ≠ 可以假绿**：真实 `Execute` 返回 `bool`（见 `docs/RUNTIME-FROM-IMAGE.md` §5.1），但该 bool 只表示 executor 是否报告失败，不能替代 `HasPendingException` 判定未捕获异常，也不提供异常详情。因此 `pending` 缺失时引擎无法证明 bootstrap 成功：即使 `Execute` 正常返回，也不打印 `HAPSIM-BOOTSTRAP-OK`、不写 `reason=ok`，改报 `bootstrap-unverified`（见下行；exit 0）。`enable`（只注册用户未捕获错误处理器）、`print_ex`/`clear_ex`（只影响失败后的详情与清理）、`destroy`（只影响清理）缺失不改变成功判定，只保留 WARN |
+| `bootstrap-unverified` | 0 | bootstrap 已执行但成功不可证明：`pending`（`HasPendingException`）缺失，引擎不能排除未捕获异常。stdout 仍有 `HAPSIM-ENGINE-READY`，但**没有** `HAPSIM-BOOTSTRAP-OK`；fd 3 终态为 `appStarted=false bootstrapOnly=true reason=bootstrap-unverified`。**exit 0 只表示进程正常结束，不表示 bootstrap 成功**；CLI 把它带进 `failureReason`（非 `ok`/`config-check`），agent 必须读该字段 |
 | `jsvm-create` | 3 | `CreateJSVM` 返回空 |
 | `bootstrap-failed` | 1 | bootstrap 执行期未捕获异常（P4 起含 `main(args)` 调用期） |
 | `bootstrap-entry-missing` | 2 | **P4 起**：`main_module`/`main_function` 指向的模块或导出不存在，或导出不是函数；`bootstrapOnly=false`。P1–P3 不解析这两个键的指向，因此不会产生该 token |
 | `runtime-stub` | 2 | host 构建无运行时 |
 | `internal-error` | 2 | OOM、getcwd、mkdir/chmod/unlink/lstat/opendir/rmdir/truncate/write、意外 flock 等内部失败 |
 
-`--check` 成功的 fd 3 状态用 `config-check`，bootstrap 成功的用 `ok`
-（正常运行时两者都是 exit 0，且不发 START-FAILED）。这两个是**内部**
-token：只要 engine 的最后状态 `reason` 是 `ok` 或
+`--check` 成功的 fd 3 状态用 `config-check`，bootstrap **已验证**成功的用
+`ok`（正常运行时两者都是 exit 0，且不发 START-FAILED）。**exit 0 本身不
+代表 bootstrap 成功**：`bootstrap-unverified` 也是 exit 0，只是成功不可
+证明。`ok` 与 `config-check` 是**内部** token：只要 engine 的最后状态
+`reason` 是 `ok` 或
 `config-check`，CLI 一律不把它们写进 `failureReason`，也不在
 `HAPSIM-RUN exit` 事件里追加 `reason=`，**与退出码无关**。因此
 `--timeout` 杀掉一个已报 `reason=ok` 的 engine 时没有任何 `failureReason`，
@@ -2252,7 +2262,8 @@ com.hapsim.fixture/
 > 第 9 项（`exitCode=0` + `runtime=unknown` 组合）与第 11 项（bootstrap
 > 入口 `main(args)`）。前两项是既定行为，第 11 项是 P4 目标契约；都不再
 > 是开放项。第 10 项（P5 native shim 注入方式）与第 12 项（schemas 不作为
-> 契约）也是同日裁决，一并追加在列表末尾。
+> 契约）也是同日裁决，一并追加在列表末尾。第 13 项（可选 JSNApi 符号缺失
+> 不得报 ok）同样是 2026-12-22 裁决，追加在列表末尾。
 
 1. **参数优先级**：`system.para` → `hapsim.para` → conf `param` →
    `persist.para`，`persist.para` 通常最高；它只存用户显式设过的键，派生值
@@ -2344,6 +2355,22 @@ com.hapsim.fixture/
     schema 与实现已漂移，维护两套规则的成本高于收益；字段契约以代码与
     文档为准已足够。代价：第三方无法依赖机器可读 schema 做校验，只能读
     DESIGN/README 或代码。
+13. **可选 JSNApi 符号缺失不得报 ok**（owner 2026-12-22 裁决）：`pending`/
+    `enable`/`print_ex`/`clear_ex`/`destroy` 继续保持可选（缺失不 exit 3，
+    与 `create`/`exec` 区分），但缺失时**不得假绿**。`pending`
+    （`HasPendingException`）缺失时，引擎无法证明 bootstrap 成功：不打印
+    `HAPSIM-BOOTSTRAP-OK`、不写 `reason=ok`，fd 3 报
+    `reason=bootstrap-unverified`、`appStarted=false`，进程仍 exit 0。
+    其余可选符号缺失只发 WARN、不改变成功判定（逐项后果见 §7.13 的
+    `symbols` 行）。同时核实真实 `panda::JSNApi::Execute` 返回 `bool`（证据
+    见 `docs/RUNTIME-FROM-IMAGE.md` §5.1）：`pending` 存在时引擎读取该返回
+    值，`false` 视为 `bootstrap-failed`；但它不能替代
+    `HasPendingException`——bool 不区分
+    “未捕获 JS 异常”与其它 executor 失败，也没有异常详情，所以
+    `pending` 缺失时仍按上面的显式降级处理。理由：只要引擎无法证明
+    bootstrap 成功，就不能报 ok；宁可显式降级也不假绿。代价：无法用
+    “缺符号”直接失败的用户会看到 exit 0 + `failureReason=bootstrap-unverified`
+    而不是非零退出码，必须读字段才知道成功未经证实。
 
 ### 18.2 仍未决
 
@@ -2358,14 +2385,3 @@ com.hapsim.fixture/
    仍按 P5 计划实施，本项保持开放。
 4. **exit 2 是否拆分**：P4 有了 HAP 预检/安装失败等更多原因后重新评估
    （例如安装失败与无法启动是否分码）。
-5. **可选 JSNApi 符号是否升为必需**：P5 前裁决 `pending`/`enable`/
-   `print_ex`/`clear_ex`/`destroy` 是否与 `create`/`exec` 同级必需（缺失即报
-   `symbols` + exit 3）。现状是每个缺失符号各发一条
-   `HAPSIM-WARN bootstrap-symbol-missing symbol=<name> <consequence>` 并继续，
-   后果分别是：`pending` → `bootstrap-exception-undetectable`（bootstrap
-   异常可能被报成 exit 0 + `reason=ok`）、`enable` →
-   `uncaught-handler-unregistered`、`print_ex` →
-   `exception-details-unavailable`、`clear_ex` → `exception-not-cleared`、
-   `destroy` → `vm-not-destroyed`（见 §7.13 退出码表的 `symbols` 行）。
-   裁决时同时核实真实 `panda::JSNApi::Execute` 的签名是否有返回值：当前按
-   `void` 处理，若实际有返回值，「异常不可检测」的论据需要重估。

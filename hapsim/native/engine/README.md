@@ -8,7 +8,7 @@ from the same sources:
 |---|---|---|
 | `out/hapsim_engine` | host `cc -DHAPSIM_NO_RUNTIME` | config check, instance tree, param seeding; a live run reports `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` and exits 2 (cannot start) |
 | `out/hapsim_engine_ohos` | OHOS clang + image musl loader | additionally `dlopen`s `libark_jsruntime.so` and executes `classpath_abc` (the bootstrap) |
-| `out/hapsim_engine_runtime` | host `cc` without `-DHAPSIM_NO_RUNTIME` | built only by `selftest.sh`; runs the `#ifndef HAPSIM_NO_RUNTIME` `run_bootstrap` path against a stub ArkVM so the missing-symbol WARNs are covered |
+| `out/hapsim_engine_runtime` | host `cc` without `-DHAPSIM_NO_RUNTIME` | built only by `selftest.sh`; runs the `#ifndef HAPSIM_NO_RUNTIME` `run_bootstrap` path against a stub ArkVM so the missing-symbol WARNs and the `bootstrap-unverified` degradation are covered |
 
 ```
 native/engine/
@@ -18,7 +18,8 @@ native/engine/
 ├── build-ohos.sh         image-runtime build (adds ArkVM bootstrap)
 ├── selftest.sh           config, instance, param, lock, missing-symbol cases
 ├── tests/launcher.conf   fixture
-├── tests/stub_runtime.c  stub ArkVM exporting only CreateJSVM + Execute
+├── tests/stub_runtime.c  stub ArkVM exporting CreateJSVM + Execute (with
+│                         -DHAPSIM_STUB_HAS_PENDING: + HasPendingException)
 └── out/                  build output (gitignored)
 ```
 
@@ -175,10 +176,12 @@ node ../../arkts/bootstrap/selftest.js   # SA table/ids/message sanitizing
 # the CLI prints `HAPSIM-WARN option-inert headless`.
 ```
 
-Exit codes: `0` ok (config check, or a successful OHOS launch), `1` uncaught
-ArkTS exception (`reason=bootstrap-failed`), `2` config/usage error **or any
-live run of the host (no-runtime) build, which cannot start an app**, `3`
-JSVM/runtime-init failure (`reason=symbols` or `jsvm-create`), a diagnostic
+Exit codes: `0` the process ended normally (the config check; a verified OHOS
+bootstrap; **or** a bootstrap that could not be verified —
+`reason=bootstrap-unverified`, see below), `1` uncaught ArkTS exception or
+`Execute` returning false (`reason=bootstrap-failed`), `2` config/usage error
+**or any live run of the host (no-runtime) build, which cannot start an app**,
+`3` JSVM/runtime-init failure (`reason=symbols` or `jsvm-create`), a diagnostic
 subcode of `2`, `124` from the CLI's `--timeout`.  The host build prints
 `HAPSIM-UNIMPL runtime-stub` on stderr and
 `HAPSIM-ENGINE-START-FAILED ... runtime=stub appStarted=false
@@ -188,8 +191,15 @@ usage — emits the same START-FAILED event with a reason token, so the
 distinction between exit-2 causes is the token, not the exit code:
 `usage-error`, `config-error`, `instance-locked`, `socket-error`,
 `abc-missing`, `abc-invalid`, `runtime-lib`, `runtime-stub`,
-`internal-error` (all exit 2), `symbols`/`jsvm-create` (exit 3), and
-`bootstrap-failed` (exit 1).  `bootstrapOnly` is a fact: it stays false
+`internal-error` (all exit 2), `symbols`/`jsvm-create` (exit 3),
+`bootstrap-failed` (exit 1), and `bootstrap-unverified` (exit 0).  A verified
+bootstrap (`reason=ok`, `HAPSIM-BOOTSTRAP-OK`) requires
+`HasPendingException` to be present; when that optional symbol is missing the
+engine cannot prove success, so it prints the WARN, omits
+`HAPSIM-BOOTSTRAP-OK`, and reports `reason=bootstrap-unverified` with
+`appStarted=false bootstrapOnly=true` while still exiting 0.  Exit 0 therefore
+means only that the process ended normally, not that the bootstrap succeeded.
+`bootstrapOnly` is a fact: it stays false
 until the bootstrap actually starts, so every pre-bootstrap failure reports
 false; a successful P1–P3 run reports `appStarted=false
 bootstrapOnly=true`.  The CLI normalizes a contradictory `appStarted=true
@@ -217,10 +227,13 @@ targets OpenHarmony, not Android).
 On every exit path (including `hapsim_die`) the engine writes one
 `status runtime=<stub|arkvm|none> appStarted=<true|false>
 bootstrapOnly=<true|false> reason=<token>` line to a private fd 3 supplied
-by the CLI.  `--check` success uses `reason=config-check` and a successful
-bootstrap uses `reason=ok` (both exit 0); these are internal tokens, so the
+by the CLI.  `--check` success uses `reason=config-check` and a verified
+bootstrap uses `reason=ok` (both exit 0); a bootstrap whose success cannot be
+proven (missing `HasPendingException`) uses `reason=bootstrap-unverified`,
+also exit 0.  `ok`/`config-check` are internal tokens, so the
 CLI does not put them in `failureReason` or append `reason=` to the
-`HAPSIM-RUN exit` event.  `engine-error` is only the structure's default
+`HAPSIM-RUN exit` event; `bootstrap-unverified` is not internal and does
+appear there.  `engine-error` is only the structure's default
 initial value.  The CLI falls back to the last `HAPSIM-ENGINE-` stdout line
 and reports `runtime=unknown` when there is no fd 3 line and no parseable
 terminal event.

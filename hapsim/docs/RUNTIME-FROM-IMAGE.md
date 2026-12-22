@@ -264,9 +264,9 @@ layout 结果；真实 `@Entry` 页面首帧仍要等 P5/P6 的 ArkNativeEngine 
 ```c++
 panda::JSNApi::CreateJSVM(const panda::RuntimeOption&) -> EcmaVM*
 panda::JSNApi::Execute(EcmaVM*, const uint8_t* buf, int size,
-                       const std::__h::string& filename,
                        const std::__h::string& entry,
-                       bool needUpdate, void* data)
+                       const std::__h::string& filename,
+                       bool needUpdate, void* data) -> bool
 panda::JSNApi::SetBundle(EcmaVM*, bool)
 panda::JSNApi::SetBundleName(EcmaVM*, const std::__h::string&)
 panda::JSNApi::SetModuleName(EcmaVM*, const std::__h::string&)
@@ -281,6 +281,51 @@ panda::JSNApi::HasPendingException(const EcmaVM*) -> bool
 panda::JSNApi::PrintExceptionInfo(const EcmaVM*)
 panda::JSNApi::DestroyJSVM(EcmaVM*)
 ```
+
+**`Execute` 的返回类型已核实为 `bool`（置信度高）**。所用库与命令：
+
+- 库：`.work/sysroot/system/lib64/platformsdk/libark_jsruntime.so`
+  （镜像 HarmonyOS 7.0.0.130 / api 26，x86_64），
+  sha256 `d991bcb6585fe629817250a73ff41ee3236230b17d9767c8c1f3388d060994d1`
+  （与 `spikes/p0/runtime-manifest.json` 一致）。
+- `nm -D libark_jsruntime.so | grep JSNApi7Execute`：目标 mangled 名
+  `_ZN5panda6JSNApi7ExecuteEPNS_10ecmascript6EcmaVMEPKhiRKNSt3__h12basic_stringIcNS6_11char_traitsIcEENS6_9allocatorIcEEEESE_bPv`
+  恰好出现 **1 次**（另有 1 个不同重载
+  `Execute(const EcmaVM*, const string&, const string&, bool, const ExecuteTypes&)`）。
+  符号名不含返回类型，因此返回类型由反汇编推定。
+- `objdump -d --start-address=0x907240 --stop-address=0x907b30`：整个函数只有
+  一个 `ret`（`0x9077d8`），其前一条是 `mov %r14d,%eax`。`r14b` 在
+  `0x907763` 由 `sete %r14b` 从一个内部 executor 调用的整数结果置位
+  （该结果为 0 时走成功路径、非 0 时跳到异常/日志路径）；成功路径返回
+  true、失败路径返回 0。返回寄存器被显式赋值这一事实排除了 `void`，再结合
+  下面同签名的公开源码，判定返回类型为 `bool`。
+- 公开源码旁证（同签名，非本镜像构建）：
+  `arkcompiler_ets_runtime` 的 `ecmascript/napi/include/jsnapi_expo.h`
+  声明 `static bool Execute(EcmaVM *vm, const uint8_t *data, int32_t size,
+  const std::string &entry, const std::string &filename = "", bool
+  needUpdate = false, void* fileMapper = nullptr);`；
+  `ecmascript/napi/jsnapi_expo.cpp` 的同一重载在 executor 失败时
+  `return false;`、成功时 `return true;`。
+
+结论：`bool` 只表示 **executor 是否报告成功**，不区分未捕获 JS 异常与其它
+executor 失败，也不提供异常对象/堆栈；异常判定仍要靠
+`HasPendingException`（以及 `PrintExceptionInfo`/`GetAndClearUncaughtException`
+取详情与清理）。因此它不能替代 `pending`。另注意真实参数顺序是
+`entry, filename`（上文已按源码修正）；P1–P3 给两者传同一个
+`abc_path`，所以旧文档的 `filename, entry` 命名没有改变行为。
+
+**可选符号缺失的后果**（engine 在 stderr 每项一行
+`HAPSIM-WARN bootstrap-symbol-missing symbol=<name> <consequence>`）：
+
+| 符号 | 缺失后果 | 是否影响「成功」判定 |
+|---|---|---|
+| `HasPendingException`（`pending`） | `bootstrap-exception-undetectable` | **是**：无法排除未捕获异常，fd 3 报 `reason=bootstrap-unverified`（exit 0），不打印 `HAPSIM-BOOTSTRAP-OK` |
+| `EnableUserUncaughtErrorHandler`（`enable`） | `uncaught-handler-unregistered` | 否：只影响用户未捕获错误处理器的注册 |
+| `PrintExceptionInfo`（`print_ex`） | `exception-details-unavailable` | 否：失败时少打印异常详情 |
+| `GetAndClearUncaughtException`（`clear_ex`） | `exception-not-cleared` | 否：失败后少一次清理 |
+| `DestroyJSVM`（`destroy`） | `vm-not-destroyed` | 否：只影响 VM 清理 |
+
+`CreateJSVM`/`Execute` 缺失仍是致命错误（`reason=symbols`、exit 3）。
 
 `RuntimeOption` 没有导出构造函数。实测 `CreateJSVM` 只读取这些偏移：
 

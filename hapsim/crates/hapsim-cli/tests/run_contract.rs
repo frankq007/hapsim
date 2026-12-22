@@ -150,6 +150,50 @@ exit 0",
 }
 
 #[test]
+fn unverified_bootstrap_is_reported_even_at_exit_zero() {
+    // A degraded engine (optional pending symbol missing) exits 0 but must not
+    // claim success.  The CLI keeps the exit code verbatim and surfaces the
+    // reason so an agent reading the document sees the degradation.  Exit 0
+    // therefore does not mean the bootstrap succeeded.
+    let root = temp_dir("unverified");
+    let engine = script(
+        &root,
+        "engine-unverified",
+        r"printf 'HAPSIM-ENGINE-READY runtime=arkvm appStarted=false bootstrapOnly=true\n'
+printf 'status runtime=arkvm appStarted=false bootstrapOnly=true reason=bootstrap-unverified\n' >&3
+exit 0",
+    );
+    let run = run(&root, &engine, &["--json"]);
+    assert_eq!(run.code, 0, "stderr:\n{}", run.stderr);
+    assert!(
+        run.stdout.contains("\"exitCode\": 0"),
+        "the document lost the exit code: {}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("\"failureReason\": \"bootstrap-unverified\""),
+        "the degradation did not reach failureReason: {}",
+        run.stdout
+    );
+    assert!(
+        !run.stdout.contains("\"failureReason\": null"),
+        "a degraded bootstrap was reported as a clean run: {}",
+        run.stdout
+    );
+    assert!(
+        run.stderr
+            .lines()
+            .any(|line| line.starts_with("HAPSIM-RUN exit ")
+                && line.contains("status=0")
+                && line.contains("reason=bootstrap-unverified")),
+        "the exit event lost the degradation reason:\n{}",
+        run.stderr
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn real_failure_keeps_its_failure_reason() {
     let root = temp_dir("abc");
     let engine = script(
