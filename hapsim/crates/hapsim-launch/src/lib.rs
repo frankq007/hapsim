@@ -86,13 +86,18 @@ impl LaunchPaths {
     /// manifest path is consulted.
     ///
     /// Executable-derived packs are subject to the same trust rule as profile
-    /// sources (S1-R/U1): a pack root or development tree that is
-    /// world-writable (or whose euid cannot be determined) is discarded, never
-    /// used to derive `var.H`, `var.SYSROOT` or the default engine.  If every
-    /// candidate is refused this returns the documented "cannot locate the
-    /// pack" error, so a planted `host/bin/hapsim_engine` is never executed.
-    /// The CLI reports the refused candidates via
-    /// [`hapsim_dscore::skipped_pack_sources`].
+    /// sources (S1-R/U1): a pack root, nested layer, `host/`, `sysroot/` or
+    /// development tree that is world-writable (or whose euid cannot be
+    /// determined) is discarded, never used to derive `var.H`, `var.SYSROOT`
+    /// or the default engine.  If every candidate is refused this returns the
+    /// documented "cannot locate the pack" error, so a planted
+    /// `host/bin/hapsim_engine` is never executed.
+    ///
+    /// Refused candidates are reported here, and only when the fallback is
+    /// actually consulted (V5): an explicit `--host`/`--sysroot` (or its
+    /// environment variable) names the source on purpose, so a world-writable
+    /// pack containing this binary is irrelevant and produces no
+    /// `pack-source-skipped`.
     pub fn resolve(
         host: Option<PathBuf>,
         sysroot: Option<PathBuf>,
@@ -100,6 +105,17 @@ impl LaunchPaths {
     ) -> Result<LaunchPaths> {
         let pack = hapsim_dscore::installed_pack_root();
         let repo = hapsim_dscore::dev_repo_root();
+        if needs_fallback(host.as_ref(), "HAPSIM_HOST")
+            || needs_fallback(sysroot.as_ref(), "HAPSIM_SYSROOT")
+        {
+            for source in hapsim_dscore::skipped_pack_sources() {
+                eprintln!(
+                    "HAPSIM-WARN pack-source-skipped dir={} reason={}",
+                    hapsim_dscore::json_string(&source.dir.display().to_string()),
+                    hapsim_dscore::json_string(source.reason)
+                );
+            }
+        }
         let pick = |given: Option<PathBuf>, var: &str, name: &str| -> Result<PathBuf> {
             if let Some(path) = given {
                 return Ok(absolutize(path));
@@ -140,6 +156,15 @@ impl LaunchPaths {
             .clone()
             .unwrap_or_else(|| self.host.join("bin/hapsim_engine"))
     }
+}
+
+/// True when the executable-derived fallback must supply this path: no
+/// explicit value and no non-empty environment override (V5).
+fn needs_fallback(given: Option<&PathBuf>, var: &str) -> bool {
+    if given.is_some() {
+        return false;
+    }
+    !env::var_os(var).is_some_and(|value| !value.is_empty())
 }
 
 fn absolutize(path: PathBuf) -> PathBuf {

@@ -295,6 +295,27 @@ fn installed_pack_root_for_reporting(exe: &Path) -> SourceSearch {
                 continue;
             }
         }
+        // V1: the launch fallback execs `<layer>/host/bin/hapsim_engine` and
+        // derives var.SYSROOT from `<layer>/sysroot`, so those directories are
+        // part of the trust boundary too.  A world-writable `host/` or
+        // `sysroot/` (or `host/bin/`) lets another local user replace the
+        // engine or image even when the pack root itself is 0755; refuse the
+        // whole candidate rather than deriving paths out of it.
+        let mut refused = None;
+        for dir in [
+            layer.join("host"),
+            layer.join("sysroot"),
+            layer.join("host/bin"),
+        ] {
+            if let Some(untrusted) = untrusted_source(&dir) {
+                refused = Some((dir, untrusted.reason()));
+                break;
+            }
+        }
+        if let Some((dir, reason)) = refused {
+            push_skipped(&mut search.skipped, &dir, reason);
+            continue;
+        }
         search.root = Some(layer);
         return search;
     }
@@ -303,10 +324,10 @@ fn installed_pack_root_for_reporting(exe: &Path) -> SourceSearch {
 
 /// Every candidate the launch fallback would refuse, from both the installed
 /// pack layout and the development checkout walk.  Deduplicated so a single
-/// directory is reported once.  The CLI emits one
-/// `HAPSIM-WARN pack-source-skipped` per entry before resolving paths, so the
-/// warning is visible even when every candidate is refused and resolution
-/// fails.
+/// directory is reported once.  `LaunchPaths::resolve` emits
+/// one `HAPSIM-WARN pack-source-skipped` per entry, but only when the fallback
+/// is actually consulted (V5) — an explicit `--host`/`--sysroot` names its
+/// source on purpose and reports nothing.
 pub fn skipped_pack_sources() -> Vec<SkippedSource> {
     let mut skipped = installed_pack_root_reporting().skipped;
     for source in dev_repo_root_reporting().skipped {
@@ -583,6 +604,60 @@ mod tests {
             search.skipped
         );
         assert_eq!(installed_pack_root_for_reporting(&exe).root, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// V2: the nested layer (`<pack>/lib/hapsim`) is checked independently of
+    /// the pack root.  A 0755 pack with a 0777 nested layer is refused and the
+    /// layer is reported, so the old `if layer != pack` branch is covered.
+    #[test]
+    fn installed_pack_rejects_world_writable_nested_layer() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_dir("ww-nested");
+        let pack = root.join("pack");
+        let layer = pack.join("lib/hapsim");
+        mark_pack_layer(&layer);
+        std::fs::set_permissions(&pack, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&layer, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let exe = pack.join("lib/hapsim/tools/hapsim");
+        let search = installed_pack_root_for_reporting(&exe);
+        assert_eq!(search.root, None);
+        assert!(
+            search
+                .skipped
+                .iter()
+                .any(|s| s.dir == layer && s.reason == "world-writable"),
+            "the refused nested layer must be reported: {:?}",
+            search.skipped
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// V1: a trusted pack root does not vouch for `host/`, `sysroot/` or
+    /// `host/bin/`; all hold paths the fallback will exec or bind in.
+    #[test]
+    fn installed_pack_rejects_world_writable_host_and_sysroot() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_dir("ww-runtime");
+        for (i, sub) in ["host", "sysroot", "host/bin"].iter().enumerate() {
+            let pack = root.join(format!("pack{i}"));
+            mark_pack_layer(&pack);
+            std::fs::set_permissions(&pack, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let bad = pack.join(sub);
+            std::fs::create_dir_all(&bad).unwrap();
+            std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o777)).unwrap();
+            let exe = pack.join("bin/hapsim");
+            let search = installed_pack_root_for_reporting(&exe);
+            assert_eq!(search.root, None, "{sub}/ 0777 must refuse the pack");
+            assert!(
+                search
+                    .skipped
+                    .iter()
+                    .any(|s| s.dir == bad && s.reason == "world-writable"),
+                "the refused {sub}/ must be reported: {:?}",
+                search.skipped
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

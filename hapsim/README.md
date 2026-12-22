@@ -72,7 +72,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
 | `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 85 个：75 单元 + 10 CLI 黑盒契约）+ `p1.sh` |
-| `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；以 root 运行时 S1-R 用例跳过并打印 `HAPSIM-P4-S1R-SKIPPED reason=root` |
+| `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
 | OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并执行 bootstrap | 已实现（依赖本地镜像 sysroot） | `p3.sh` |
 | SA 注册表：53 项 = 2 个手写 + 51 个空壳 | 已实现；手写 SA 是 semantic/registry-local，非 wire-compatible | `p3.sh`（`sas=53` / `count=53` / `HAPSIM-SA-HANDWRITTEN-OK` / `HAPSIM-SA-CAPS`）+ `arkts/bootstrap/selftest.js` |
@@ -135,7 +135,10 @@ profile 目录在**运行期**解析（不依赖编译期仓库路径），顺�
 世界可写（`mode & S_IWOTH`，**不区分 owner**）的祖先一律跳过，即使带标记
 也不接受，打印同样的行、`reason="world-writable"`；effective uid 读不到时
 同样拒绝，`reason="uid-unknown"`（fail-closed，不会用可执行文件 owner
-顶替）。该检查仅在 unix 上有意义。标记只用于
+顶替）。`$HAPSIM_HOME/packs/*` 与 `$HAPSIM_HOME/profiles` 是**隐式**来源
+（没人显式指定），其中任一目录世界可写时同样跳过并告警
+（`reason="world-writable"`）；显式 `HAPSIM_PROFILES` 则按用户意图信任，
+与 `--host`/`--sysroot` 同口径，世界可写也照用。该检查仅在 unix 上有意义。标记只用于
 **排除误命中**：标记文件与 `config/profiles` 同处一个目录，能写该目录的
 对手也能伪造标记，所以它不是对同机低权限用户的防线。不要把可执行文件
 放在 `/tmp`、`/var/tmp`、`/dev/shm` 等世界可写目录下运行；标准安装
@@ -167,11 +170,14 @@ exit 2，`--json` 下给
 `<pack>/lib/hapsim`）；两层同时带标记时扁平层优先；`bin/hapsim` 的符号
 链接会先规范化再判断。命中
 哪一层，`var.H`/`var.SYSROOT` 和默认 engine（`host/bin/hapsim_engine`）
-就以哪一层为基路径。**回退也做世界可写检查**：pack 根或开发树祖先世界
-可写（不区分 owner）或 euid 不可得时，该候选被丢弃，绝不从中推导
-`var.H`/`var.SYSROOT` 或执行其 engine；CLI 对每个被拒候选发
+就以哪一层为基路径。**回退也做世界可写检查**：pack 根、嵌套层
+`<pack>/lib/hapsim`，以及实际被 exec/绑定的 `<layer>/host`、
+`<layer>/sysroot`（含 `<layer>/host/bin`）世界可写（不区分 owner），或开发
+树祖先世界可写、euid 不可得时，该候选被丢弃，绝不从中推导
+`var.H`/`var.SYSROOT` 或执行其 engine；只有回退真正被采用时才发
 `HAPSIM-WARN pack-source-skipped dir="<path>" reason="world-writable"`（或
-`reason="uid-unknown"`）。所有候选都被拒时按既有错误失败：exit 2 +
+`reason="uid-unknown"`），显式 `--host`/`--sysroot`（或对应的环境变量）
+不会描述这些未被采用的候选。所有候选都被拒时按既有错误失败：exit 2 +
 `cannot locate the host pack: pass --host or set HAPSIM_HOST`。开发仓库下
 默认 `host/`、`sysroot/`，P1–P3 的 `--config-only`/`--dry-run` 不要求它们
 存在。
@@ -254,7 +260,9 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
   `config/profiles`，或 pack `host/` + `sysroot/`）被当作来源；无标记
   祖先里植入的 `config/profiles` 会被跳过并告警，世界可写（不区分
   owner）的祖先即使带标记也会被跳过并告警，euid 不可得时按
-  `uid-unknown` 拒绝。标记只用于排除误命中，**不**构成对
+  `uid-unknown` 拒绝。`HAPSIM_HOME` 下的 packs/profiles 是隐式来源，
+  目录世界可写时同样跳过并告警；显式 `HAPSIM_PROFILES` 按用户意图信任
+  （世界可写也照用，同 `--host`/`--sysroot`）。标记只用于排除误命中，**不**构成对
   同机低权限用户的防线：能写标记目录的对手也能伪造标记。
   profile 内容本身没有签名/来源摘要，仍不应视为可信输入。
 - `capabilities` 命令尚未实现（P8+）；实现时必须如实列出以上未校验项，

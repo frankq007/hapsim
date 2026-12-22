@@ -209,6 +209,9 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
   无标记祖先里植入的 `config/profiles` 不会参与搜索；世界可写
   （`S_IWOTH`，**不区分 owner**）的祖先即使带标记也不接受；effective uid
   读不到时按 `uid-unknown` 拒绝（fail-closed，不用可执行文件 owner 顶替）。
+  `HAPSIM_HOME` 下的 packs/profiles 是隐式来源，其目录（`packs/*` 或
+  `profiles`）世界可写时同样拒绝并告警；显式 `HAPSIM_PROFILES` 按用户
+  意图信任（世界可写也照用，与 `--host`/`--sysroot` 同口径）。
   见 §9.1。但标记只用于排除误命中，**不**构成对同机低权限用户的防线：
   标记文件与 profile 数据同处一个目录，能写该目录的对手也能伪造标记。
   不要把可执行文件放在 `/tmp`、`/var/tmp`、`/dev/shm` 等世界可写目录下
@@ -602,11 +605,15 @@ hapsim/                                总大小目标 ≤ 900 MB
 `--host`/`--sysroot`、未设 `HAPSIM_HOST`/`HAPSIM_SYSROOT` 时）在这一层上
 join `host`、`sysroot` 和默认 engine `host/bin/hapsim_engine`（§6.1），
 因此 §6.2 安装无需任何环境变量即可启动。**回退同样执行信任检查**：pack
-根或开发树祖先若世界可写（`S_IWOTH`，不区分 owner）或 euid 不可得，则该
-候选被丢弃，绝不从中推导 `var.H`/`var.SYSROOT` 或执行其
-`host/bin/hapsim_engine`；CLI 对每个被拒候选向 stderr 发
+根、嵌套层 `<pack>/lib/hapsim`，以及实际被 exec/绑定的 `<layer>/host`、
+`<layer>/sysroot`（含 `<layer>/host/bin`）世界可写（`S_IWOTH`，不区分
+owner），或开发树祖先世界可写、euid 不可得时，该候选被丢弃，绝不从中
+推导 `var.H`/`var.SYSROOT` 或执行其 `host/bin/hapsim_engine`；只检查到
+pack 根不够——`host/` 或 `sysroot/` 单独世界可写同样可让本地用户替换
+engine/镜像。只有回退真正被采用时才向 stderr 发
 `HAPSIM-WARN pack-source-skipped dir="<path>" reason="world-writable"`（或
-`reason="uid-unknown"`）。
+`reason="uid-unknown"`）；显式 `--host`/`--sysroot` 或对应环境变量指名的
+来源不受此检查影响，也不打印该行。
 所有候选都被拒时按既有错误失败：exit 2 +
 `cannot locate the host pack: pass --host or set HAPSIM_HOST`，绝不静默
 执行别人放好的二进制。只有一层标记（只有 `host/` 或只有 `sysroot/`）不算
@@ -711,7 +718,9 @@ CLI 设计要点：
   （`env!("CARGO_MANIFEST_DIR")` 不参与）。顺序见 §9.1；安装布局
   `<HAPSIM_HOME>/packs/<version>/hapsim` 与开发树的 `config/profiles`
   都能工作。祖先目录必须带开发树/pack 标记才参与搜索（§9.1），否则发
-  `HAPSIM-WARN profile-source-skipped`。单个坏文件降级为
+  `HAPSIM-WARN profile-source-skipped`；`HAPSIM_HOME` 下的 packs/profiles
+  为隐式来源，目录世界可写时同样拒绝并告警（显式 `HAPSIM_PROFILES` 不受
+  此限）。单个坏文件降级为
   `HAPSIM-WARN profile-source-unreadable` + `--json` 的 `warnings`，健康
   来源照常列出；请求的 profile 本身坏了仍是硬错误。一个可读 profile 都
   没有时 `profiles` 以非零退出并给出 `profiles-missing`/
@@ -1428,7 +1437,11 @@ engine 行与 CLI 行两类。engine 行是：
 `HAPSIM-WARN option-inert headless|window`，以及在 engine 状态（fd 3 状态行
 或回退扫描的 `HAPSIM-ENGINE-` 事件行）自相矛盾时打印
 `HAPSIM-WARN status-contradictory instance=<instance> (appStarted=true with bootstrapOnly=true; status normalized to runtime=unknown appStarted=false bootstrapOnly=false)`
-（`--json` 下同样只到 stderr，绝不进 JSON 文档）。engine 自身在可选
+（`--json` 下同样只到 stderr，绝不进 JSON 文档）。来源类告警也各占一行、
+只到 stderr：`HAPSIM-WARN profile-source-skipped dir="<path>" reason="unmarked|world-writable|uid-unknown"`（候选 profile 目录被拒）、
+`HAPSIM-WARN profile-source-unreadable dir="<path>" file="<name>|-" reason="<why>"`（来源可读但内容/目录读取降级）、
+`HAPSIM-WARN pack-source-skipped dir="<path>" reason="world-writable|uid-unknown"`（launch 回退候选被拒，仅在回退真正被采用时出现）。
+engine 自身在可选
 JSNApi 符号缺失时也只向 stderr 打印
 `HAPSIM-WARN bootstrap-symbol-missing symbol=<name> <consequence>`（每个
 缺失符号一行，见 §7.13 的 `symbols` 行），不写 stdout，也不改变退出码。
@@ -1647,8 +1660,12 @@ Want 参数（`--` 之后）：
    `reason="uid-unknown"`（fail-closed，不用可执行文件 owner 顶替）。该检查
    仅在 unix 上有意义（非 unix 平台没有这些 mode 位）；
 3. `HAPSIM_HOME/packs/*/hapsim`（逐版本排序）：先
-   `lib/hapsim/config/profiles`，再 `config/profiles`；
-4. `HAPSIM_HOME/profiles`。
+   `lib/hapsim/config/profiles`，再 `config/profiles`；`packs/*` 条目、
+   pack 目录或候选目录世界可写时拒绝该来源并告警；
+4. `HAPSIM_HOME/profiles`，同样在世界可写时拒绝并告警。
+   这两类是**隐式**来源（用户没有指名），而第 1 项 `HAPSIM_PROFILES` 是
+   **显式**来源，按用户意图信任，世界可写也照用（与 `--host`/`--sysroot`
+   同口径）。
 
 标记校验只能**排除误命中**：把二进制复制到没有标记的临时目录、再在旁边
 植入 `config/profiles/phone.json` 不会生效。它不是安全边界——标记文件与

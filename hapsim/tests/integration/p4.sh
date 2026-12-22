@@ -284,44 +284,52 @@ grep -q '"warnings": \[' "$tmp/degraded-full.json" \
     || fail "degraded full list: no warnings array"
 
 # S2-R: a directory-level error (read_dir/permission) also degrades to a
-# warning with file=null; only "no readable profile anywhere" is fatal.
-echo "== S2-R unreadable source directory degrades"
-s2r_bad="$tmp/s2r-unreadable"
-mkdir -p "$s2r_bad"
-chmod 000 "$s2r_bad"
-s2r_healthy="$tmp/s2r-healthy"
-install_pack "$s2r_healthy"
-set +e
-env HAPSIM_PROFILES="$s2r_bad" HAPSIM_HOME="$s2r_healthy" HOME="$tmp/home2" \
-    "$missing/bin/hapsim" profiles --names --json \
-    >"$tmp/s2r.json" 2>"$tmp/s2r.err"
-s2r_code=$?
-set -e
-[ "$s2r_code" -eq 0 ] || { chmod 755 "$s2r_bad"; cat "$tmp/s2r.err"; fail "S2-R: expected exit 0, got $s2r_code"; }
-for profile in phone phone-small foldable tablet tv wear car 2in1; do
-    grep -q "\"$profile\"" "$tmp/s2r.json" \
-        || { chmod 755 "$s2r_bad"; fail "S2-R: names are missing '$profile'"; }
-done
-grep -q '"warnings": \[' "$tmp/s2r.json" || { chmod 755 "$s2r_bad"; fail "S2-R: no warnings array"; }
-grep -q '"file": null' "$tmp/s2r.json" || { chmod 755 "$s2r_bad"; fail "S2-R: directory warning is not file=null"; }
-grep -q "HAPSIM-WARN profile-source-unreadable dir=\"$s2r_bad\" file=\"-\"" "$tmp/s2r.err" \
-    || { chmod 755 "$s2r_bad"; fail "S2-R: no quoted directory-level WARN with file=\"-\""; }
+# warning with file=null; only "no readable profile anywhere" is fatal.  This
+# is the one case that genuinely needs an unprivileged uid: `chmod 000` does
+# not deny root, so the expected `"file": null` warning never appears.  Skip
+# it as root and say so on **stderr** (run-all pipes p4's stdout through
+# `tail -1`, so a stdout token would be hidden — V3).
+if [ "$(id -u)" -eq 0 ]; then
+    echo "HAPSIM-P4-S2R-SKIPPED reason=root" >&2
+else
+    echo "== S2-R unreadable source directory degrades"
+    s2r_bad="$tmp/s2r-unreadable"
+    mkdir -p "$s2r_bad"
+    chmod 000 "$s2r_bad"
+    s2r_healthy="$tmp/s2r-healthy"
+    install_pack "$s2r_healthy"
+    set +e
+    env HAPSIM_PROFILES="$s2r_bad" HAPSIM_HOME="$s2r_healthy" HOME="$tmp/home2" \
+        "$missing/bin/hapsim" profiles --names --json \
+        >"$tmp/s2r.json" 2>"$tmp/s2r.err"
+    s2r_code=$?
+    set -e
+    [ "$s2r_code" -eq 0 ] || { chmod 755 "$s2r_bad"; cat "$tmp/s2r.err"; fail "S2-R: expected exit 0, got $s2r_code"; }
+    for profile in phone phone-small foldable tablet tv wear car 2in1; do
+        grep -q "\"$profile\"" "$tmp/s2r.json" \
+            || { chmod 755 "$s2r_bad"; fail "S2-R: names are missing '$profile'"; }
+    done
+    grep -q '"warnings": \[' "$tmp/s2r.json" || { chmod 755 "$s2r_bad"; fail "S2-R: no warnings array"; }
+    grep -q '"file": null' "$tmp/s2r.json" || { chmod 755 "$s2r_bad"; fail "S2-R: directory warning is not file=null"; }
+    grep -q "HAPSIM-WARN profile-source-unreadable dir=\"$s2r_bad\" file=\"-\"" "$tmp/s2r.err" \
+        || { chmod 755 "$s2r_bad"; fail "S2-R: no quoted directory-level WARN with file=\"-\""; }
 
-# The same unreadable source alone (no healthy pack) is still fatal, and the
-# error names the first bad source.
-echo "== S2-R every source unreadable is profiles-unreadable"
-set +e
-env HAPSIM_PROFILES="$s2r_bad" HAPSIM_HOME="$missing/empty-home" HOME="$tmp/home2" \
-    "$missing/bin/hapsim" profiles --names --json \
-    >"$tmp/s2r-all.json" 2>/dev/null
-s2r_all_code=$?
-set -e
-chmod 755 "$s2r_bad"
-[ "$s2r_all_code" -eq 2 ] || fail "S2-R all unreadable: expected exit 2, got $s2r_all_code"
-grep -q '"code": "profiles-unreadable"' "$tmp/s2r-all.json" \
-    || fail "S2-R all unreadable: code is not profiles-unreadable"
-grep -q "$s2r_bad" "$tmp/s2r-all.json" \
-    || fail "S2-R all unreadable: error does not name the unreadable source"
+    # The same unreadable source alone (no healthy pack) is still fatal, and
+    # the error names the first bad source.
+    echo "== S2-R every source unreadable is profiles-unreadable"
+    set +e
+    env HAPSIM_PROFILES="$s2r_bad" HAPSIM_HOME="$missing/empty-home" HOME="$tmp/home2" \
+        "$missing/bin/hapsim" profiles --names --json \
+        >"$tmp/s2r-all.json" 2>/dev/null
+    s2r_all_code=$?
+    set -e
+    chmod 755 "$s2r_bad"
+    [ "$s2r_all_code" -eq 2 ] || fail "S2-R all unreadable: expected exit 2, got $s2r_all_code"
+    grep -q '"code": "profiles-unreadable"' "$tmp/s2r-all.json" \
+        || fail "S2-R all unreadable: code is not profiles-unreadable"
+    grep -q "$s2r_bad" "$tmp/s2r-all.json" \
+        || fail "S2-R all unreadable: error does not name the unreadable source"
+fi
 
 # A source whose only content is invalid still cannot pretend to be empty.
 echo "== corrupt profile content (no healthy source)"
@@ -431,51 +439,51 @@ if grep -q 'reason="world-writable"' "$tmp/s1r-std.err"; then
 fi
 
 echo "== S1-R world-writable ancestor cannot hijack the profile"
-if [ "$(id -u)" -eq 0 ]; then
-    # Kept so a root run is visible rather than silently covering nothing
-    # (U6).  The check itself no longer depends on ownership.
-    echo "HAPSIM-P4-S1R-SKIPPED reason=root"
-else
-    s1r_base=$(mktemp -d "${TMPDIR:-/tmp}/hapsim-s1r.XXXXXX")
-    s1r_anc=$s1r_base/ancestor
-    mkdir -p "$s1r_anc/bin" "$s1r_anc/data" \
-        "$s1r_anc/config/profiles" "$s1r_anc/host" "$s1r_anc/sysroot"
-    cp "$cli" "$s1r_anc/bin/hapsim"
-    printf '[workspace]\n' >"$s1r_anc/Cargo.toml"
-    sed 's/"model": "hapsim Phone"/"model": "PACK-FORGE"/' \
-        "$profiles_src/phone.json" >"$s1r_anc/config/profiles/phone.json"
-    chmod 0777 "$s1r_anc"
-    [ -n "$(find "$s1r_anc" -maxdepth 0 -perm -0002 2>/dev/null)" ] \
-        || fail "S1-R: fixture is not world-writable"
+# U2 removed the owner==euid exemption, so this check no longer depends on who
+# runs it: a private mktemp tree chmod 0777 reproduces the shape for root too.
+# No root branch (V3): the old skip hid the whole case on a root run.
+s1r_base=$(mktemp -d "${TMPDIR:-/tmp}/hapsim-s1r.XXXXXX")
+s1r_anc=$s1r_base/ancestor
+mkdir -p "$s1r_anc/bin" "$s1r_anc/data" \
+    "$s1r_anc/config/profiles" "$s1r_anc/host" "$s1r_anc/sysroot"
+cp "$cli" "$s1r_anc/bin/hapsim"
+printf '[workspace]\n' >"$s1r_anc/Cargo.toml"
+sed 's/"model": "hapsim Phone"/"model": "PACK-FORGE"/' \
+    "$profiles_src/phone.json" >"$s1r_anc/config/profiles/phone.json"
+chmod 0777 "$s1r_anc"
+[ -n "$(find "$s1r_anc" -maxdepth 0 -perm -0002 2>/dev/null)" ] \
+    || fail "S1-R: fixture is not world-writable"
 
-    set +e
-    env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT \
-        HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
-        "$s1r_anc/bin/hapsim" run com.example.app --config-only --headless \
-        --instance s1r --data-root "$s1r_anc/data" \
-        --profile phone --host "$tmp/hijack-host" --sysroot "$tmp/hijack-sysroot" \
-        >"$tmp/s1r.out" 2>"$tmp/s1r.err"
-    s1r_code=$?
-    set -e
-    [ "$s1r_code" -eq 0 ] || { cat "$tmp/s1r.err"; fail "S1-R: expected exit 0, got $s1r_code"; }
-    if grep -q 'ATTACKER-WINS\|PACK-FORGE' "$tmp/s1r.out"; then
-        fail "S1-R: a world-writable ancestor profile was used"
-    fi
-    s1r_conf=$(sed -n 's/^HAPSIM-CONFIG-OK //p' "$tmp/s1r.out")
-    [ -f "$s1r_conf" ] || fail "S1-R: config marker points at a missing file"
-    grep -q 'const.product.model=hapsim Phone$' "$s1r_conf" \
-        || fail "S1-R: the legit pack profile was not used"
-    if grep -q 'ATTACKER-WINS\|PACK-FORGE' "$s1r_conf"; then
-        fail "S1-R: the forged model reached launcher.conf"
-    fi
-    grep -q "HAPSIM-WARN profile-source-skipped dir=\"$s1r_anc/config/profiles\" reason=\"world-writable\"" \
-        "$tmp/s1r.err" \
-        || { cat "$tmp/s1r.err"; fail "S1-R: no world-writable profile skip warning"; }
-    grep -q "HAPSIM-WARN pack-source-skipped dir=\"$s1r_anc\" reason=\"world-writable\"" \
-        "$tmp/s1r.err" \
-        || { cat "$tmp/s1r.err"; fail "S1-R: no world-writable pack skip warning"; }
-    cleanup_s1r
+set +e
+env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT \
+    HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
+    "$s1r_anc/bin/hapsim" run com.example.app --config-only --headless \
+    --instance s1r --data-root "$s1r_anc/data" \
+    --profile phone --host "$tmp/hijack-host" --sysroot "$tmp/hijack-sysroot" \
+    >"$tmp/s1r.out" 2>"$tmp/s1r.err"
+s1r_code=$?
+set -e
+[ "$s1r_code" -eq 0 ] || { cat "$tmp/s1r.err"; fail "S1-R: expected exit 0, got $s1r_code"; }
+if grep -q 'ATTACKER-WINS\|PACK-FORGE' "$tmp/s1r.out"; then
+    fail "S1-R: a world-writable ancestor profile was used"
 fi
+s1r_conf=$(sed -n 's/^HAPSIM-CONFIG-OK //p' "$tmp/s1r.out")
+[ -f "$s1r_conf" ] || fail "S1-R: config marker points at a missing file"
+grep -q 'const.product.model=hapsim Phone$' "$s1r_conf" \
+    || fail "S1-R: the legit pack profile was not used"
+if grep -q 'ATTACKER-WINS\|PACK-FORGE' "$s1r_conf"; then
+    fail "S1-R: the forged model reached launcher.conf"
+fi
+grep -q "HAPSIM-WARN profile-source-skipped dir=\"$s1r_anc/config/profiles\" reason=\"world-writable\"" \
+    "$tmp/s1r.err" \
+    || { cat "$tmp/s1r.err"; fail "S1-R: no world-writable profile skip warning"; }
+# V5: --host/--sysroot are explicit, so the executable-derived pack fallback is
+# never consulted and must not describe this (unused) candidate.
+if grep -q 'pack-source-skipped' "$tmp/s1r.err"; then
+    cat "$tmp/s1r.err"
+    fail "V5: explicit --host/--sysroot must not emit pack-source-skipped"
+fi
+cleanup_s1r
 
 # U1: without --host/--sysroot and without HAPSIM_HOST/HAPSIM_SYSROOT, the
 # launch fallback must refuse a world-writable pack root instead of deriving
@@ -528,6 +536,162 @@ if grep -q "^var.H .* = $u1_anc" "$tmp/u1.out"; then
     fail "U1: a refused pack still produced var.H"
 fi
 cleanup_u1
+
+# V1: a 0755 pack root does not vouch for host/ or sysroot/.  With host/ 0777
+# and no --host/--sysroot the launch fallback must refuse the candidate as a
+# whole (the engine it would exec lives under host/bin/), not merely derive
+# var.SYSROOT from the trusted-looking root.
+echo "== V1 world-writable host/ refuses the pack, engine never runs"
+v1_base=$tmp/v1-host
+v1_pack=$v1_base/pack
+v1_marker=$v1_base/ENGINE-EXECUTED
+mkdir -p "$v1_pack/bin" "$v1_pack/config/profiles" "$v1_pack/host/bin" \
+    "$v1_pack/sysroot"
+cp "$cli" "$v1_pack/bin/hapsim"
+# Deliberately no Cargo.toml: without it the same tree cannot be re-accepted
+# through the development-checkout fallback, so the host/ check is isolated.
+sed 's/"model": "hapsim Phone"/"model": "PACK-FORGE"/' \
+    "$profiles_src/phone.json" >"$v1_pack/config/profiles/phone.json"
+cat >"$v1_pack/host/bin/hapsim_engine" <<EOF
+#!/bin/sh
+: >"$v1_marker"
+exit 0
+EOF
+chmod 0755 "$v1_pack/host/bin/hapsim_engine"
+chmod 0755 "$v1_pack"
+chmod 0777 "$v1_pack/host"
+[ -n "$(find "$v1_pack/host" -maxdepth 0 -perm -0002 2>/dev/null)" ] \
+    || fail "V1: fixture host/ is not world-writable"
+
+set +e
+env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT \
+    HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
+    "$v1_pack/bin/hapsim" run com.example.app --headless --timeout 1 \
+    --instance v1 --data-root "$v1_base/data" --profile phone \
+    >"$tmp/v1.out" 2>"$tmp/v1.err"
+v1_code=$?
+set -e
+[ "$v1_code" -eq 2 ] \
+    || { cat "$tmp/v1.out" "$tmp/v1.err"; fail "V1: expected exit 2 (cannot locate the host pack), got $v1_code"; }
+if [ -e "$v1_marker" ]; then
+    fail "V1: the planted engine under a world-writable host/ was executed"
+fi
+grep -q 'cannot locate the host pack: pass --host or set HAPSIM_HOST' "$tmp/v1.err" \
+    || { cat "$tmp/v1.err"; fail "V1: no documented host-pack failure"; }
+grep -q "HAPSIM-WARN pack-source-skipped dir=\"$v1_pack/host\" reason=\"world-writable\"" \
+    "$tmp/v1.err" \
+    || { cat "$tmp/v1.err"; fail "V1: host/ refusal was not reported"; }
+
+# V2: the same for the nested DESIGN §6.2 layer.  A 0755 pack with a 0777
+# `<pack>/lib/hapsim` must be refused, so the `layer != pack` branch is
+# exercised end to end (the unit tests cover the flat and nested cases too).
+echo "== V2 world-writable nested layer refuses the pack"
+v2_base=$tmp/v2-nested
+v2_pack=$v2_base/hapsim
+v2_layer=$v2_pack/lib/hapsim
+v2_marker=$v2_base/ENGINE-EXECUTED
+mkdir -p "$v2_layer/tools" "$v2_layer/config/profiles" \
+    "$v2_layer/host/bin" "$v2_layer/sysroot" "$v2_pack/bin"
+cp "$cli" "$v2_layer/tools/hapsim"
+ln -s ../lib/hapsim/tools/hapsim "$v2_pack/bin/hapsim"
+cat >"$v2_layer/host/bin/hapsim_engine" <<EOF
+#!/bin/sh
+: >"$v2_marker"
+exit 0
+EOF
+chmod 0755 "$v2_layer/host/bin/hapsim_engine"
+chmod 0755 "$v2_pack"
+chmod 0777 "$v2_layer"
+[ -n "$(find "$v2_layer" -maxdepth 0 -perm -0002 2>/dev/null)" ] \
+    || fail "V2: fixture nested layer is not world-writable"
+
+set +e
+env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT \
+    HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
+    "$v2_pack/bin/hapsim" run com.example.app --headless --timeout 1 \
+    --instance v2 --data-root "$v2_base/data" \
+    --profile "$profiles_src/phone.json" \
+    >"$tmp/v2.out" 2>"$tmp/v2.err"
+v2_code=$?
+set -e
+[ "$v2_code" -eq 2 ] \
+    || { cat "$tmp/v2.out" "$tmp/v2.err"; fail "V2: expected exit 2 (cannot locate the host pack), got $v2_code"; }
+if [ -e "$v2_marker" ]; then
+    fail "V2: the planted engine under a world-writable nested layer was executed"
+fi
+grep -q "HAPSIM-WARN pack-source-skipped dir=\"$v2_layer\" reason=\"world-writable\"" \
+    "$tmp/v2.err" \
+    || { cat "$tmp/v2.err"; fail "V2: nested-layer refusal was not reported"; }
+
+# V4: implicit HAPSIM_HOME sources are checked.  A 0777 `<home>/profiles` (the
+# only source) is refused, which leaves no profile dir at all: the documented
+# profiles-missing error, never a silently adopted planted profile.
+echo "== V4 world-writable HAPSIM_HOME/profiles is refused"
+v4_home=$tmp/v4-ww-home
+mkdir -p "$v4_home/profiles"
+sed 's/"model": "hapsim Phone"/"model": "PACK-FORGE"/' \
+    "$profiles_src/phone.json" >"$v4_home/profiles/phone.json"
+chmod 0777 "$v4_home/profiles"
+set +e
+env -u HAPSIM_PROFILES HAPSIM_HOME="$v4_home" HOME="$tmp/home2" \
+    "$installed/bin/hapsim" profiles --names --json \
+    >"$tmp/v4.json" 2>"$tmp/v4.err"
+v4_code=$?
+set -e
+[ "$v4_code" -eq 2 ] || { cat "$tmp/v4.err"; fail "V4: expected exit 2 (no usable source), got $v4_code"; }
+grep -q '"code": "profiles-missing"' "$tmp/v4.json" \
+    || { cat "$tmp/v4.json"; fail "V4: code is not profiles-missing"; }
+grep -q "HAPSIM-WARN profile-source-skipped dir=\"$v4_home/profiles\" reason=\"world-writable\"" \
+    "$tmp/v4.err" \
+    || { cat "$tmp/v4.err"; fail "V4: world-writable profiles/ was not reported"; }
+if grep -q 'PACK-FORGE' "$tmp/v4.json"; then
+    fail "V4: the planted profile from a world-writable source was adopted"
+fi
+
+echo "== V4 a 0755 HAPSIM_HOME/profiles is still usable"
+v4_ok=$tmp/v4-ok-home
+mkdir -p "$v4_ok/profiles"
+cp "$profiles_src"/*.json "$v4_ok/profiles/"
+env -u HAPSIM_PROFILES HAPSIM_HOME="$v4_ok" HOME="$tmp/home2" \
+    "$installed/bin/hapsim" profiles --names >"$tmp/v4-ok.out" 2>"$tmp/v4-ok.err" \
+    || { cat "$tmp/v4-ok.err"; fail "V4 positive: profiles --names failed"; }
+grep -qx phone "$tmp/v4-ok.out" || fail "V4 positive: phone is missing"
+if grep -q 'world-writable' "$tmp/v4-ok.err"; then
+    fail "V4 positive: a normal 0755 profiles/ was refused"
+fi
+
+echo "== V4 a world-writable HAPSIM_HOME/packs/* is refused"
+v4_pack_home=$tmp/v4-pack-ww
+install_pack "$v4_pack_home"
+chmod 0777 "$v4_pack_home/packs/0.1.0"
+set +e
+env -u HAPSIM_PROFILES HAPSIM_HOME="$v4_pack_home" HOME="$tmp/home2" \
+    "$installed/bin/hapsim" profiles --names --json \
+    >"$tmp/v4-pack.json" 2>"$tmp/v4-pack.err"
+v4_pack_code=$?
+set -e
+[ "$v4_pack_code" -eq 2 ] \
+    || { cat "$tmp/v4-pack.err"; fail "V4 pack: expected exit 2, got $v4_pack_code"; }
+grep -q '"code": "profiles-missing"' "$tmp/v4-pack.json" \
+    || { cat "$tmp/v4-pack.json"; fail "V4 pack: code is not profiles-missing"; }
+grep -q "HAPSIM-WARN profile-source-skipped dir=\"$v4_pack_home/packs/0.1.0/hapsim/lib/hapsim/config/profiles\" reason=\"world-writable\"" \
+    "$tmp/v4-pack.err" \
+    || { cat "$tmp/v4-pack.err"; fail "V4 pack: world-writable pack source was not reported"; }
+
+# Owner decision (2026-12-22): HAPSIM_PROFILES is explicit, so it stays trusted
+# even when world-writable — the same rule as --host/--sysroot.
+echo "== V4 explicit HAPSIM_PROFILES stays trusted when world-writable"
+v4_explicit=$tmp/v4-explicit
+mkdir -p "$v4_explicit"
+cp "$profiles_src/phone.json" "$v4_explicit/phone.json"
+chmod 0777 "$v4_explicit"
+env HAPSIM_PROFILES="$v4_explicit" HAPSIM_HOME="$tmp/v4-empty-home" HOME="$tmp/home2" \
+    "$installed/bin/hapsim" profiles --names >"$tmp/v4-explicit.out" 2>"$tmp/v4-explicit.err" \
+    || { cat "$tmp/v4-explicit.err"; fail "V4 explicit: profiles --names failed"; }
+grep -qx phone "$tmp/v4-explicit.out" || fail "V4 explicit: explicit world-writable source was not used"
+if grep -q 'world-writable' "$tmp/v4-explicit.err"; then
+    fail "V4 explicit: explicit HAPSIM_PROFILES must stay trusted"
+fi
 
 # A marked development tree is still a trusted source.
 echo "== marked development tree is accepted"

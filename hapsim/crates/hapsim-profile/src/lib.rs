@@ -20,7 +20,7 @@ pub mod json;
 
 use std::collections::BTreeMap;
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use hapsim_dscore::{Error, Result};
 use json::Json;
@@ -312,8 +312,12 @@ impl Profile {
 ///    `reason="uid-unknown"` instead of being trusted (fail closed);
 /// 3. every `$HAPSIM_HOME/packs/*/hapsim`, trying `lib/hapsim/config/profiles`
 ///    then `config/profiles` (plus a bare `<pack>/config/profiles` when the
-///    glob entry is itself the pack);
-/// 4. `$HAPSIM_HOME/profiles`.
+///    glob entry is itself the pack).  A world-writable glob entry, pack
+///    directory or candidate directory is refused with
+///    `reason="world-writable"`;
+/// 4. `$HAPSIM_HOME/profiles`, likewise refused when world-writable.
+///    These two implicit sources are not named by the user; `HAPSIM_PROFILES`
+///    (1) is explicit and stays trusted, matching `--host`/`--sysroot`.
 ///
 /// Duplicates are removed while preserving order.  All of this is resolved at
 /// run time; the compile-time manifest directory is never consulted.
@@ -360,25 +364,86 @@ pub fn search_outcome() -> SearchOutcome {
         }
     }
     if let Ok(root) = hapsim_dscore::data_root() {
-        let packs = root.join("packs");
-        if let Ok(entries) = std::fs::read_dir(&packs) {
-            let mut pack_dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-            // Deterministic order: several installed versions must not depend
-            // on readdir order.
-            pack_dirs.sort();
-            for entry in pack_dirs {
-                let pack = if entry.join("hapsim").is_dir() {
-                    entry.join("hapsim")
-                } else {
-                    entry
-                };
-                push_unique(&mut dirs, pack.join("lib/hapsim/config/profiles"));
-                push_unique(&mut dirs, pack.join("config/profiles"));
+        let (home_dirs, home_skipped) = home_profile_dirs(&root);
+        for dir in home_dirs {
+            push_unique(&mut dirs, dir);
+        }
+        for source in home_skipped {
+            if !skipped.contains(&source) {
+                skipped.push(source);
             }
         }
-        push_unique(&mut dirs, root.join("profiles"));
     }
     SearchOutcome { dirs, skipped }
+}
+
+/// Profile directories contributed by the implicit `HAPSIM_HOME` sources
+/// (`<home>/packs/*` and `<home>/profiles`), plus the ones refused because a
+/// directory on the way to them is world-writable (V4).
+///
+/// These sources are *implicit*: unlike `HAPSIM_PROFILES` (explicit, trusted
+/// like `--host`/`--sysroot`), nobody named them on the command line, so a
+/// world-writable pack entry or `<home>/profiles` is refused with
+/// `reason="world-writable"`.  Otherwise any local user could drop a rewritten
+/// `phone.json` into the data root and have it picked up as a lower-priority
+/// source.  Split out so the rule is unit-testable without process-wide env.
+fn home_profile_dirs(root: &Path) -> (Vec<PathBuf>, Vec<SkippedSource>) {
+    let mut dirs = Vec::new();
+    let mut skipped = Vec::new();
+    let packs = root.join("packs");
+    if let Ok(entries) = std::fs::read_dir(&packs) {
+        let mut pack_dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        // Deterministic order: several installed versions must not depend
+        // on readdir order.
+        pack_dirs.sort();
+        for entry in pack_dirs {
+            let pack = if entry.join("hapsim").is_dir() {
+                entry.join("hapsim")
+            } else {
+                entry.clone()
+            };
+            // The glob entry (`packs/*`) and the pack directory it resolves
+            // to are both implicit ancestors of the profile source.
+            let ancestor_reason = hapsim_dscore::untrusted_source(&entry)
+                .or_else(|| hapsim_dscore::untrusted_source(&pack));
+            for source in [
+                pack.join("lib/hapsim/config/profiles"),
+                pack.join("config/profiles"),
+            ] {
+                let (reason, candidate) = match ancestor_reason {
+                    Some(reason) => (Some(reason.reason()), source),
+                    None => match hapsim_dscore::untrusted_source(&source) {
+                        Some(reason) => (Some(reason.reason()), source),
+                        None => (None, source),
+                    },
+                };
+                if let Some(reason) = reason {
+                    if candidate.is_dir() {
+                        push_skipped(&mut skipped, candidate, reason);
+                    }
+                    continue;
+                }
+                push_unique(&mut dirs, candidate);
+            }
+        }
+    }
+    let home_profiles = root.join("profiles");
+    match hapsim_dscore::untrusted_source(&home_profiles) {
+        Some(reason) => {
+            if home_profiles.is_dir() {
+                push_skipped(&mut skipped, home_profiles, reason.reason());
+            }
+        }
+        None => push_unique(&mut dirs, home_profiles),
+    }
+    (dirs, skipped)
+}
+
+fn push_skipped(skipped: &mut Vec<SkippedSource>, dir: PathBuf, reason: &'static str) {
+    let source = SkippedSource { dir, reason };
+    if !skipped.contains(&source) {
+        skipped.push(source);
+    }
 }
 
 /// Split executable ancestors into trusted profile directories and refused
@@ -981,6 +1046,53 @@ mod tests {
             }]
         );
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// V4: the implicit `HAPSIM_HOME` sources are checked for world-writable
+    /// directories; the explicit `HAPSIM_PROFILES` path is not routed through
+    /// this helper at all, so it stays trusted.
+    #[test]
+    fn world_writable_home_sources_are_refused() {
+        let root = temp_dir("home-ww");
+
+        // 0755 pack: accepted.
+        let home = root.join("home-ok");
+        let pack = home.join("packs/0.1.0/hapsim");
+        let source = pack.join("lib/hapsim/config/profiles");
+        std::fs::create_dir_all(&source).unwrap();
+        let (dirs, skipped) = home_profile_dirs(&home);
+        assert!(dirs.contains(&source), "{dirs:?}");
+        assert!(skipped.is_empty(), "{skipped:?}");
+
+        // World-writable glob entry (`packs/*`): its sources are refused.
+        let entry = home.join("packs/0.1.0");
+        chmod_dir(&entry, 0o777);
+        let (dirs, skipped) = home_profile_dirs(&home);
+        assert!(!dirs.contains(&source), "{dirs:?}");
+        assert!(
+            skipped
+                .iter()
+                .any(|s| s.dir == source && s.reason == "world-writable"),
+            "{skipped:?}"
+        );
+
+        // World-writable `<home>/profiles`: refused, reported.
+        let home2 = root.join("home-ww-profiles");
+        let profiles = home2.join("profiles");
+        std::fs::create_dir_all(&profiles).unwrap();
+        chmod_dir(&profiles, 0o777);
+        let (dirs, skipped) = home_profile_dirs(&home2);
+        assert!(dirs.is_empty(), "{dirs:?}");
+        assert_eq!(
+            skipped,
+            vec![SkippedSource {
+                dir: profiles,
+                reason: "world-writable",
+            }]
+        );
+
+        chmod_dir(&entry, 0o755);
         let _ = std::fs::remove_dir_all(&root);
     }
 
