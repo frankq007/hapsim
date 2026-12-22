@@ -1187,6 +1187,7 @@ launch 不加前置，引擎按调用方/镜像的原顺序启动，行为与 P3
 3. 失败行为：shim 缺符号 / 真实库绝对路径打不开 → 沿用既有 `symbols`
    失败原因与 **exit 3**（JSVM/运行时初始化失败），不新增退出码；顺序行
    缺失或首分量不对 → spike 脚本以非 0 失败。spike 成功时脚本 rc=0。
+   **P5-A 现状：未达成**（见下方“未达成的验收项”第 2 条）。
 
 P5 只做 samgr/ipc（以及 AbilityRuntime 初始化所需的符号子集）；param/
 hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
@@ -1218,22 +1219,42 @@ hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
   `GetSystemAbilityManager` 各 1 次、`BrokerRegistration::Register` 44 次
   （libruntime 静态初始化），`HAPSIM-SHIM-HIT` 与每实例
   `hapsim-shim.log` 一致。空 shim 时 P0.6 的缺符号/SIGSEGV 不再出现。
-- **未达成的验收项**：§7.3.2 验收 2 的 `--trace-sa` `saId=401`
-  `SendRequest` 记录属于 **P5-B**：当前 `GetSystemAbilityManager` 返回
-  NULL，framework 走“服务不可用”分支，没有任何请求到达手写 SA 注册表；
-  MessageParcel/IPC wire 语义、SA 分发、AbilityHost 都未实现。
+- **未达成的验收项**：
+  1. §7.3.2 验收 2 的 `--trace-sa` `saId=401` `SendRequest` 记录属于
+     **P5-B**：当前 `GetSystemAbilityManager` 返回 NULL，framework 走
+     “服务不可用”分支，没有任何请求到达手写 SA 注册表；
+     MessageParcel/IPC wire 语义、SA 分发、AbilityHost 都未实现。
+  2. §7.3.2 验收 3 的“真实库打不开 → `symbols` / exit 3”也属于
+     **P5-B**。P5-A 的 shim 侧现状是：解析器记录
+     `HAPSIM-SHIM-REAL ... status=fail` 后继续下一个
+     `LD_LIBRARY_PATH` 分量，全部分量耗尽仍无可用真实库时缓存否定结果；
+     转发入口（`GetTotalCount`）在拿不到真实符号时返回 0。engine/CLI 目前
+     不解析 shim 的 stderr/日志，所以没有任何通道把这一状态转成
+     `symbols` 或 exit 3。风险：P5-B 的转发若照此返回 0，会把“真实库坏/
+     不存在”伪装成合法的零结果。P5-B 必须定义并实现 engine/CLI 失败契约
+     （例如 shim 输出可机读的状态行，engine 识别后映射为
+     `symbols`/exit 3），P5-A 的负例（`p5.sh` E2）先断言
+     `status=fail` 且搜索继续，作为该契约的现状证据。
 - **行为边界**：shim 只拦截不实现。未拦截的真实导出缺失会在加载期报缺
-  符号；通用 trap 返回 0 只保证“调用不崩”，不保证返回值符合调用方语义。
-  全局 `LD_LIBRARY_PATH` 会影响 engine 进程内的每次 `dlopen`，只是当前
-  只有这两个 SONAME 命中 shim；shim 与真实库不是 ABI/wire 兼容实现。
+  符号。通用 trap 只保证控制流进入并返回，**不保证返回 ABI 或返回值
+  合法**：sret 返回、浮点返回、需要初始化对象的返回可能让调用方崩溃或
+  误判（例如 sret 缓冲区未初始化，调用方析构时崩溃）；只有 P5-A 实际
+  exercised 的路径（`p5.sh` A/B/A2 覆盖的入口）已知安全，其余 trap 入口
+  属于 P5-B。全局 `LD_LIBRARY_PATH` 会影响 engine 进程内的每次 `dlopen`，
+  只是当前只有这两个 SONAME 命中 shim；shim 与真实库不是 ABI/wire 兼容
+  实现。
 - **可回退**：`HAPSIM_SHIM_MODE=off` 时 launch 不注入、移除三个
   `HAPSIM_SHIM_*` 变量，engine 不打印 `HAPSIM-LDPATH`；conf 逐字节不变，
   加载与输出与 P5 之前一致。未知取值按配置错误 exit 2，不静默降级。
 - **防自递归**：真实库按 `LD_LIBRARY_PATH` 顺序、跳过
-  `HAPSIM_SHIM_DIR` 与自身文件（`dladdr` + `realpath`）取第一个存在的
-  文件，绝对路径 `dlopen(RTLD_LAZY | RTLD_LOCAL)`；不使用裸 SONAME、
-  `RTLD_GLOBAL` 或 `dlmopen`。`resolve_probe` 断言
-  `same_handle=0 same_symbol=0`（有/无 `HAPSIM_SHIM_DIR` 两种）。
+  `HAPSIM_SHIM_DIR` 与自身文件（`dladdr` + `realpath`）取第一个**可加载的
+  常规文件**：目录/非普通文件跳过，`dlopen` 失败的常规文件记录
+  `status=fail` 后继续下一个分量，只有成功句柄才缓存（否定结果在全部
+  分量耗尽后才缓存）；按候选路径（分量为绝对路径时即绝对路径）
+  `dlopen(RTLD_LAZY | RTLD_LOCAL)`；不使用裸 SONAME、`RTLD_GLOBAL` 或
+  `dlmopen`。`resolve_probe` 要求
+  `from_shim`/`from_real` 均非空、`same_handle=0 same_symbol=0`，并断言
+  真实路径指向 p06 真库（有/无 `HAPSIM_SHIM_DIR` 两种）。
 - **实例隔离**：shim 目录按实例所用 pack 层 + ABI 解析，只写入本次
   spawn 的 envp；日志写 `<instance>/hapsim-shim.log`（0600），不写共享
   全局位置。字段：
@@ -3019,11 +3040,11 @@ com.hapsim.fixture/
    `system_ability_definition.h` 的真实常量，并同步 `capabilities`。
 2. **framework 可达的 SA**：等 P5 的 `libsamgr_proxy`/`libipc_single`
    同 SONAME native shim，把 registry-local 的手写 SA 接到真实调用路径。
-3. **env 尚未实际生效**：P5 接 native shim 之前，`launcher.conf` 的
-   `env` 只是打印性输出，运行时搜索路径仍由调用方设置；待办是在 P5
-   （native shim/启动器）让声明的顺序真正生效。注入方式已定为
-   `LD_LIBRARY_PATH` 前置（§18.1 第 10 项），但「launch 在什么时点写入」
-   仍按 P5 计划实施，本项保持开放。
+3. **env/搜索顺序**：P5-A 已让“调用方没有 `LD_LIBRARY_PATH` 时”的 18 项
+   镜像 fallback 顺序真正生效（launch 用它作基底，再前置 shim 目录）；
+   调用方已有值时只前置、不重排（含非 UTF-8 分量按原字节保留）。仍开放：
+   conf `env` 中除 `LD_LIBRARY_PATH` 以外的条目、调用方已有值时的顺序
+   策略、以及非 shim 环境变量的落地方式。
 4. **exit 2 是否拆分**：P4 有了 HAP 预检/安装失败等更多原因后重新评估
    （例如安装失败与无法启动是否分码）。
 5. **started 事件的 A/B/C 方案**：P4-B 第 2 轮先按方案 A 落地（不新增

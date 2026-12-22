@@ -13,6 +13,7 @@
 #include <dlfcn.h>
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 typedef void *(*resolve_fn)(const char *);
 
@@ -42,10 +43,26 @@ int main(int argc, char **argv)
     void *from_real = dlsym(real, symbol);
     Dl_info info;
     const char *path = "unknown";
-    if (dladdr(from_real, &info) != 0 && info.dli_fname != NULL)
+    if (from_real != NULL && dladdr(from_real, &info) != 0 && info.dli_fname != NULL)
         path = info.dli_fname;
+    /* The raw dli_fname is the candidate the resolver opened (a layer path
+     * built from symlinks in the p5 fixture); realpath/readlink resolve it to
+     * the image file so a test can require the p06 real library rather than a
+     * copy inside the shim directory. */
+    char canonical[PATH_MAX];
+    const char *resolved = realpath(path, canonical) != NULL ? canonical : path;
     fprintf(stderr,
-            "P5-RESOLVE soname=%s real_path=%s same_handle=%d same_symbol=%d\n",
-            argv[2], path, real == shim, from_real == from_shim);
+            "P5-RESOLVE soname=%s real_path=%s real_realpath=%s from_shim=%d from_real=%d "
+            "same_handle=%d same_symbol=%d\n",
+            argv[2], path, resolved, from_shim != NULL, from_real != NULL,
+            real == shim, from_real == from_shim);
+    /* A NULL from_real would make same_symbol=0 true for the wrong reason: the
+     * test would read "not the same symbol" from "no symbol at all".  Fail
+     * explicitly instead. */
+    if (from_shim == NULL || from_real == NULL) {
+        fprintf(stderr, "P5-RESOLVE-FAIL soname=%s reason=%s\n", argv[2],
+                from_real == NULL ? "real-symbol-missing" : "shim-symbol-missing");
+        return 1;
+    }
     return 0;
 }

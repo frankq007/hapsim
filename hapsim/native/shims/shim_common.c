@@ -8,13 +8,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 /* One row per (soname, symbol) seen since the process started.  The array is
  * fixed and never freed: shims run inside the engine's constructors and must
- * not depend on any later initialisation.  Counts use atomics; insertion is
- * benign because the framework calls these paths from one thread during
- * start-up. */
+ * not depend on any later initialisation.  Counts use atomics, but lookup and
+ * insertion of the row itself are not locked: the framework calls these paths
+ * from one thread during start-up (documented in native/shims/README.md).  A
+ * caller that intercepts from two threads at once must add a lock; atomics on
+ * `count` alone do not protect g_hit_count or g_hits[]. */
 typedef struct {
     const char *soname;
     const char *symbol;
@@ -31,9 +34,18 @@ static void shim_write_line(const char *line)
     (void)!write(STDERR_FILENO, line, len);
     const char *log = getenv("HAPSIM_SHIM_LOG");
     if (log != NULL && log[0] != '\0') {
-        int fd = open(log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+        /* The instance directory is expected to be private (0700, owned by
+         * the launching user).  Still refuse to follow a planted symlink or
+         * block on a FIFO: O_NOFOLLOW|O_NONBLOCK plus S_ISREG keeps a shared
+         * or pre-extracted data root from redirecting an append.  A failed
+         * open/write is silent: logging must never change control flow. */
+        int fd = open(log,
+                      O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK,
+                      0600);
         if (fd >= 0) {
-            (void)!write(fd, line, len);
+            struct stat st;
+            if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode))
+                (void)!write(fd, line, len);
             close(fd);
         }
     }
@@ -141,6 +153,22 @@ static void note_skip(const char *soname, const char *dir, const char *reason)
         shim_write_line(line);
 }
 
+/* A candidate must be a regular file before dlopen.  `access(R_OK)` accepts a
+ * directory or a device/FIFO; dlopen on those either fails or blocks.  Opening
+ * with O_NONBLOCK lets us fstat a FIFO without waiting, and O_NOFOLLOW is
+ * deliberately not used: a symlink to a regular file is a legitimate library
+ * (the p5 image layer itself is built from symlinks). */
+static int is_regular_file(const char *path)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0)
+        return 0;
+    struct stat st;
+    int regular = fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+    close(fd);
+    return regular;
+}
+
 void *hapsim_shim_real_open(const char *soname, char *path, size_t path_size)
 {
     if (path != NULL && path_size > 0)
@@ -163,6 +191,10 @@ void *hapsim_shim_real_open(const char *soname, char *path, size_t path_size)
                 char dir[PATH_MAX];
                 memcpy(dir, cursor, len);
                 dir[len] = '\0';
+                /* A relative component yields a relative candidate, exactly as
+                 * the loader would interpret it (relative to the current
+                 * directory).  hapsim-launch prepends an absolute shim dir but
+                 * does not rewrite the caller's components. */
                 char candidate[PATH_MAX * 2];
                 snprintf(candidate, sizeof candidate, "%s/%s", dir, soname);
                 if (access(candidate, R_OK) == 0) {
@@ -173,6 +205,10 @@ void *hapsim_shim_real_open(const char *soname, char *path, size_t path_size)
                         /* Without HAPSIM_SHIM_DIR this is the only guard: a
                          * directory that happens to hold this shim's file. */
                         note_skip(soname, dir, "self");
+                    } else if (!is_regular_file(candidate)) {
+                        /* Directory, FIFO, device: never dlopen it; keep
+                         * looking at the later components. */
+                        note_skip(soname, dir, "not-regular");
                     } else {
                         void *handle = dlopen(candidate, RTLD_LAZY | RTLD_LOCAL);
                         char line[PATH_MAX * 2 + 128];
@@ -181,15 +217,22 @@ void *hapsim_shim_real_open(const char *soname, char *path, size_t path_size)
                                          soname, candidate, handle != NULL ? "ok" : "fail");
                         if (n > 0 && (size_t)n < sizeof line)
                             shim_write_line(line);
-                        if (g_real_count < HAPSIM_MAX_REAL) {
-                            RealLib *slot = &g_real[g_real_count++];
-                            slot->soname = soname;
-                            slot->handle = handle;
-                            snprintf(slot->path, sizeof slot->path, "%s", candidate);
+                        if (handle != NULL) {
+                            /* Cache only a successful open.  A regular file
+                             * that fails to load (corrupt, wrong ABI) is
+                             * reported and skipped, not cached as "no real
+                             * library", so a later component can still be
+                             * tried. */
+                            if (g_real_count < HAPSIM_MAX_REAL) {
+                                RealLib *slot = &g_real[g_real_count++];
+                                slot->soname = soname;
+                                slot->handle = handle;
+                                snprintf(slot->path, sizeof slot->path, "%s", candidate);
+                            }
+                            if (path != NULL && path_size > 0)
+                                snprintf(path, path_size, "%s", candidate);
+                            return handle;
                         }
-                        if (path != NULL && path_size > 0)
-                            snprintf(path, path_size, "%s", candidate);
-                        return handle;
                     }
                 }
             }
@@ -198,7 +241,8 @@ void *hapsim_shim_real_open(const char *soname, char *path, size_t path_size)
             cursor = end + 1;
         }
     }
-    /* Negative result: cache it so later intercepted calls do not rescan. */
+    /* Negative result: cache it only after every component was exhausted so
+     * later intercepted calls do not rescan. */
     if (g_real_count < HAPSIM_MAX_REAL) {
         RealLib *slot = &g_real[g_real_count++];
         slot->soname = soname;

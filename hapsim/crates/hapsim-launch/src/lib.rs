@@ -18,7 +18,9 @@
 //! are substituted by the engine after all `var.*` lines are read.
 
 use std::env;
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -70,15 +72,29 @@ pub fn library_search_path() -> String {
 /// `LD_LIBRARY_PATH` when the caller supplied none and shim injection is
 /// active.  `var.SYSROOT` does not appear in the image order (§2.1), so it is
 /// not an input here.
-pub fn expand_library_search_path(host: &Path) -> String {
-    DEVICE_LIB_PATH
-        .iter()
-        .map(|device| match device.strip_prefix("/system") {
-            Some(rest) => format!("{}{rest}", host.display()),
-            None => format!("{}/..{device}", host.display()),
-        })
-        .collect::<Vec<_>>()
-        .join(":")
+///
+/// Returns `OsString`, not `String`: a host path is arbitrary bytes on Linux
+/// and `display()`/`to_string_lossy()` would replace a non-UTF-8 component
+/// with U+FFFD, silently redirecting the loader.  The conf renderer keeps its
+/// own UTF-8 `String` form (`library_search_path`) because the conf grammar is
+/// text.
+pub fn expand_library_search_path(host: &Path) -> OsString {
+    let mut out = OsString::new();
+    for (index, device) in DEVICE_LIB_PATH.iter().enumerate() {
+        if index > 0 {
+            out.push(":");
+        }
+        let mut part = host.as_os_str().to_os_string();
+        match device.strip_prefix("/system") {
+            Some(rest) => part.push(rest),
+            None => {
+                part.push("/..");
+                part.push(device);
+            }
+        }
+        out.push(part);
+    }
+    out
 }
 
 /// P5 shim injection switch (DESIGN §7.3.2 / §18.1 item 10).
@@ -183,15 +199,26 @@ pub fn plan_shim(
 /// Put `shim` in front of `base` without reordering anything else.  An empty
 /// base yields just the shim directory; an already-prepended base is returned
 /// unchanged (idempotent, so a wrapper and the launcher cannot duplicate it).
-pub fn prepend_library_path(shim: &Path, base: &str) -> String {
-    let shim = shim.display().to_string();
+///
+/// Byte-preserving: `base` is an `OsStr` and the result is built with
+/// `OsString` concatenation, so a non-UTF-8 `LD_LIBRARY_PATH` component is
+/// handed to the child unchanged (only the shim directory is added in front).
+pub fn prepend_library_path(shim: &Path, base: &OsStr) -> OsString {
     if base.is_empty() {
-        return shim;
+        return shim.as_os_str().to_os_string();
     }
-    if base == shim || base.starts_with(&format!("{shim}:")) {
-        return base.to_string();
+    let shim_bytes = shim.as_os_str().as_bytes();
+    let base_bytes = base.as_bytes();
+    if base_bytes == shim_bytes
+        || (base_bytes.starts_with(shim_bytes)
+            && base_bytes.get(shim_bytes.len()) == Some(&b':'))
+    {
+        return base.to_os_string();
     }
-    format!("{shim}:{base}")
+    let mut out = shim.as_os_str().to_os_string();
+    out.push(":");
+    out.push(base);
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -1043,25 +1070,62 @@ mod tests {
         let host = Path::new("/pack/system");
         let expanded = expand_library_search_path(host);
         let rendered = library_search_path().replace("${H}", "/pack/system");
-        assert_eq!(expanded, rendered);
-        assert!(expanded.starts_with("/pack/system/lib64:"));
-        assert!(expanded.ends_with("/pack/system/lib64/module/ani"));
-        assert!(!expanded.contains("${"));
-        assert!(!expanded.contains("/ndk"));
+        assert_eq!(expanded, OsString::from(rendered));
+        let text = expanded.to_string_lossy();
+        assert!(text.starts_with("/pack/system/lib64:"));
+        assert!(text.ends_with("/pack/system/lib64/module/ani"));
+        assert!(!text.contains("${"));
+        assert!(!text.contains("/ndk"));
     }
 
     #[test]
     fn prepending_keeps_the_rest_of_the_order_and_is_idempotent() {
         let shim = Path::new("/pack/host/lib64/hapsim/shims/x86_64");
         assert_eq!(
-            prepend_library_path(shim, "/a:/b"),
-            "/pack/host/lib64/hapsim/shims/x86_64:/a:/b"
+            prepend_library_path(shim, OsStr::new("/a:/b")),
+            OsString::from("/pack/host/lib64/hapsim/shims/x86_64:/a:/b")
         );
         assert_eq!(
-            prepend_library_path(shim, ""),
-            "/pack/host/lib64/hapsim/shims/x86_64"
+            prepend_library_path(shim, OsStr::new("")),
+            OsString::from("/pack/host/lib64/hapsim/shims/x86_64")
         );
-        let once = prepend_library_path(shim, "/a:/b");
+        let once = prepend_library_path(shim, OsStr::new("/a:/b"));
         assert_eq!(prepend_library_path(shim, &once), once);
+    }
+
+    /// A non-UTF-8 `LD_LIBRARY_PATH` component must reach the child
+    /// byte-for-byte; the shim directory is the only thing added.
+    #[test]
+    fn prepending_preserves_non_utf8_components() {
+        let shim = Path::new("/pack/host/lib64/hapsim/shims/x86_64");
+        let base = OsStr::from_bytes(b"/tmp/\xff:/sentinel");
+        let prepended = prepend_library_path(shim, base);
+        assert_eq!(
+            prepended.as_bytes(),
+            b"/pack/host/lib64/hapsim/shims/x86_64:/tmp/\xff:/sentinel"
+        );
+        // Idempotent on the raw bytes too.
+        assert_eq!(prepend_library_path(shim, &prepended), prepended);
+    }
+
+    /// A non-UTF-8 `HAPSIM_HOST` (a valid Linux path) must expand into the
+    /// child's base without the U+FFFD substitution `display()` would cause.
+    #[test]
+    fn expanding_preserves_non_utf8_host_bytes() {
+        use std::os::unix::ffi::OsStringExt;
+        let host = PathBuf::from(OsString::from_vec(b"/pack/ho\xffst/system".to_vec()));
+        let expanded = expand_library_search_path(&host);
+        let bytes = expanded.as_bytes();
+        assert!(
+            bytes.starts_with(b"/pack/ho\xffst/system/lib64:"),
+            "expanded order lost the host bytes: {:?}",
+            String::from_utf8_lossy(bytes)
+        );
+        assert!(bytes.ends_with(b"/pack/ho\xffst/system/lib64/module/ani"));
+        assert!(
+            !bytes.windows(3).any(|w| w == b"\xef\xbf\xbd"),
+            "expansion inserted U+FFFD: {:?}",
+            String::from_utf8_lossy(bytes)
+        );
     }
 }

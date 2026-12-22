@@ -832,8 +832,11 @@ fn run_engine(
         &plan.instance_dir(),
     ) {
         Some(shim) => {
-            let base = env::var("LD_LIBRARY_PATH")
-                .ok()
+            // `var_os`, not `var`: LD_LIBRARY_PATH is arbitrary bytes on Linux
+            // and `env::var` maps a non-UTF-8 value to NotUnicode (treated as
+            // absent), silently replacing the caller's whole search order with
+            // the fallback.  OsString keeps every component intact.
+            let base = env::var_os("LD_LIBRARY_PATH")
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| hapsim_launch::expand_library_search_path(&paths.host));
             command.env(

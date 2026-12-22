@@ -71,10 +71,27 @@ echo "== build"
 cli=$root/target/debug/hapsim
 "$root/native/engine/build-ohos.sh" >/dev/null
 engine=$root/native/engine/out/hapsim_engine_ohos
+# Host stub (HAPSIM_NO_RUNTIME): proves a shim-bearing pack does not make a
+# stub run pretend to have a runtime.
+"$root/native/engine/build.sh" >/dev/null
+host_engine=$root/native/engine/out/hapsim_engine
 "$root/native/shims/build.sh" >/dev/null
 shim_src=$root/native/shims/out/x86_64
 [ -f "$shim_src/libsamgr_proxy.z.so" ] || fail "shim build produced no libsamgr_proxy.z.so"
 "$root/arkts/bootstrap/build.sh" "$sysroot/system/framework/hapsim-bootstrap.abc" >/dev/null
+
+# The generated surface is checked in; regenerate and require no diff so a
+# stale map/stub/coverage file cannot silently pass as the current surface.
+echo "== surface reproducibility"
+python3 -I "$root/native/shims/gen_surface.py" samgr_proxy >/dev/null
+python3 -I "$root/native/shims/gen_surface.py" ipc_single >/dev/null
+if ( cd "$root" && git rev-parse --git-dir >/dev/null 2>&1 ); then
+    git -C "$root" diff --exit-code -- \
+        native/shims/generated native/shims/surface/samgr_proxy.map \
+        native/shims/surface/ipc_single.map native/shims/surface/samgr_proxy_coverage.md \
+        native/shims/surface/ipc_single_coverage.md >/dev/null \
+        || fail "gen_surface.py output is stale; rerun it and commit the result"
+fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/hapsim-p5.XXXXXX")
 # HAPSIM_P5_KEEP=1 keeps the scratch directory so the shim logs quoted in a
@@ -119,6 +136,16 @@ image_order=$(printf '%s\n' "$image_order" | sed "s|\${H}|$layer/host|g; s|\${SY
 case ":$image_order:" in
     *"/ndk:"*) fail "image order contains ndk: $image_order" ;;
 esac
+
+# The real libraries the resolver must reach (the layer symlinks into p06, so
+# the logged candidate is the layer path and its canonical form is this file).
+real_ipc=$p06/system/lib64/chipset-pub-sdk/libipc_single.z.so
+real_samgr=$p06/system/lib64/chipset-pub-sdk/libsamgr_proxy.z.so
+[ -f "$real_ipc" ] || fail "missing real p06 libipc_single.z.so at $real_ipc"
+[ -f "$real_samgr" ] || fail "missing real p06 libsamgr_proxy.z.so at $real_samgr"
+# What the resolver logs for the p06 real library, reached through the layer.
+layer_ipc=$layer/host/lib64/chipset-pub-sdk/libipc_single.z.so
+layer_samgr=$layer/host/lib64/chipset-pub-sdk/libsamgr_proxy.z.so
 
 run_cli() {
     # Always start from no inherited LD_LIBRARY_PATH so the launcher's own
@@ -184,9 +211,56 @@ grep -q 'HAPSIM-SHIM-HIT soname=libsamgr_proxy.z.so symbol=_ZN4OHOS26SystemAbili
     || fail "GetSystemAbilityManager was not intercepted"
 grep -q 'HAPSIM-SHIM-HIT soname=libipc_single.z.so .*via=forward' "$tmp/b.err" \
     || fail "the forward entry was not called"
-grep -q 'HAPSIM-SHIM-REAL soname=libipc_single.z.so path=.* status=ok' "$tmp/b.err" \
-    || fail "the forward path did not open a real library"
+# Pin the real library: the layer candidate, not a shim-directory copy.  The
+# canonical file must be the p06 real library.
+grep -qF "HAPSIM-SHIM-REAL soname=libipc_single.z.so path=$layer_ipc status=ok" "$tmp/b.err" \
+    || fail "the forward path did not open $layer_ipc"
+[ "$(readlink -f "$layer_ipc")" = "$(readlink -f "$real_ipc")" ] \
+    || fail "the pinned ipc candidate does not canonicalize to the p06 real library"
+# The resolver-forwarded real call must return the real value.  StartStatistics
+# returns 1 from the real library; a NULL resolver handle would report 0.
+grep -qF "P5-PROBE-FORWARD-REAL real=$layer_ipc symbol=StartStatistics value=1" "$tmp/b.err" \
+    || fail "the forwarded real call did not return the real library's value"
+# ResetCallingIdentity is a hand-written sret entry: 24-byte buffer, valid
+# empty short string.
+grep -qF "P5-PROBE-SRET impl=shim path=$shim_dir/libipc_single.z.so size=24 first8=0000000000000000 all_zero=1" "$tmp/b.err" \
+    || fail "IPCSkeleton::ResetCallingIdentity did not return a zeroed empty string"
+grep -q 'HAPSIM-SHIM-HIT soname=libipc_single.z.so symbol=_ZN4OHOS11IPCSkeleton20ResetCallingIdentityEv .*via=entry' "$tmp/b.err" \
+    || fail "ResetCallingIdentity was not intercepted/logged"
+# The child's LD_LIBRARY_PATH is the shim dir in front of the documented order.
+grep -qF "P5-PROBE-LDPATH value=\"$shim_dir:$image_order\"" "$tmp/b.err" \
+    || fail "the child LD_LIBRARY_PATH is not <shim>:<image order>"
 [ -f "$tmp/data/run/p5-probe/hapsim-shim.log" ] || fail "probe run wrote no per-instance shim log"
+
+echo "== A3. prepend keeps an inherited base after the shim dir"
+set +e
+( LD_LIBRARY_PATH="/sentinel:$image_order" HAPSIM_P5_PROBE_ENV_ONLY=1 \
+    "$cli" run com.hapsim.bootstrap --headless --instance p5-inherit \
+    --host "$layer/host" --sysroot "$sysroot" --data-root "$tmp/data" \
+    --engine "$tmp/p5_probe" ) >"$tmp/a3.out" 2>"$tmp/a3.err"
+code=$?
+set -e
+[ "$code" -eq 0 ] || { tail -20 "$tmp/a3.err"; fail "A3 probe exited $code"; }
+grep -qF "P5-PROBE-LDPATH value=\"$shim_dir:/sentinel:$image_order\"" "$tmp/a3.err" \
+    || fail "inherited LD_LIBRARY_PATH was not preserved after the shim dir"
+grep -qF "HAPSIM-LDPATH mode=prepend shim=\"$shim_dir\" order=\"$shim_dir:/sentinel:$image_order\" first=\"$shim_dir\" match=1" "$tmp/a3.err" \
+    || fail "A3 HAPSIM-LDPATH order does not match the child value"
+
+echo "== A4. non-UTF-8 LD_LIBRARY_PATH component survives byte-for-byte"
+# \377 is not valid UTF-8; a String/display() path would turn it into U+FFFD.
+bad_component=$(printf '/tmp/\377')
+set +e
+( LD_LIBRARY_PATH="$image_order:$bad_component" HAPSIM_P5_PROBE_ENV_ONLY=1 \
+    "$cli" run com.hapsim.bootstrap --headless --instance p5-nonutf8 \
+    --host "$layer/host" --sysroot "$sysroot" --data-root "$tmp/data" \
+    --engine "$tmp/p5_probe" ) >"$tmp/a4.out" 2>"$tmp/a4.err"
+code=$?
+set -e
+[ "$code" -eq 0 ] || { tail -20 "$tmp/a4.err"; fail "A4 probe exited $code"; }
+# -a: the value contains a raw 0xff byte, which grep would otherwise treat as
+# binary.
+grep -qaF "P5-PROBE-LDPATH value=\"$shim_dir:$image_order:/tmp/\\xff\"" "$tmp/a4.err" \
+    || fail "non-UTF-8 LD_LIBRARY_PATH component was rewritten"
 
 echo "== C. HAPSIM_SHIM_MODE=off injects and logs nothing"
 set +e
@@ -198,6 +272,14 @@ set -e
 [ "$code" -eq 0 ] || { tail -30 "$tmp/c.err"; fail "off-mode probe exited $code"; }
 grep -q 'P5-PROBE-IMPL impl=real' "$tmp/c.err" || fail "off mode still resolved the shim"
 grep -q 'P5-PROBE-PRECONNECT-OK' "$tmp/c.err" || fail "off-mode PreConnect did not return"
+# Off must hand the child exactly the caller's value, byte for byte: not a
+# reordered, extended or shim-appended variant.
+grep -qF "P5-PROBE-LDPATH value=\"$image_order\"" "$tmp/c.err" \
+    || fail "off mode changed the child LD_LIBRARY_PATH"
+grep -q 'P5-PROBE-SRET impl=real .*size=24 ' "$tmp/c.err" \
+    || fail "off-mode ResetCallingIdentity did not run against the real library"
+grep -q 'P5-PROBE-FORWARD skipped=no-shim' "$tmp/c.err" \
+    || fail "off mode tried to load the shim ipc library"
 grep -q 'P5-PROBE-ENV shim_mode=unset shim_dir=unset shim_log=unset' "$tmp/c.err" \
     || fail "off mode leaked shim variables into the engine environment"
 if grep -q 'HAPSIM-LDPATH' "$tmp/c.err"; then fail "off mode still printed HAPSIM-LDPATH"; fi
@@ -223,10 +305,12 @@ set -e
 [ "$code" -eq 0 ] || { cat "$tmp/d1.err"; fail "resolve_probe (shim dir) exited $code"; }
 grep -q "HAPSIM-SHIM-SKIP soname=libsamgr_proxy.z.so dir=$shim_dir reason=shim-dir" "$tmp/d1.err" \
     || fail "the resolver did not skip the shim directory"
-grep -q 'HAPSIM-SHIM-REAL soname=libsamgr_proxy.z.so path=.* status=ok' "$tmp/d1.err" \
-    || fail "the resolver did not open a real library"
-grep -q 'P5-RESOLVE .*same_handle=0 same_symbol=0' "$tmp/d1.err" \
-    || fail "the resolver returned the shim itself (self-recursion)"
+grep -qF "HAPSIM-SHIM-REAL soname=libsamgr_proxy.z.so path=$layer_samgr status=ok" "$tmp/d1.err" \
+    || fail "the resolver did not open $layer_samgr"
+grep -q 'P5-RESOLVE .*from_shim=1 from_real=1 same_handle=0 same_symbol=0' "$tmp/d1.err" \
+    || fail "the resolver returned the shim itself or a missing symbol"
+[ "$(sed -n 's/.*real_realpath=\([^ ]*\) .*/\1/p' "$tmp/d1.err")" = "$(readlink -f "$real_samgr")" ] \
+    || fail "the resolved real library is not the p06 real libsamgr_proxy.z.so"
 
 # Without HAPSIM_SHIM_DIR the dladdr own-file guard is the only protection.
 set +e
@@ -237,7 +321,71 @@ code=$?
 set -e
 [ "$code" -eq 0 ] || { cat "$tmp/d2.err"; fail "resolve_probe (own-file guard) exited $code"; }
 grep -q "reason=self" "$tmp/d2.err" || fail "the own-file guard did not fire without HAPSIM_SHIM_DIR"
-grep -q 'P5-RESOLVE .*same_handle=0 same_symbol=0' "$tmp/d2.err" \
+grep -q 'P5-RESOLVE .*from_shim=1 from_real=1 same_handle=0 same_symbol=0' "$tmp/d2.err" \
     || fail "the own-file guard still recursed into the shim"
+[ "$(sed -n 's/.*real_realpath=\([^ ]*\) .*/\1/p' "$tmp/d2.err")" = "$(readlink -f "$real_samgr")" ] \
+    || fail "the own-file guard resolved something other than the p06 real library"
+
+echo "== E1. a directory named like the SONAME is skipped, the real lib still loads"
+bad_dir=$tmp/bad-dir
+mkdir -p "$bad_dir/libipc_single.z.so"
+set +e
+( LD_LIBRARY_PATH="$bad_dir:$image_order" \
+    "$cli" run com.hapsim.bootstrap --headless --instance p5-skip-dir \
+    --host "$layer/host" --sysroot "$sysroot" --data-root "$tmp/data" \
+    --engine "$tmp/p5_probe" ) >"$tmp/e1.out" 2>"$tmp/e1.err"
+code=$?
+set -e
+[ "$code" -eq 0 ] || { tail -20 "$tmp/e1.err"; fail "E1 probe exited $code"; }
+grep -q "HAPSIM-SHIM-SKIP soname=libipc_single.z.so dir=$bad_dir reason=not-regular" "$tmp/e1.err" \
+    || fail "the resolver did not skip the directory candidate"
+grep -qF "HAPSIM-SHIM-REAL soname=libipc_single.z.so path=$layer_ipc status=ok" "$tmp/e1.err" \
+    || fail "the resolver did not fall through to the real library after a directory"
+if grep -qF "HAPSIM-SHIM-REAL soname=libipc_single.z.so path=$bad_dir/libipc_single.z.so" "$tmp/e1.err"; then
+    fail "the resolver tried to open the directory as a library"
+fi
+grep -qF "P5-PROBE-FORWARD-REAL real=$layer_ipc symbol=StartStatistics value=1" "$tmp/e1.err" \
+    || fail "the forward did not reach the real library after skipping a directory"
+
+echo "== E2. an unloadable regular file logs status=fail and the search continues"
+bad_file=$tmp/bad-file
+mkdir -p "$bad_file"
+printf 'not an ELF shared object\n' >"$bad_file/libipc_single.z.so"
+set +e
+( LD_LIBRARY_PATH="$bad_file:$image_order" \
+    "$cli" run com.hapsim.bootstrap --headless --instance p5-skip-file \
+    --host "$layer/host" --sysroot "$sysroot" --data-root "$tmp/data" \
+    --engine "$tmp/p5_probe" ) >"$tmp/e2.out" 2>"$tmp/e2.err"
+code=$?
+set -e
+[ "$code" -eq 0 ] || { tail -20 "$tmp/e2.err"; fail "E2 probe exited $code"; }
+grep -qF "HAPSIM-SHIM-REAL soname=libipc_single.z.so path=$bad_file/libipc_single.z.so status=fail" "$tmp/e2.err" \
+    || fail "the unloadable candidate was not reported as status=fail"
+grep -qF "HAPSIM-SHIM-REAL soname=libipc_single.z.so path=$layer_ipc status=ok" "$tmp/e2.err" \
+    || fail "the resolver cached the failed candidate instead of continuing"
+grep -qF "P5-PROBE-FORWARD-REAL real=$layer_ipc symbol=StartStatistics value=1" "$tmp/e2.err" \
+    || fail "the forward did not reach the real library after status=fail"
+
+echo "== F. host stub with a shim-bearing pack stays a stub (no false green)"
+set +e
+( unset LD_LIBRARY_PATH; "$cli" run com.hapsim.bootstrap --headless --instance p5-stub \
+    --host "$layer/host" --sysroot "$sysroot" --data-root "$tmp/data" \
+    --engine "$host_engine" ) >"$tmp/f.out" 2>"$tmp/f.err"
+code=$?
+set -e
+[ "$code" -eq 2 ] || { tail -20 "$tmp/f.err"; fail "host stub exited $code, expected 2"; }
+grep -q 'runtime=stub' "$tmp/f.out" || fail "host stub did not report runtime=stub"
+grep -q 'reason=runtime-stub' "$tmp/f.out" || fail "host stub did not report reason=runtime-stub"
+grep -q 'HAPSIM-RUN exit status=2 ' "$tmp/f.out" || fail "host stub did not report exit status=2"
+grep -q 'HAPSIM-UNIMPL runtime-stub' "$tmp/f.err" || fail "host stub did not print its honest UNIMPL line"
+if grep -q 'HAPSIM-BOOTSTRAP-OK' "$tmp/f.out" "$tmp/f.err"; then
+    fail "host stub faked a successful bootstrap"
+fi
+if grep -q 'HAPSIM-LDPATH\|HAPSIM-SHIM-HIT' "$tmp/f.err"; then
+    fail "the host stub loaded/used a shim"
+fi
+if [ -e "$tmp/data/run/p5-stub/hapsim-shim.log" ]; then
+    fail "the host stub produced a shim log"
+fi
 
 echo "P5-SHIM-SPIKE-OK"

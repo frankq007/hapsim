@@ -92,7 +92,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 185 个：165 单元 + 20 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 187 个：167 单元 + 20 CLI 黑盒契约）+ `p1.sh` |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
 | OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并按 `main_module`/`main_function` 调用 `Bootstrap.main(args)` | 已实现（依赖本地镜像 sysroot）；入口缺失 `bootstrap-entry-missing`，`main` 未捕获异常 `bootstrap-failed`，缺 `HasPendingException` 降级 `bootstrap-unverified` | `selftest.sh`（fake VM：入口名/argv 逐元素、entry-missing、throw、成功事件）+ `p3.sh` |
@@ -751,8 +751,10 @@ musl loader 在 `main` 之前就定下了搜索路径。
 host overlay 只在 dev sysroot 缺少 `lib64/libffrt.so` 时激活（激活时向
 stderr 打印一行 `p3: dev-sysroot libffrt host overlay active: ...`）；
 真实镜像的 `lib64` 自带该文件，分支不会触发——它不是“产品 conf 需要
-ndk”的证据。P5-A 只让 **shim 前置** 生效；其余 18 项仍以调用方环境或
-上述 fallback 为准（见 DESIGN §18.2 第 3 项）。
+ndk”的证据。P5-A 已让**调用方没有 `LD_LIBRARY_PATH` 时的 18 项镜像
+fallback** 真正生效（launch 用它作基底再前置 shim）；调用方已有值时
+只前置、不重排（非 UTF-8 分量按原字节保留）。其余 env 条目与顺序策略
+仍开放（见 DESIGN §18.2 第 3 项）。
 
 ### P5-A native shim spike（2026-12-23）
 

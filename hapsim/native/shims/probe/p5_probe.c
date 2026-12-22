@@ -21,6 +21,76 @@
 
 #include "ldpath.h"
 
+/* The two symbols this probe calls directly after the framework loads. */
+#define RESET_IDENTITY_SYMBOL "_ZN4OHOS11IPCSkeleton20ResetCallingIdentityEv"
+#define START_STATISTICS_SYMBOL "_ZN4OHOS20IPCPayloadStatistics15StartStatisticsEv"
+#define SRET_STRING_SIZE 24
+
+static int is_shim_path(const char *shim_dir, const char *path)
+{
+    if (path == NULL)
+        return 0;
+    if (shim_dir != NULL && shim_dir[0] != '\0') {
+        size_t n = strlen(shim_dir);
+        if (strncmp(path, shim_dir, n) == 0 && path[n] == '/')
+            return 1;
+    }
+    return strstr(path, "/hapsim/shims/") != NULL;
+}
+
+/* Print the child's LD_LIBRARY_PATH escaped, so a test can compare it
+ * byte-for-byte (including non-UTF-8 components the shell cannot echo). */
+static void report_escaped_ldpath(void)
+{
+    const char *value = getenv("LD_LIBRARY_PATH");
+    if (value == NULL)
+        value = "";
+    fprintf(stderr, "P5-PROBE-LDPATH value=\"");
+    for (const unsigned char *p = (const unsigned char *)value; *p != '\0'; p++) {
+        unsigned char c = *p;
+        if (c == '\\' || c == '"')
+            fprintf(stderr, "\\%c", c);
+        else if (c >= 0x20 && c < 0x7f)
+            fputc((int)c, stderr);
+        else
+            fprintf(stderr, "\\x%02x", c);
+    }
+    fprintf(stderr, "\" bytes=%zu\n", strlen(value));
+}
+
+/* Call IPCSkeleton::ResetCallingIdentity (a hand-written sret entry) with a
+ * 24-byte buffer.  The shim zeroes it into a valid empty short string; the
+ * real library writes its own std::string.  A prefilled pattern makes the
+ * shim's write observable: an entry that never ran leaves 0xaa bytes. */
+static void probe_reset_identity(void *handle, const char *shim_dir)
+{
+    void *symbol = dlsym(handle, RESET_IDENTITY_SYMBOL);
+    if (symbol == NULL) {
+        fprintf(stderr, "P5-PROBE-SRET skipped=symbol-missing\n");
+        return;
+    }
+    Dl_info info;
+    const char *path = "unknown";
+    if (dladdr(symbol, &info) != 0 && info.dli_fname != NULL)
+        path = info.dli_fname;
+    unsigned char buf[SRET_STRING_SIZE];
+    memset(buf, 0xaa, sizeof buf);
+    void *(*fn)(void *) = (void *(*)(void *))symbol;
+    fn(buf);
+    int all_zero = 1;
+    for (size_t i = 0; i < sizeof buf; i++) {
+        if (buf[i] != 0) {
+            all_zero = 0;
+            break;
+        }
+    }
+    fprintf(stderr,
+            "P5-PROBE-SRET impl=%s path=%s size=%d first8=%02x%02x%02x%02x%02x%02x%02x%02x "
+            "all_zero=%d\n",
+            is_shim_path(shim_dir, path) ? "shim" : "real", path, SRET_STRING_SIZE,
+            buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7], all_zero);
+}
+
 static char *read_conf_value(const char *conf_path, const char *key, char *out, size_t out_size)
 {
     FILE *file = fopen(conf_path, "re");
@@ -111,6 +181,12 @@ int main(int argc, char **argv)
             mode != NULL ? mode : "unset", shim_dir != NULL ? "set" : "unset",
             shim_log != NULL ? "set" : "unset", ld_path != NULL ? "set" : "unset");
     hapsim_report_ldpath();
+    report_escaped_ldpath();
+    /* Scenario A3/C/non-UTF-8 only need the inherited environment; stop
+     * before touching the runtime so a deliberately odd LD_LIBRARY_PATH
+     * cannot turn an environment assertion into a load failure. */
+    if (getenv("HAPSIM_P5_PROBE_ENV_ONLY") != NULL)
+        return 0;
 
     void *handle = dlopen(lib, RTLD_LAZY | RTLD_GLOBAL);
     if (handle == NULL) {
@@ -169,9 +245,28 @@ int main(int argc, char **argv)
             } else {
                 fprintf(stderr, "P5-PROBE-FORWARD result=%lld\n", total());
             }
+            /* Same resolver the forward entry uses.  StartStatistics returns
+             * 1 from the real image, so this separates "opened the real
+             * library" from the resolver's NULL fallback (0), which the
+             * zero-valued GetTotalCount cannot. */
+            typedef void *(*resolve_fn)(const char *);
+            resolve_fn resolve = (resolve_fn)dlsym(ipc_shim, "hapsim_shim_resolve_real");
+            void *real = resolve != NULL ? resolve("libipc_single.z.so") : NULL;
+            void *start = real != NULL ? dlsym(real, START_STATISTICS_SYMBOL) : NULL;
+            int value = start != NULL ? ((int (*)(void))start)() : 0;
+            Dl_info info;
+            const char *real_path = "none";
+            if (start != NULL && dladdr(start, &info) != 0 && info.dli_fname != NULL)
+                real_path = info.dli_fname;
+            fprintf(stderr, "P5-PROBE-FORWARD-REAL real=%s symbol=StartStatistics value=%d\n",
+                    real_path, value);
+            probe_reset_identity(ipc_shim, shim_dir);
         }
     } else {
         fprintf(stderr, "P5-PROBE-FORWARD skipped=no-shim\n");
+        /* Off mode: the real libipc_single is a dependency of the loaded
+         * libruntime, so RTLD_DEFAULT finds its implementation. */
+        probe_reset_identity((void *)RTLD_DEFAULT, shim_dir);
     }
     return 0;
 }

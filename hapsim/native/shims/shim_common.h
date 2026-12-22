@@ -8,9 +8,13 @@
  *     per-symbol call counter so evidence can name entry points and counts;
  *   - the anti-self-recursion resolver: a shim that wants the real
  *     implementation must not dlopen its own SONAME (the loader would hand
- *     back the shim).  The resolver walks LD_LIBRARY_PATH, skips the shim
- *     directory (HAPSIM_SHIM_DIR) and this shim's own file, then opens the
- *     first real file by absolute path with RTLD_LAZY | RTLD_LOCAL.
+ *     back the shim).  The resolver walks LD_LIBRARY_PATH in order, skips the
+ *     shim directory (HAPSIM_SHIM_DIR) and this shim's own file, requires
+ *     each candidate to be a regular file, and opens the first one that both
+ *     loads and is not this shim, by absolute path with
+ *     RTLD_LAZY | RTLD_LOCAL.  A candidate that exists but fails to load is
+ *     logged (status=fail) and skipped; only a successful handle is cached,
+ *     and a negative result is cached only after every component was tried.
  *
  * This is a spike: no MessageParcel/IPC wire semantics live here, and the
  * resolver is deliberately not RTLD_GLOBAL (real symbols must not enter the
@@ -29,8 +33,8 @@ long hapsim_shim_unhandled_samgr(long id, const char *symbol);
 long hapsim_shim_unhandled_ipc(long id, const char *symbol);
 
 /* Open the real library that carries `soname`, skipping this shim and the
- * shim directory.  Returns NULL when no real file exists.  `path` (optional)
- * receives the absolute path that was opened. */
+ * shim directory.  Returns NULL only when no component yields a loadable
+ * regular file.  `path` (optional) receives the path that was opened. */
 void *hapsim_shim_resolve_real(const char *soname);
 void *hapsim_shim_real_open(const char *soname, char *path, size_t path_size);
 

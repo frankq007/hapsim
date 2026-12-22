@@ -45,13 +45,32 @@ def main():
     traps = [sym for sym in syms if sym not in semantic]
     data = [sym for sym in traps if sym in sizes]
     functions = [sym for sym in traps if sym not in sizes]
-    # Every data trap needs a recorded size; a guessed size trades a loader
-    # failure for silent memory corruption.
-    missing_size = [sym for sym in traps if sym.startswith(("_ZTV", "_ZTT", "_ZTI")) and sym not in sizes]
+    # Every data symbol needs a recorded size; a guessed size trades a loader
+    # failure for silent memory corruption.  `_ZGV`/`_ZZ` are guard variables
+    # and local statics, `_ZGR` are reference temporaries: they are data, so a
+    # function trap would be wrong even though the linker may not catch it.
+    data_prefixes = ("_ZTV", "_ZTT", "_ZTI", "_ZGV", "_ZZ", "_ZGR")
+    missing_size = [
+        sym for sym in traps
+        if sym.startswith(data_prefixes) and sym not in sizes
+    ]
     if missing_size:
         sys.exit("data symbols without a recorded size: %s" % missing_size)
 
     handler = "hapsim_shim_unhandled_" + tag.split("_")[0]
+    # Coverage labels distinguish "an entry exists" from "the entry logs".
+    # Every hand-written samgr entry calls hapsim_shim_hit; only three ipc
+    # entries do (GetInstance, GetContextObject, ResetCallingIdentity), and
+    # the forward logs too.  Keep this in sync with samgr_proxy.c/ipc_single.c.
+    if tag == "samgr_proxy":
+        logging_entries = set(semantic)
+    else:
+        logging_entries = {
+            "_ZN4OHOS11IPCSkeleton11GetInstanceEv",
+            "_ZN4OHOS11IPCSkeleton16GetContextObjectEv",
+            "_ZN4OHOS11IPCSkeleton20ResetCallingIdentityEv",
+        }
+    forward_symbol = "_ZN4OHOS20IPCPayloadStatistics13GetTotalCountEv"
     os.makedirs(GENERATED, exist_ok=True)
 
     asm_path = os.path.join(GENERATED, tag + "_stubs.S")
@@ -109,11 +128,13 @@ def main():
         out.write("| symbol | coverage |\n|---|---|\n")
         for sym in syms:
             if sym not in semantic:
-                kind = "data-zero (VTT/object)" if sym in sizes else "stub (log + return 0)"
-            elif sym == "_ZN4OHOS20IPCPayloadStatistics13GetTotalCountEv":
-                kind = "forward (real library)"
+                kind = "data-zero (VTT/object)" if sym in sizes else "stub (logs HIT + returns 0)"
+            elif sym == forward_symbol:
+                kind = "forward (real library; logs HIT)"
+            elif sym in logging_entries:
+                kind = "entry (logs HIT; hand-written controlled result)"
             else:
-                kind = "entry (hand-written, controlled result)"
+                kind = "entry (hand-written, silent controlled result)"
             out.write("| `%s` | %s |\n" % (sym, kind))
 
 
