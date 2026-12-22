@@ -359,7 +359,7 @@ export function main(args) {
         samgr.register(id, name, impl, isStub);
     }
 
-    print("HAPSIM-BOOTSTRAP-OK sas=" + samgr.count());
+    print("HAPSIM-SA-REGISTRY-OK sas=" + samgr.count());
 
     /*
      * Selftest.  Every entry is checked against its declared flag, so no path

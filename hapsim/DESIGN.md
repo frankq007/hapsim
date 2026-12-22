@@ -1795,7 +1795,7 @@ P1–P3 已实现）：
 | `bootstrap-unverified` | 0 | bootstrap 已执行但成功不可证明：`pending`（`HasPendingException`）缺失，引擎不能排除未捕获异常。stdout 仍有 `HAPSIM-ENGINE-READY`，但**没有** `HAPSIM-BOOTSTRAP-OK`；fd 3 终态为 `appStarted=false bootstrapOnly=true reason=bootstrap-unverified`。**exit 0 只表示进程正常结束，不表示 bootstrap 成功**；CLI 把它带进 `failureReason`（非 `ok`/`config-check`），agent 必须读该字段 |
 | `jsvm-create` | 3 | `CreateJSVM` 返回空 |
 | `bootstrap-failed` | 1 | bootstrap 执行期未捕获异常（P4 起含 `main(args)` 调用期） |
-| `bootstrap-entry-missing` | 2 | **P4 起**：`main_module`/`main_function` 指向的模块或导出不存在，或导出不是函数；`bootstrapOnly=false`。P1–P3 不解析这两个键的指向，因此不会产生该 token |
+| `bootstrap-entry-missing` | 2 | **P4 起**：`main_module`/`main_function` 指向的模块或导出不存在，或导出不是函数；`bootstrapOnly=false`。P1–P3 不解析这两个键的指向，因此不会产生该 token。**真镜像限制**：`GetExportObjectFromOhmUrl` 对缺失具名导出会回退到默认/首个导出（实测 `main_function=main` 缺失时执行了 `other` 并报 `reason=ok`），所以该 token 只能由 fake VM 验收，`p3.sh` 只验证正常入口。**模块求值失败**（顶层 throw：Execute false + pending + 导出不可解析）与缺 record 在现有符号上不可区分，按先解析入口的优先级同样归此 token（exit 2、`bootstrapOnly=false`）；只有导出仍可解析而 Execute 返回失败才是 `bootstrap-failed` |
 | `runtime-stub` | 2 | host 构建无运行时 |
 | `internal-error` | 2 | OOM、getcwd、mkdir/chmod/unlink/lstat/opendir/rmdir/truncate/write、意外 flock 等内部失败 |
 
@@ -2451,8 +2451,12 @@ warning（目录级 `file=null`）。只有“一个可读 profile 都没有”�
    三元组），不拼接、不转义、不重排；**没有 want 时仍以 `--` 结尾**；
 3. 缺键或指向不存在的模块/函数 → 非零退出 + 明确 reason（缺键/空串
    `config-error`、指向不存在/不可调用 `bootstrap-entry-missing` 且
-   `bootstrapOnly=false`），不得静默成功；`main` 抛异常 →
-   `bootstrap-failed`/exit 1/`bootstrapOnly=true`；
+   `bootstrapOnly=false`），不得静默成功；**但真镜像的
+   `GetExportObjectFromOhmUrl` 对缺失具名导出会回退到默认/首个导出并可能
+   报 `ok`（实测执行了 `other`），因此这条“不得静默成功”只能由 fake VM
+   验收，`p3.sh` 只验证正常入口**；`main` 抛异常 → `bootstrap-failed`/
+   exit 1/`bootstrapOnly=true`（仅当导出仍可解析；模块顶层 throw 与缺
+   record 同形，归 `bootstrap-entry-missing`）；
 4. 成功：`HAPSIM-BOOTSTRAP-OK` + fd 3 `reason=ok appStarted=false
    bootstrapOnly=true`（方案 A）；started 事件的 B/C 方案仅改
    `emit_bootstrap_success` 一处加文档/测试；

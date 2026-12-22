@@ -230,7 +230,12 @@ HapsimRuntimeResult hapsim_runtime_start(const HapsimRuntimeConfig *config)
         exec_module(vm, abc, (int)size, &url_string, 0, NULL);
 
     /* Module record instantiation + export lookup + callability.  All of it
-     * stays inside this function; launcher.c never sees a JSNApi symbol. */
+     * stays inside this function; launcher.c never sees a JSNApi symbol.
+     * Entry check precedes the Execute verdict on purpose: a module top-level
+     * throw (Execute false + pending + unresolvable export) is
+     * indistinguishable from a missing record through these symbols, and
+     * keeping both as entry-missing preserves "missing module -> exit 2".
+     * Only a resolvable export plus Execute false reaches BOOTSTRAP_FAILED. */
     uintptr_t entry = get_export(vm, &url_string, &function_name);
     if (entry == 0 || !is_function((void *)entry, vm)) {
         fprintf(stderr,

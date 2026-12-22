@@ -110,7 +110,7 @@ set -e
 [ "$code" -eq 0 ] || { tail -30 "$tmp/engine.txt"; fail "engine exited $code"; }
 # SA counts are relative to the table the bootstrap reports, not hardcoded:
 # total comes from the bootstrap, and stub must equal total - real.
-total=$(sed -n 's/.*HAPSIM-BOOTSTRAP-OK sas=\([0-9][0-9]*\).*/\1/p' "$tmp/engine.txt" | head -n 1)
+total=$(sed -n 's/.*HAPSIM-SA-REGISTRY-OK sas=\([0-9][0-9]*\).*/\1/p' "$tmp/engine.txt" | head -n 1)
 [ -n "$total" ] || fail "bootstrap did not report its SA count"
 caps=$(sed -n 's/.*HAPSIM-SA-CAPS real=\([0-9][0-9]*\) stub=\([0-9][0-9]*\).*/\1 \2/p' \
     "$tmp/engine.txt" | head -n 1)

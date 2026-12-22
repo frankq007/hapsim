@@ -32,11 +32,17 @@ typedef enum {
     /* main() ran but success cannot be proven because HasPendingException
      * is missing.  The caller must report bootstrap-unverified, never ok. */
     HAPSIM_RUNTIME_UNVERIFIED,
-    /* The module was instantiated but main() raised (or module execution
-     * failed).  bootstrapOnly is true: the bootstrap did start. */
+    /* The named export stayed resolvable and callable, but Execute reported a
+     * failure (or the argv array could not be built).  bootstrapOnly is true:
+     * the bootstrap module started. */
     HAPSIM_RUNTIME_BOOTSTRAP_FAILED,
-    /* The module record or the named export does not exist, or the export is
-     * not callable.  bootstrapOnly stays false: main() never started. */
+    /* The module record or the named export cannot be resolved, or the export
+     * is not callable.  This also covers a module eval failure (top-level
+     * throw): through the public symbols it is indistinguishable from a
+     * missing record, so the entry check wins and it is reported here rather
+     * than as BOOTSTRAP_FAILED.  bootstrapOnly stays false: main() never
+     * started.  On the real image a missing named export falls back to the
+     * default/first export, so this result is only provable with a fake VM. */
     HAPSIM_RUNTIME_ENTRY_MISSING,
     /* Pre-bootstrap runtime failures.  bootstrapOnly stays false. */
     HAPSIM_RUNTIME_LIB,

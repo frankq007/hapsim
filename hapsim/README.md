@@ -813,7 +813,7 @@ RenderService/EGL/GPU；`selftest.sh` 校验 PNG 尺寸、颜色与文字像素�
   `com/hapsim/Bootstrap`，导出 `main(args)`）；OHOS 版 engine `dlopen` 镜像
   `libark_jsruntime.so`，按 conf 的 `main_module`/`main_function` 调用该
   入口，注册并逐个查询 53 个注册项
-  （`HAPSIM-BOOTSTRAP-OK sas=53`、`HAPSIM-SA-QUERY-OK count=53`）。
+  （`HAPSIM-SA-REGISTRY-OK sas=53`、`HAPSIM-SA-QUERY-OK count=53`）。
   其中 2 个是手写 SA（180/401，semantic、registry-local、非
   wire-compatible），51 个是空壳 stub（保留 id 9000–9099，恒
   `stub:true`）；没有 framework 方法分发，也没有 native samgr/ipc shim。

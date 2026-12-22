@@ -2,9 +2,10 @@
 /*
  * Node selftest for arkts/bootstrap/bootstrap.js.
  *
- * Runs the bootstrap IIFE in an isolated vm context, then checks the live SA
- * table against an independent manifest (kept here, not derived from the
- * bootstrap) and asserts the invariants the reviewer cares about:
+ * Runs the bootstrap ES module's main([]) (the source's `export` keyword is
+ * rewritten for the vm harness) in an isolated vm context, then checks the
+ * live SA table against an independent manifest (kept here, not derived from
+ * the bootstrap) and asserts the invariants the reviewer cares about:
  *   - exact table shape and counts (2 hand-written + 51 stubs);
  *   - placeholder ids stay in the reserved 9000..9099 range and are disjoint
  *     from every constant in system_ability_definition.h;

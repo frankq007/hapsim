@@ -267,12 +267,12 @@ layout 结果；真实 `@Entry` 页面首帧仍要等 P5/P6 的 ArkNativeEngine 
 dlopen(ark_lib)
 CreateJSVM(RuntimeOption{})                      # 零值 64 KiB buffer
 EnableUserUncaughtErrorHandler(vm)               # 可选，缺失只 WARN
-ExecuteModuleBufferSecure(vm, abc, size, ohmUrl, true, NULL)
+ExecuteModuleBufferSecure(vm, abc, size, ohmUrl, false, NULL)
 GetExportObjectFromOhmUrl(vm, ohmUrl, main_function)
-JSValueRef::IsFunction(vm, entry)                # 缺失/非函数 -> entry-missing
-StringRef::NewFromUtf8(vm, argv[i], -1)          # 每个元素一个 StringRef
-ArrayRef::New(vm, argc)
-ArrayRef::SetValueAt(vm, array, i, str)
+entry->IsFunction(vm)                            # 成员调用 rdi=this、rsi=vm；缺失/非函数 -> entry-missing
+ArrayRef::New(vm, argc)                          # 先建数组
+for i in argv: StringRef::NewFromUtf8(vm, argv[i], -1)
+               ArrayRef::SetValueAt(vm, array, i, str)
 FunctionRef::Call(vm, entry, entry, {array}, 1, false)  # 单个 string[]，isNew=false
 HasPendingException(vm)                          # 缺失 -> unverified
 ```
@@ -293,7 +293,7 @@ HasPendingException(vm)                          # 缺失 -> unverified
 的值写进 trace 的 `isnew` 行并由 selftest 断言为 0。真实镜像的**正常路径**
 由 `tests/integration/p3.sh` 覆盖：engine 通过
 `@bundle:com/hapsim/Bootstrap` 调用 `main(args)`，bootstrap 注册并查询 53 个
-SA，`HAPSIM-BOOTSTRAP-OK sas=53` / `HAPSIM-SA-QUERY-OK count=53` 均从这次
+SA，`HAPSIM-SA-REGISTRY-OK sas=53` / `HAPSIM-SA-QUERY-OK count=53` 均从这次
 调用产生。
 
 记录的对应关系：`main_module` 的 `.` 换成 `/` 就是 abc 记录名，ohm URL 为
@@ -306,11 +306,23 @@ SA，`HAPSIM-BOOTSTRAP-OK sas=53` / `HAPSIM-SA-QUERY-OK count=53` 均从这次
 ExecuteModuleBufferSecure 路线不需要它。
 
 **已知限制（诚实记录）**：本镜像的 `GetExportObjectFromOhmUrl` 对不存在的
-具名导出也返回可调用的模块对象（§6 表），所以真镜像上无法证明“导出缺失”。
+具名导出会回退到默认/首个导出，而不是返回空。实测 `main_function = main`
+缺失、abc 只导出 `other` 时，`FunctionRef::Call` 实际执行了 `other`
+（stdout `OTHER-CALLED`），engine 随后报 `reason=ok`；双导出时
+`main_function = second` 执行 `SECOND`。因此真镜像上无法证明“导出缺失”，
 `bootstrap-entry-missing` 的判定与验收**只在 fake VM 上可证**，由
 `native/engine/tests/stub_runtime.c`
 （可注入 `HAPSIM_STUB_ENTRY_MISSING` / `HAPSIM_STUB_ENTRY_NOT_FUNCTION`）
-覆盖；真镜像只验证正常入口（p3.sh），不验证入口缺失。
+覆盖；`p3.sh` 只验证正常入口，不验证入口缺失。
+
+**模块求值失败（顶层 throw）**：实测模块顶层 `throw` 时
+`ExecuteModuleBufferSecure` 返回 false、留下 pending 异常，且具名导出随后
+不可解析。这与 record 不存在在现有公开符号上完全同形；runtime-shim 按
+“先解析入口”的优先级把两者都归为 `bootstrap-entry-missing`（exit 2、
+`bootstrapOnly=false`），保住“缺模块 → exit 2”的验收。只有**导出仍可解析**
+而 `Execute` 返回 false 时才是 `bootstrap-failed`（exit 1、
+`bootstrapOnly=true`）。fake VM 的 `HAPSIM_STUB_MODULE_THROW=1` 锁住这条
+口径。
 
 ## 5. 逆向到的 ABI（HarmonyOS 7.0.0 x86_64）
 
@@ -439,7 +451,7 @@ SDK 自带的 libc++ 命名空间是 `std::__n1`，与镜像不兼容，所以
 | `DestroyJSVM` | ✅ |
 | `SetAssetPath` 设备路径校验（`ValidateAbcPath`） | ✅（P0.5） |
 | `@bundle:` 记录执行 HAP `ets/modules.abc` | ✅（P0.5；fixture 干净通过；真实 HAP 执行到入口后因缺少全局而 exit 1） |
-| `GetExportObjectFromOhmUrl` 取导出 | ⚠️ 调用可用，但对缺失名字也返回模块对象，不能证明具名导出存在（P4 的 entry-missing 只在 fake VM 上可证，见 §4.7） |
+| `GetExportObjectFromOhmUrl` 取导出 | ⚠️ 调用可用，但对缺失名字会回退到默认/首个导出（实测会执行它并报 ok），不能证明具名导出存在（P4 的 entry-missing 只在 fake VM 上可证，见 §4.7） |
 | 未捕获异常 → exit 1 | ✅（需先 `EnableUserUncaughtErrorHandler`，否则顶层 throw 被默认处理器吞掉） |
 | 非法/空 abc → exit 2（预检 header） | ✅（P0；magic 合法但结构损坏的 abc 仍可能在 runtime 内 abort） |
 | `dlopen(libruntime.z.so)`（完整闭包） | ✅（P0.6；`RTLD_LAZY`，导出符号可解析） |

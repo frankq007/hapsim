@@ -20,7 +20,7 @@ The first ArkTS program `hapsim_engine` runs (P3).
 Expected output on the image runtime:
 
 ```
-HAPSIM-BOOTSTRAP-OK sas=53
+HAPSIM-SA-REGISTRY-OK sas=53
 HAPSIM-SA-HANDWRITTEN-OK id=180 name=ability_manager scope=registry-local methods="semantic hand-written, not wire-compatible"
 HAPSIM-SA-HANDWRITTEN-OK id=401 name=bundle_manager scope=registry-local methods="semantic hand-written, not wire-compatible"
 HAPSIM-SA-STUB-OK id=9000 name=window_manager scope=registry-local

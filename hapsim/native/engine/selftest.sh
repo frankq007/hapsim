@@ -309,6 +309,10 @@ grep -qx "$(printf 'function\tmain')" "$trace" \
 grep -qx "$(printf 'argc\t1')" "$trace" || fail "entry trace: main got more than one argument"
 grep -qx "$(printf 'isnew\t0')" "$trace" \
     || fail "entry trace: FunctionRef::Call isNew was not false"
+for arg in callargv0 callself callthis; do
+    grep -qx "$(printf '%s\tmatch' "$arg")" "$trace" \
+        || fail "entry trace: FunctionRef::Call $arg was not the stub's object/array"
+done
 [ "$(awk -F'\t' '$1 == "argv" { n++ } END { print n + 0 }' "$trace")" -eq 7 ] \
     || fail "entry trace: argv array does not hold 7 elements"
 trace_argv=$(awk -F'\t' '$1 == "argv" { print $2 }' "$trace")
@@ -346,6 +350,10 @@ HAPSIM_STUB_TRACE_FILE=$trace run_runtime want3 "$tmp/live-ok.conf" \
 grep -qx "$(printf 'argc\t1')" "$trace" || fail "want replay: main got more than one argument"
 grep -qx "$(printf 'isnew\t0')" "$trace" \
     || fail "want replay: FunctionRef::Call isNew was not false"
+for arg in callargv0 callself callthis; do
+    grep -qx "$(printf '%s\tmatch' "$arg")" "$trace" \
+        || fail "want replay: FunctionRef::Call $arg was not the stub's object/array"
+done
 [ "$(awk -F'\t' '$1 == "argv" { n++ } END { print n + 0 }' "$trace")" -eq 24 ] \
     || fail "want replay: argv array does not hold 24 elements"
 trace_argv=$(awk -F'\t' '$1 == "argv" { print $2 }' "$trace")
@@ -395,6 +403,25 @@ for fault in entry_missing entry_not_function; do
         || fail "$fault: no START-FAILED event"
 done
 echo "ok: entry-missing (module or non-function export) is honest"
+
+# Module top-level throw: Execute reports false, a pending exception exists,
+# and the named export is no longer resolvable.  Through the public symbols
+# this is indistinguishable from a missing record, so the shim's documented
+# priority maps it to entry-missing (exit 2, bootstrapOnly=false) — not to
+# bootstrap-failed, which requires the export to stay resolvable.  This test
+# pins that priority so the docs and README cannot drift back.
+HAPSIM_STUB_MODULE_THROW=1 HAPSIM_STUB_TRACE_FILE=$trace \
+    run_runtime modthrow "$tmp/live-ok.conf" --bundle com.example --headless
+[ "$run_code" -eq 2 ] || fail "module throw: expected exit 2, got $run_code"
+grep -qx 'status runtime=arkvm appStarted=false bootstrapOnly=false reason=bootstrap-entry-missing' \
+    "$run_status" || fail "module throw: wrong fd 3 status"
+if grep -q 'HAPSIM-ENGINE-READY\|HAPSIM-BOOTSTRAP-OK' "$run_stdout"; then
+    fail "module throw: an unresolvable entry was reported as success"
+fi
+if grep -q "$(printf 'argc\t')" "$trace"; then
+    fail "module throw: main was called even though the export was unresolved"
+fi
+echo "ok: module eval failure maps to entry-missing (indistinguishable from missing record)"
 
 # main() raising an uncaught exception: bootstrap-failed, exit 1, and
 # bootstrapOnly=true because the entry was actually called.

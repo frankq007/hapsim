@@ -16,16 +16,29 @@
  *   function<TAB><main_function>
  *   argc<TAB><n>
  *   isnew<TAB><0|1>
+ *   callargv0<TAB><match|other>
+ *   callself<TAB><match|other>
+ *   callthis<TAB><match|other>
  *   argv<TAB><element>
  *   ...
  *
  * An empty argv element is a line with nothing after the tab.  The file is
  * truncated by CreateJSVM, so one engine run leaves exactly one trace.
+ * callargv0/callself/callthis compare the actual Call arguments against the
+ * array and function object this stub handed out, so "built a different array"
+ * or a wrong receiver fails the trace assertion.
+ *
+ * ABI note: this fake cannot prove the real ABI.  Its declarations mirror
+ * runtime_shim.c by construction; the ArkVM symbol names and arity are pinned
+ * by nm -D plus disassembly (docs/RUNTIME-FROM-IMAGE.md §4.7), and this stub
+ * only locks the call contract between shim and engine.
  *
  * Fault injection (environment):
  *   HAPSIM_STUB_EXEC_RC=0          ExecuteModuleBufferSecure reports false
  *   HAPSIM_STUB_ENTRY_MISSING=1    the module/export lookup returns nothing
  *   HAPSIM_STUB_ENTRY_NOT_FUNCTION=1  the export exists but is not callable
+ *   HAPSIM_STUB_MODULE_THROW=1     module eval fails (Execute false, pending
+ *                                  set) and the export lookup returns nothing
  *   HAPSIM_STUB_MAIN_THROW=1       main() leaves an uncaught exception behind
  *                                  (only observable with HAS_PENDING)
  */
@@ -40,6 +53,9 @@
 static int dummy_vm;
 static int dummy_fn;
 static int dummy_array;
+
+/* Set by fault injection and read by HasPendingException (when built). */
+static int g_pending;
 
 #define MAX_ARGS 64
 static struct {
@@ -122,6 +138,15 @@ int stub_exec_module(void *vm, unsigned char *buf, int size, const void *filenam
     (void)filename;
     (void)needUpdate;
     (void)fileMapper;
+    /* Module top-level throw: the real runtime reports Execute false, leaves a
+     * pending exception, and the named export then cannot be resolved.  This
+     * is indistinguishable from a missing record through the public symbols,
+     * which is exactly the priority the shim documents (entry-missing). */
+    const char *top_throw = getenv("HAPSIM_STUB_MODULE_THROW");
+    if (top_throw != NULL && atoi(top_throw) != 0) {
+        g_pending = 1;
+        return 0;
+    }
     const char *rc = getenv("HAPSIM_STUB_EXEC_RC");
     return rc != NULL ? atoi(rc) : 1;
 }
@@ -157,6 +182,9 @@ uintptr_t stub_get_export(void *vm, const void *ohm_url, const void *key)
     hstr_decode((const unsigned char *)key, fn, sizeof(fn));
     trace_line("module\t%s\n", url, NULL);
     trace_line("function\t%s\n", fn, NULL);
+    const char *top_throw = getenv("HAPSIM_STUB_MODULE_THROW");
+    if (top_throw != NULL && atoi(top_throw) != 0)
+        return 0;
     const char *missing = getenv("HAPSIM_STUB_ENTRY_MISSING");
     if (missing != NULL && atoi(missing) != 0)
         return 0;
@@ -227,8 +255,6 @@ int stub_array_set(const void *vm, uintptr_t array, unsigned int index,
     return 1;
 }
 
-static int g_pending;
-
 uintptr_t stub_call(void *self, const void *vm, uintptr_t this_obj,
                     const uintptr_t *argv, int argc, bool is_new);
 uintptr_t stub_call(void *self, const void *vm, uintptr_t this_obj,
@@ -237,16 +263,23 @@ uintptr_t stub_call(void *self, const void *vm, uintptr_t this_obj,
 uintptr_t stub_call(void *self, const void *vm, uintptr_t this_obj,
                     const uintptr_t *argv, int argc, bool is_new)
 {
-    (void)self;
     (void)vm;
-    (void)this_obj;
-    (void)argv;
     char count[32];
     snprintf(count, sizeof(count), "%d", argc);
     trace_line("argc\t%s\n", count, NULL);
     /* FunctionRef::Call's sixth parameter is isNew; a wrong caller signature
      * leaves this register undefined, so the trace makes the value visible. */
     trace_line("isnew\t%s\n", is_new ? "1" : "0", NULL);
+    /* The Call arguments must be the ones this stub handed out: argv[0] is
+     * the JS array from ArrayRef::New, and both the receiver and thisObj are
+     * the export object from GetExportObjectFromOhmUrl.  A shim that builds
+     * the array but passes another one (or the wrong receiver) is caught. */
+    int argv0_ok = argv != NULL && argv[0] == (uintptr_t)&dummy_array;
+    trace_line("callargv0\t%s\n", argv0_ok ? "match" : "other", NULL);
+    trace_line("callself\t%s\n",
+               self == (const void *)&dummy_fn ? "match" : "other", NULL);
+    trace_line("callthis\t%s\n",
+               this_obj == (uintptr_t)&dummy_fn ? "match" : "other", NULL);
     for (int i = 0; i < g_args.len; i++)
         trace_line("argv\t%s\n", g_args.values[i] != NULL ? g_args.values[i] : "",
                    NULL);

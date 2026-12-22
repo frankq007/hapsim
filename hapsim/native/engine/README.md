@@ -155,7 +155,7 @@ The runtime build no longer executes `classpath_abc` as a script.  It hands
 `native/runtime-shim` (`HapsimRuntimeConfig` / `hapsim_runtime_start`).  That
 layer `dlopen`s `ark_lib`, instantiates the merged module with
 `ExecuteModuleBufferSecure`, looks up the export with
-`GetExportObjectFromOhmUrl`, checks `JSValueRef::IsFunction`, builds one
+`GetExportObjectFromOhmUrl`, checks `entry->IsFunction(vm)`, builds one
 `ArrayRef` of `StringRef`s and calls `FunctionRef::Call` with a single
 `string[]` argument.  The module record is `main_module` with `.` mapped to
 `/` (`com.hapsim.Bootstrap` -> `com/hapsim/Bootstrap`, ohm URL
@@ -176,16 +176,31 @@ for each want, in engine-argv order: <--ps|--pi|--pb|--psn|--pp>, <key>, <value>
 
 `selftest.sh` makes the fake ArkVM write one element per line to
 `HAPSIM_STUB_TRACE_FILE`, so the entry name and the argv array (including an
-empty element and the trailing `--`) are asserted verbatim.
+empty element and the trailing `--`) are asserted verbatim.  It also records
+the actual `Call` receiver, `thisObj` and `argv[0]` so a shim that builds the
+array but passes another one fails.  This locks the **call contract only**;
+the real ArkVM symbol names and arity are pinned by `nm -D` plus disassembly
+(see `docs/RUNTIME-FROM-IMAGE.md` §4.7), which the fake cannot replace.
+
+`--ability` is taken from engine argv only; there is no fallback to the
+`ability` key in launcher.conf.  The CLI always passes it, so the product path
+is unaffected; a hand-written conf without `--ability` omits the pair.
 
 Result mapping:
 
 | runtime result | fd 3 / exit |
 |---|---|
-| verified success | `reason=ok`, `appStarted=false bootstrapOnly=true`, `HAPSIM-BOOTSTRAP-OK` |
+| verified success | `reason=ok`, `appStarted=false bootstrapOnly=true`, `HAPSIM-BOOTSTRAP-OK instance=...` |
 | `HasPendingException` missing | `reason=bootstrap-unverified`, same booleans, no `BOOTSTRAP-OK`, exit 0 |
-| module/export missing or not callable | `reason=bootstrap-entry-missing`, `bootstrapOnly=false`, exit 2, no READY |
-| uncaught exception in `main` (or module execution false) | `reason=bootstrap-failed`, `bootstrapOnly=true`, exit 1 |
+| module/export missing, non-callable, or module eval failure | `reason=bootstrap-entry-missing`, `bootstrapOnly=false`, exit 2, no READY |
+| uncaught exception in `main` with the export still resolvable | `reason=bootstrap-failed`, `bootstrapOnly=true`, exit 1 |
+
+A module top-level throw (Execute false + pending + unresolvable export) is
+indistinguishable from a missing record through the public symbols, so it is
+reported as `bootstrap-entry-missing`; only a resolvable export plus
+`Execute` false reaches `bootstrap-failed`.  On the real image a missing named
+export falls back to the default/first export, so entry-missing is only
+provable with the fake VM; `p3.sh` covers the normal entry only.
 
 The success event is emitted by one function (`emit_bootstrap_success`).
 Plan A is implemented now: `HAPSIM-BOOTSTRAP-OK` + `reason=ok` is the success
@@ -212,7 +227,7 @@ the P4 entry path above (`ExecuteModuleBufferSecure` + `GetExportObjectFromOhmUr
    stubs** with placeholder ids 9000–9099, always `stub:true` and exposing
    only `queryInterface` and an `UNIMPL` `call`;
 3. queries every entry and prints
-   `HAPSIM-BOOTSTRAP-OK sas=53` / `HAPSIM-SA-QUERY-OK count=53`, plus
+   `HAPSIM-SA-REGISTRY-OK sas=53` / `HAPSIM-SA-QUERY-OK count=53`, plus
    `HAPSIM-SA-HANDWRITTEN-OK id=180 ...` / `id=401 ...`,
    `HAPSIM-SA-STUB-OK id=9000 ...` and `HAPSIM-SA-CAPS real=2 stub=51`.
 
