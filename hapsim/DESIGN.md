@@ -206,8 +206,11 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
 - profile 来源：只把两类目录当来源——显式 `HAPSIM_PROFILES`、
   `HAPSIM_HOME` 下的 packs/profiles，以及**带标记**的可执行文件祖先
   （开发树 `Cargo.toml`+`config/profiles`，或 pack `host/`+`sysroot/`）。
-  无标记祖先里植入的 `config/profiles` 会被跳过并告警（§9.1），所以复制
-  二进制到临时目录不能劫持 profile。profile 内容本身没有签名/来源摘要，
+  无标记祖先里植入的 `config/profiles` 不会参与搜索；世界可写且非本人
+  所有的祖先即使带标记也不接受（§9.1）。但标记只用于排除误命中，**不**
+  构成对同机低权限用户的防线：标记文件与 profile 数据同处一个目录，能写
+  该目录的对手也能伪造标记。不要把可执行文件放在 `/tmp`、`/var/tmp`、
+  `/dev/shm` 等世界可写目录下运行。profile 内容本身没有签名/来源摘要，
   因此仍不应把 profile 当作可信输入。
 
 ### Step 2 — 安装/暂存
@@ -586,6 +589,16 @@ hapsim/                                总大小目标 ≤ 900 MB
     ├── tools/hapsim                   Rust CLI
     └── webview/arkweb.hap             可选
 ```
+
+**安装布局的两种深度**：`installed_pack_root`（运行期由可执行文件布局推导）
+同时接受本节布局（`host/`、`sysroot/` 在 `<pack>/lib/hapsim/` 下）和早期的
+扁平布局（直接放在 `<pack>/` 下）。`bin/hapsim -> ../lib/hapsim/tools/hapsim`
+会先规范化，再按 `bin/` 或 `lib/hapsim/tools/` 定位 pack 根。返回的“基路径”
+是**实际带 `host/`+`sysroot/` 的那一层**：本节布局为 `<pack>/lib/hapsim`，
+扁平布局为 `<pack>`。`hapsim` 的 launch 回退（未给 `--host`/`--sysroot`、
+未设 `HAPSIM_HOST`/`HAPSIM_SYSROOT` 时）在这一层上 join `host`、`sysroot`
+和默认 engine `host/bin/hapsim_engine`（§6.1），因此 §6.2 安装无需任何
+环境变量即可启动。只有一层标记（只有 `host/` 或只有 `sysroot/`）不算 pack。
 
 ### 6.3 运行时实例
 
@@ -1535,7 +1548,9 @@ CLI 会以 unknown option 或 `HAPSIM-UNIMPL` 拒绝（exit 2）；其中
 unknown option，也绝不是 no-op。多个 UNIMPL 选项同时出现时**只报告第一
 个**，顺序固定为 `--hap` → `--renderer gpu` → `--audio host` →
 `--verify-signature`（`parse_run` 的检查顺序）；修正第一个后重跑才会看到
-下一个。
+下一个。`--audio host` 在 CLI（`parse_run`）和 plan（`Options::plan`）各
+拒绝一次，这是**有意双重校验**：两层各有测试锁定，删掉其中一处不会让
+该值静默通过。
 
 `--config-only` / `--dry-run` 落在**存活实例**上时是“只打印”模式：绝不
 覆盖该实例的 `launcher.conf`，人类可读输出注明 `instance is running`（确切形状见 §7.13）。
@@ -1613,14 +1628,20 @@ Want 参数（`--` 之后）：
    （`target/debug/hapsim` 向上找到 `config/profiles`）和安装树
    （`<pack>/bin/hapsim` 或 `<pack>/lib/hapsim/tools/hapsim`）。无标记
    祖先即使存在 `config/profiles` 也不会参与搜索，并向 stderr 发
-   `HAPSIM-WARN profile-source-skipped dir=<path> reason=unmarked`（这条
-   WARN 只在候选目录真实存在时出现）；
+   `HAPSIM-WARN profile-source-skipped dir="<path>" reason="unmarked"`（这条
+   WARN 只在候选目录真实存在时出现）；祖先世界可写（`S_IWOTH`）且
+   owner≠euid 时，先于标记判断直接跳过，`reason="world-writable"`，带标记
+   也不接受；
 3. `HAPSIM_HOME/packs/*/hapsim`（逐版本排序）：先
    `lib/hapsim/config/profiles`，再 `config/profiles`；
 4. `HAPSIM_HOME/profiles`。
 
-标记校验保证把二进制复制到任意临时目录、再在旁边植入
-`config/profiles/phone.json` 不能劫持 profile 查找；显式
+标记校验只能**排除误命中**：把二进制复制到没有标记的临时目录、再在旁边
+植入 `config/profiles/phone.json` 不会生效。它不是安全边界——标记文件与
+profile 数据同处一个目录，能写该目录的对手同样能伪造标记，所以不要把它
+当成对同机低权限用户的防线。世界可写且非本人所有的祖先会被跳过并告警；
+不要把可执行文件放在 `/tmp`、`/var/tmp`、`/dev/shm` 等世界可写目录下
+运行。标准安装（`$HOME` 下、owner 为本人）不受此规则影响。显式
 `HAPSIM_PROFILES` 仍是最高优先级的**显式**来源，不受标记限制。
 
 不使用编译期仓库路径。安装布局 `~/.hapsim/packs/<version>/hapsim` 下
@@ -1628,10 +1649,14 @@ Want 参数（`--` 之后）：
 
 **坏来源降级**：列目录时，某个来源里的 `.json` 读取或解析失败**不**使
 整个列表失败；该来源被跳过并向 stderr 发
-`HAPSIM-WARN profile-source-unreadable dir=<path> file=<name> reason=<...>`，
-其它健康来源照常列出。`--json` 的列表文档因此带 `warnings` 数组（字段
-`dir`/`file`/`reason`，`file` 在目录级问题上为 `null`），`schemaVersion`
-仍为 1：
+`HAPSIM-WARN profile-source-unreadable dir="<path>" file="<name>" reason="<...>"`，
+其它健康来源照常列出。目录级问题（`read_dir`/权限失败、路径不是目录、
+文件名非 UTF-8）同样降级为一条 warning，`file="-"`。WARN 的
+`dir`/`file`/`reason` 值统一双引号包裹并转义内部引号/反斜杠，路径含空格
+不会裂成额外 token；`--json` 不受影响。只有所有来源都拿不到可读 profile
+时才整体 `profiles-unreadable`，错误 message 指认第一个坏来源。`--json`
+的列表文档因此带 `warnings` 数组（字段 `dir`/`file`/`reason`，`file` 在
+目录级问题上为 `null`），`schemaVersion` 仍为 1：
 
 ```json
 {
@@ -1653,11 +1678,12 @@ Want 参数（`--` 之后）：
 | code | 含义 | 触发 |
 |---|---|---|
 | `profiles-missing` | 没有 profile 数据（数据不存在） | 所有候选目录都不存在，或存在但没有任何 profile JSON |
-| `profiles-unreadable` | 安装不完整/目录坏了/内容非法 | 目录无法读取、路径不是目录；或所有来源都没有可读 profile（错误 message 指认第一个坏文件） |
+| `profiles-unreadable` | 所有来源都拿不到可读 profile | 目录无法读取/不是目录、文件全部损坏/不可读；错误 message 指认第一个坏来源（单个坏来源只是 warning） |
 | `profile` | 请求的单个 profile 取不到或不可读 | 目标 `NAME` 在最高优先级位置存在但读取/解析失败，或所有来源都没有它 |
 
-列出时**单个坏文件**不再是 `profiles-unreadable`：它降级为 warning。
-只有“一个可读 profile 都没有”才回到 `profiles-unreadable`；任何情况下都
+列出时**单个坏文件或单个坏目录**不再是 `profiles-unreadable`：它降级为
+warning（目录级 `file=null`）。只有“一个可读 profile 都没有”才回到
+`profiles-unreadable`；任何情况下都
 **不**允许退化成 `rc=0` + 空列表。`profiles NAME`（单个 profile）
 找不到时用 `profile` code，与 `run --profile` 一致。
 

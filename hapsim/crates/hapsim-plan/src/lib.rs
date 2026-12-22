@@ -572,6 +572,27 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// S4: the plan also rejects `--audio host`, independently of the CLI's
+    /// own check.  Removing either guard alone must not open the flag.
+    #[test]
+    fn rejects_host_audio_at_plan_level() {
+        let root = std::env::temp_dir().join(format!("hapsim-plan-audio-{}", std::process::id()));
+        let mut o = opts(&root);
+        o.audio = AudioBackend::Host;
+        let err = o.plan().expect_err("audio=host must be rejected by the plan");
+        assert_eq!(err.code(), "unsupported", "{err}");
+        assert!(
+            err.to_string().contains("HAPSIM-UNIMPL audio-host"),
+            "{err}"
+        );
+        // The other backends still plan.
+        for audio in [AudioBackend::Auto, AudioBackend::Null] {
+            let mut o = opts(&root);
+            o.audio = audio;
+            assert!(o.plan().is_ok(), "{audio:?} must be accepted");
+        }
+    }
+
     #[test]
     fn derives_a_suffix_when_the_lock_is_held() {
         let dir = std::env::temp_dir().join(format!("hapsim-plan3-{}", std::process::id()));

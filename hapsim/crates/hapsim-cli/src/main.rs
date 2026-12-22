@@ -183,27 +183,30 @@ fn with_warnings(document: Json, warnings: &[ProfileWarning]) -> Json {
     Json::Obj(root)
 }
 
-/// `HAPSIM-WARN profile-source-skipped` for every existing but unmarked
-/// ancestor profile directory (stderr only, never stdout).
+/// `HAPSIM-WARN profile-source-skipped` for every existing ancestor profile
+/// directory that was refused (unmarked, or world-writable and foreign).
+/// Values are double-quoted and escaped so a path with spaces cannot split
+/// the line into extra tokens (S5); `--json` carries the same data unquoted.
 fn warn_skipped_profile_sources() {
-    for dir in hapsim_profile::skipped_sources() {
+    for source in hapsim_profile::skipped_sources() {
         eprintln!(
-            "HAPSIM-WARN profile-source-skipped dir={} reason=unmarked",
-            dir.display()
+            "HAPSIM-WARN profile-source-skipped dir={} reason={}",
+            hapsim_dscore::json_string(&source.dir.display().to_string()),
+            hapsim_dscore::json_string(source.reason)
         );
     }
 }
 
 /// A source whose files could not be read degrades to a warning; the healthy
 /// sources still list.  No WARN on stdout, so the `HAPSIM-*` contract lines
-/// stay clean.
+/// stay clean.  Directory-level problems carry `file="-"`.
 fn warn_unreadable_profile_sources(warnings: &[ProfileWarning]) {
     for warning in warnings {
         eprintln!(
             "HAPSIM-WARN profile-source-unreadable dir={} file={} reason={}",
-            warning.dir,
-            warning.file.as_deref().unwrap_or("-"),
-            warning.reason
+            hapsim_dscore::json_string(&warning.dir),
+            hapsim_dscore::json_string(warning.file.as_deref().unwrap_or("-")),
+            hapsim_dscore::json_string(&warning.reason)
         );
     }
 }

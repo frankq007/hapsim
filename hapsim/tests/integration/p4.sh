@@ -98,6 +98,61 @@ rel_names=$(env -u HAPSIM_PROFILES HAPSIM_HOME="$relative/empty-home" HOME="$tmp
     "$relative/pack/lib/hapsim/tools/hapsim" profiles --names)
 printf '%s\n' "$rel_names" | grep -qx phone \
     || fail "executable-relative layout did not find the pack profiles"
+
+# N11: launch derives var.H/var.SYSROOT and the engine path from the
+# executable layout when neither --host/--sysroot nor HAPSIM_HOST/HAPSIM_SYSROOT
+# is set.  Two pack depths are accepted; the base is the layer that actually
+# carries host/ and sysroot/.
+echo "== N11 flat-depth pack: launch fallback"
+env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT \
+    HAPSIM_HOME="$relative/empty-home" HOME="$tmp/home2" \
+    "$relative/pack/lib/hapsim/tools/hapsim" run com.example.app --config-only --headless \
+    --profile "$profiles_src/phone.json" --instance n11-flat --data-root "$relative/data" \
+    >"$tmp/n11-flat.out" 2>"$tmp/n11-flat.err" \
+    || { cat "$tmp/n11-flat.err"; fail "N11 flat: run --config-only failed"; }
+grep -q "^var.H .* = $relative/pack/host$" "$tmp/n11-flat.out" \
+    || fail "N11 flat: var.H is not the flat pack's host dir"
+grep -q "^var.SYSROOT .* = $relative/pack/sysroot$" "$tmp/n11-flat.out" \
+    || fail "N11 flat: var.SYSROOT is not the flat pack's sysroot dir"
+env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT \
+    HAPSIM_HOME="$relative/empty-home" HOME="$tmp/home2" \
+    "$relative/pack/lib/hapsim/tools/hapsim" run com.example.app --dry-run --headless \
+    --profile "$profiles_src/phone.json" --instance n11-flat-dry --data-root "$relative/data" \
+    >"$tmp/n11-flat-dry.out" 2>"$tmp/n11-flat-dry.err" \
+    || { cat "$tmp/n11-flat-dry.err"; fail "N11 flat: dry-run failed"; }
+grep -q "engine .*$relative/pack/host/bin/hapsim_engine" "$tmp/n11-flat-dry.out" \
+    || fail "N11 flat: engine is not under the flat pack's host dir"
+
+# DESIGN §6.2 layout: bin/hapsim -> ../lib/hapsim/tools/hapsim, with
+# host/ and sysroot/ nested under <pack>/lib/hapsim/.
+echo "== N11 nested (§6.2) pack: launch fallback"
+n11="$tmp/n11-nested/hapsim"
+mkdir -p "$n11/lib/hapsim/tools" "$n11/lib/hapsim/config/profiles" \
+    "$n11/lib/hapsim/host" "$n11/lib/hapsim/sysroot/system/etc/param" \
+    "$n11/lib/hapsim/sysroot/etc" "$n11/bin" "$tmp/n11-nested/data" "$tmp/n11-nested/home"
+cp "$cli" "$n11/lib/hapsim/tools/hapsim"
+ln -s ../lib/hapsim/tools/hapsim "$n11/bin/hapsim"
+cp "$profiles_src"/*.json "$n11/lib/hapsim/config/profiles/"
+env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT \
+    HAPSIM_HOME="$tmp/n11-nested/home" HOME="$tmp/home2" \
+    "$n11/bin/hapsim" run com.example.app --config-only --headless \
+    --profile "$profiles_src/phone.json" --instance n11-nested \
+    --data-root "$tmp/n11-nested/data" \
+    >"$tmp/n11-nested.out" 2>"$tmp/n11-nested.err" \
+    || { cat "$tmp/n11-nested.err"; fail "N11 nested: run --config-only failed"; }
+grep -q "^var.H .* = $n11/lib/hapsim/host$" "$tmp/n11-nested.out" \
+    || fail "N11 nested: var.H is not <pack>/lib/hapsim/host"
+grep -q "^var.SYSROOT .* = $n11/lib/hapsim/sysroot$" "$tmp/n11-nested.out" \
+    || fail "N11 nested: var.SYSROOT is not <pack>/lib/hapsim/sysroot"
+env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT \
+    HAPSIM_HOME="$tmp/n11-nested/home" HOME="$tmp/home2" \
+    "$n11/bin/hapsim" run com.example.app --dry-run --headless \
+    --profile "$profiles_src/phone.json" --instance n11-nested-dry \
+    --data-root "$tmp/n11-nested/data" \
+    >"$tmp/n11-nested-dry.out" 2>"$tmp/n11-nested-dry.err" \
+    || { cat "$tmp/n11-nested-dry.err"; fail "N11 nested: dry-run failed"; }
+grep -q "engine .*$n11/lib/hapsim/host/bin/hapsim_engine" "$tmp/n11-nested-dry.out" \
+    || fail "N11 nested: engine is not under <pack>/lib/hapsim/host"
 # Missing packs: non-zero, explicit reason, never an empty rc=0 list.
 echo "== missing packs (plain)"
 missing="$tmp/missing"
@@ -176,8 +231,10 @@ grep -q '"file": "broken.json"' "$tmp/degraded.json" \
     || fail "degraded source: warning does not name broken.json"
 grep -q 'HAPSIM-WARN profile-source-unreadable ' "$tmp/degraded.err" \
     || fail "degraded source: no profile-source-unreadable warning on stderr"
-grep -q "dir=$degraded/profiles " "$tmp/degraded.err" \
-    || fail "degraded source: warning does not carry the source dir"
+grep -q "dir=\"$degraded/profiles\" " "$tmp/degraded.err" \
+    || fail "degraded source: warning does not carry the quoted source dir"
+grep -q 'reason="' "$tmp/degraded.err" \
+    || fail "degraded source: warning reason is not quoted (S5)"
 [ -s "$tmp/degraded.json" ] || fail "degraded source: no JSON document"
 # The full list form must degrade the same way (and still print 8 profiles).
 set +e
@@ -191,6 +248,46 @@ degraded_full_count=$(grep -c '"deviceType"' "$tmp/degraded-full.json" || true)
     || fail "degraded full list returned $degraded_full_count profiles, expected 8"
 grep -q '"warnings": \[' "$tmp/degraded-full.json" \
     || fail "degraded full list: no warnings array"
+
+# S2-R: a directory-level error (read_dir/permission) also degrades to a
+# warning with file=null; only "no readable profile anywhere" is fatal.
+echo "== S2-R unreadable source directory degrades"
+s2r_bad="$tmp/s2r-unreadable"
+mkdir -p "$s2r_bad"
+chmod 000 "$s2r_bad"
+s2r_healthy="$tmp/s2r-healthy"
+install_pack "$s2r_healthy"
+set +e
+env HAPSIM_PROFILES="$s2r_bad" HAPSIM_HOME="$s2r_healthy" HOME="$tmp/home2" \
+    "$missing/bin/hapsim" profiles --names --json \
+    >"$tmp/s2r.json" 2>"$tmp/s2r.err"
+s2r_code=$?
+set -e
+[ "$s2r_code" -eq 0 ] || { chmod 755 "$s2r_bad"; cat "$tmp/s2r.err"; fail "S2-R: expected exit 0, got $s2r_code"; }
+for profile in phone phone-small foldable tablet tv wear car 2in1; do
+    grep -q "\"$profile\"" "$tmp/s2r.json" \
+        || { chmod 755 "$s2r_bad"; fail "S2-R: names are missing '$profile'"; }
+done
+grep -q '"warnings": \[' "$tmp/s2r.json" || { chmod 755 "$s2r_bad"; fail "S2-R: no warnings array"; }
+grep -q '"file": null' "$tmp/s2r.json" || { chmod 755 "$s2r_bad"; fail "S2-R: directory warning is not file=null"; }
+grep -q "HAPSIM-WARN profile-source-unreadable dir=\"$s2r_bad\" file=\"-\"" "$tmp/s2r.err" \
+    || { chmod 755 "$s2r_bad"; fail "S2-R: no quoted directory-level WARN with file=\"-\""; }
+
+# The same unreadable source alone (no healthy pack) is still fatal, and the
+# error names the first bad source.
+echo "== S2-R every source unreadable is profiles-unreadable"
+set +e
+env HAPSIM_PROFILES="$s2r_bad" HAPSIM_HOME="$missing/empty-home" HOME="$tmp/home2" \
+    "$missing/bin/hapsim" profiles --names --json \
+    >"$tmp/s2r-all.json" 2>/dev/null
+s2r_all_code=$?
+set -e
+chmod 755 "$s2r_bad"
+[ "$s2r_all_code" -eq 2 ] || fail "S2-R all unreadable: expected exit 2, got $s2r_all_code"
+grep -q '"code": "profiles-unreadable"' "$tmp/s2r-all.json" \
+    || fail "S2-R all unreadable: code is not profiles-unreadable"
+grep -q "$s2r_bad" "$tmp/s2r-all.json" \
+    || fail "S2-R all unreadable: error does not name the unreadable source"
 
 # A source whose only content is invalid still cannot pretend to be empty.
 echo "== corrupt profile content (no healthy source)"
@@ -266,8 +363,8 @@ grep -q 'const.product.model=hapsim Phone$' "$hijack_conf" \
 if grep -q 'ATTACKER-WINS' "$hijack_conf"; then
     fail "hijack: the tampered model reached launcher.conf"
 fi
-grep -q "HAPSIM-WARN profile-source-skipped dir=$hijack/config/profiles reason=unmarked" \
-    "$tmp/hijack.err" || fail "hijack: no profile-source-skipped warning on stderr"
+grep -q "HAPSIM-WARN profile-source-skipped dir=\"$hijack/config/profiles\" reason=\"unmarked\"" \
+    "$tmp/hijack.err" || fail "hijack: no quoted profile-source-skipped warning on stderr"
 
 # The same shape with invalid JSON must not break a healthy listing either.
 echo "== unmarked ancestor bad JSON cannot DoS the listing"
@@ -282,8 +379,88 @@ for profile in phone phone-small foldable tablet tv wear car 2in1; do
     grep -qx "$profile" "$tmp/hijack-dos.out" \
         || fail "hijack DoS: listing is missing '$profile'"
 done
-grep -q "HAPSIM-WARN profile-source-skipped dir=$hijack/config/profiles reason=unmarked" \
-    "$tmp/hijack-dos.err" || fail "hijack DoS: no profile-source-skipped warning"
+grep -q "HAPSIM-WARN profile-source-skipped dir=\"$hijack/config/profiles\" reason=\"unmarked\"" \
+    "$tmp/hijack-dos.err" || fail "hijack DoS: no quoted profile-source-skipped warning"
+
+# S1-R: a world-writable ancestor owned by another uid is refused even when it
+# carries markers (Cargo.toml + config/profiles, or host/ + sysroot/).  The
+# markers only exclude accidental matches; they are not a boundary against a
+# local user who can write the marker directory itself.
+echo "== S1-R standard install is not refused"
+env -u HAPSIM_PROFILES HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
+    "$installed/bin/hapsim" profiles --names >"$tmp/s1r-std.out" 2>"$tmp/s1r-std.err" \
+    || fail "S1-R standard install: profiles failed"
+grep -qx phone "$tmp/s1r-std.out" || fail "S1-R standard install: phone is missing"
+if grep -q 'reason="world-writable"' "$tmp/s1r-std.err"; then
+    fail "S1-R standard install: a self-owned pack was refused as world-writable"
+fi
+
+echo "== S1-R world-writable foreign ancestor cannot hijack"
+s1r_euid=$(id -u)
+if [ "$s1r_euid" -eq 0 ]; then
+    # /tmp and friends belong to root, so the owner!=euid premise cannot be
+    # reproduced here.  The unit test covers the owned-0777 negative case.
+    echo "S1-R: running as root; skipping the foreign-owner forgery case"
+else
+    s1r_ww=
+    for cand in /tmp /var/tmp /dev/shm; do
+        [ -d "$cand" ] || continue
+        [ "$(stat -c '%u' "$cand" 2>/dev/null || echo x)" != "$s1r_euid" ] || continue
+        [ -n "$(find "$cand" -maxdepth 0 -perm -0002 2>/dev/null)" ] || continue
+        # Never clobber pre-existing material in a shared directory.
+        if [ -e "$cand/Cargo.toml" ] || [ -e "$cand/config/profiles" ] ||
+            [ -e "$cand/host" ] || [ -e "$cand/sysroot" ]; then
+            continue
+        fi
+        s1r_ww=$cand
+        break
+    done
+    [ -n "$s1r_ww" ] \
+        || fail "S1-R: no clean world-writable non-owned ancestor available"
+
+    s1r_root=$s1r_ww/hapsim-s1r-$$
+    s1r_paths="$s1r_ww/config/profiles $s1r_ww/Cargo.toml $s1r_ww/host $s1r_ww/sysroot $s1r_root"
+    cleanup_s1r() {
+        [ -n "$s1r_paths" ] || return 0
+        # shellcheck disable=SC2086
+        rm -rf $s1r_paths
+        s1r_paths=
+    }
+    trap 'cleanup_s1r; rm -rf "$tmp"' EXIT
+
+    mkdir -p "$s1r_root/bin" "$s1r_root/data" \
+        "$s1r_ww/config/profiles" "$s1r_ww/host" "$s1r_ww/sysroot"
+    cp "$cli" "$s1r_root/bin/hapsim"
+    printf '[workspace]\n' >"$s1r_ww/Cargo.toml"
+    sed 's/"model": "hapsim Phone"/"model": "PACK-FORGE"/' \
+        "$profiles_src/phone.json" >"$s1r_ww/config/profiles/phone.json"
+
+    set +e
+    env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT \
+        HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
+        "$s1r_root/bin/hapsim" run com.example.app --config-only --headless \
+        --instance s1r --data-root "$s1r_root/data" \
+        --profile phone --host "$tmp/hijack-host" --sysroot "$tmp/hijack-sysroot" \
+        >"$tmp/s1r.out" 2>"$tmp/s1r.err"
+    s1r_code=$?
+    set -e
+    [ "$s1r_code" -eq 0 ] || { cat "$tmp/s1r.err"; fail "S1-R: expected exit 0, got $s1r_code"; }
+    if grep -q 'ATTACKER-WINS\|PACK-FORGE' "$tmp/s1r.out"; then
+        fail "S1-R: a world-writable ancestor profile was used"
+    fi
+    s1r_conf=$(sed -n 's/^HAPSIM-CONFIG-OK //p' "$tmp/s1r.out")
+    [ -f "$s1r_conf" ] || fail "S1-R: config marker points at a missing file"
+    grep -q 'const.product.model=hapsim Phone$' "$s1r_conf" \
+        || fail "S1-R: the legit pack profile was not used"
+    if grep -q 'ATTACKER-WINS\|PACK-FORGE' "$s1r_conf"; then
+        fail "S1-R: the forged model reached launcher.conf"
+    fi
+    grep -q "HAPSIM-WARN profile-source-skipped dir=\"$s1r_ww/config/profiles\" reason=\"world-writable\"" \
+        "$tmp/s1r.err" \
+        || { cat "$tmp/s1r.err"; fail "S1-R: no world-writable skip warning"; }
+    cleanup_s1r
+    trap 'rm -rf "$tmp"' EXIT
+fi
 
 # A marked development tree is still a trusted source.
 echo "== marked development tree is accepted"

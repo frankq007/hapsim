@@ -305,7 +305,9 @@ impl Profile {
 ///    carries the development markers (`Cargo.toml` + `config/profiles`) or
 ///    the pack markers (`host/` + `sysroot/`); an existing but unmarked
 ///    candidate directory is skipped and reported as
-///    `HAPSIM-WARN profile-source-skipped dir=<path> reason=unmarked`;
+///    `HAPSIM-WARN profile-source-skipped dir="<path>" reason="unmarked"`.
+///    An ancestor that is world-writable and owned by another uid is refused
+///    even when marked, with `reason="world-writable"`;
 /// 3. every `$HAPSIM_HOME/packs/*/hapsim`, trying `lib/hapsim/config/profiles`
 ///    then `config/profiles` (plus a bare `<pack>/config/profiles` when the
 ///    glob entry is itself the pack);
@@ -317,14 +319,23 @@ pub fn search_dirs() -> Vec<PathBuf> {
     search_outcome().dirs
 }
 
-/// The resolved search path plus the unmarked ancestor directories that were
-/// refused.  Callers report the latter on stderr; the library never prints.
+/// An existing candidate profile directory that was refused, with the reason
+/// shown in `HAPSIM-WARN profile-source-skipped`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedSource {
+    pub dir: PathBuf,
+    /// Stable reason token: `unmarked` or `world-writable`.
+    pub reason: &'static str,
+}
+
+/// The resolved search path plus the ancestor directories that were refused.
+/// Callers report the latter on stderr; the library never prints.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchOutcome {
     pub dirs: Vec<PathBuf>,
     /// Existing candidate profile directories skipped because their ancestor
-    /// lacks a trust marker.
-    pub skipped: Vec<PathBuf>,
+    /// lacks a trust marker or is world-writable and foreign.
+    pub skipped: Vec<SkippedSource>,
 }
 
 pub fn search_outcome() -> SearchOutcome {
@@ -340,10 +351,10 @@ pub fn search_outcome() -> SearchOutcome {
     for dir in ancestor_dirs {
         push_unique(&mut dirs, dir);
     }
-    let mut skipped: Vec<PathBuf> = Vec::new();
-    for dir in ancestor_skipped {
-        if !skipped.contains(&dir) {
-            skipped.push(dir);
+    let mut skipped: Vec<SkippedSource> = Vec::new();
+    for source in ancestor_skipped {
+        if !skipped.contains(&source) {
+            skipped.push(source);
         }
     }
     if let Ok(root) = hapsim_dscore::data_root() {
@@ -369,13 +380,37 @@ pub fn search_outcome() -> SearchOutcome {
 }
 
 /// Split executable ancestors into trusted profile directories and refused
-/// (existing but unmarked) candidates.  Split out so the trust rule is
-/// unit-testable without controlling the test binary's own location.
-fn ancestor_profile_dirs(ancestors: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+/// candidates.  Split out so the trust rule is unit-testable without
+/// controlling the test binary's own location.
+///
+/// An ancestor is refused *before* its markers are considered when it is
+/// world-writable and owned by someone else (S1-R): a marker inside a
+/// directory another local user can write proves nothing, and the marker is
+/// not a security boundary anyway.  The unmarked case is refused second.
+fn ancestor_profile_dirs(ancestors: &[PathBuf]) -> (Vec<PathBuf>, Vec<SkippedSource>) {
     let mut dirs = Vec::new();
     let mut skipped = Vec::new();
     for ancestor in ancestors {
-        if hapsim_dscore::is_dev_tree(ancestor) || hapsim_dscore::is_pack_root(ancestor) {
+        let world_writable = hapsim_dscore::foreign_world_writable(ancestor);
+        if world_writable
+            || !(hapsim_dscore::is_dev_tree(ancestor) || hapsim_dscore::is_pack_root(ancestor))
+        {
+            for candidate in [
+                ancestor.join("config/profiles"),
+                ancestor.join("lib/hapsim/config/profiles"),
+            ] {
+                if candidate.is_dir() {
+                    skipped.push(SkippedSource {
+                        dir: candidate,
+                        reason: if world_writable {
+                            "world-writable"
+                        } else {
+                            "unmarked"
+                        },
+                    });
+                }
+            }
+        } else {
             for candidate in [
                 ancestor.join("config/profiles"),
                 ancestor.join("lib/hapsim/config/profiles"),
@@ -384,21 +419,12 @@ fn ancestor_profile_dirs(ancestors: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) 
                     dirs.push(candidate);
                 }
             }
-        } else {
-            for candidate in [
-                ancestor.join("config/profiles"),
-                ancestor.join("lib/hapsim/config/profiles"),
-            ] {
-                if candidate.is_dir() {
-                    skipped.push(candidate);
-                }
-            }
         }
     }
-    // A candidate inside an unmarked ancestor can still be accepted through a
+    // A candidate inside a refused ancestor can still be accepted through a
     // marked ancestor above it (e.g. `<pack>/lib/hapsim/config/profiles` seen
     // from `<pack>/lib/hapsim`); only truly unused candidates are reported.
-    skipped.retain(|candidate| !dirs.contains(candidate));
+    skipped.retain(|source| !dirs.contains(&source.dir));
     (dirs, skipped)
 }
 
@@ -497,9 +523,10 @@ pub fn list_names_report() -> Result<ProfileListing> {
 }
 
 /// Existing ancestor profile directories refused because their ancestor is
-/// not a marked development tree or pack.  Callers print one
-/// `HAPSIM-WARN profile-source-skipped` line per entry.
-pub fn skipped_sources() -> Vec<PathBuf> {
+/// not a marked development tree or pack, or is world-writable and owned by
+/// another uid.  Callers print one `HAPSIM-WARN profile-source-skipped` line
+/// per entry, including the reason token.
+pub fn skipped_sources() -> Vec<SkippedSource> {
     search_outcome().skipped
 }
 
@@ -516,33 +543,63 @@ fn collect_names_report(dirs: &[PathBuf]) -> Result<ProfileListing> {
         match std::fs::metadata(dir) {
             Ok(meta) if meta.is_dir() => found_dir = true,
             Ok(_) => {
-                return Err(Error::profiles_unreadable(format!(
-                    "{}: not a directory",
-                    dir.display()
-                )))
+                // A source-level problem degrades like a bad file: report it
+                // with `file = null` and keep listing healthy sources (S2-R,
+                // DESIGN §9.1).  Only "no readable profile anywhere" is fatal.
+                warnings.push(ProfileWarning {
+                    dir: dir.display().to_string(),
+                    file: None,
+                    reason: "not a directory".to_string(),
+                });
+                continue;
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
             Err(err) => {
-                return Err(Error::profiles_unreadable(format!(
-                    "{}: {err}",
-                    dir.display()
-                )))
+                warnings.push(ProfileWarning {
+                    dir: dir.display().to_string(),
+                    file: None,
+                    reason: err.to_string(),
+                });
+                continue;
             }
         }
-        let entries = std::fs::read_dir(dir)
-            .map_err(|err| Error::profiles_unreadable(format!("{}: {err}", dir.display())))?;
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(err) => {
+                warnings.push(ProfileWarning {
+                    dir: dir.display().to_string(),
+                    file: None,
+                    reason: err.to_string(),
+                });
+                continue;
+            }
+        };
         for entry in entries {
-            let entry = entry
-                .map_err(|err| Error::profiles_unreadable(format!("{}: {err}", dir.display())))?;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(err) => {
+                    warnings.push(ProfileWarning {
+                        dir: dir.display().to_string(),
+                        file: None,
+                        reason: err.to_string(),
+                    });
+                    continue;
+                }
+            };
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                return Err(Error::profiles_unreadable(format!(
-                    "{}: file name is not valid UTF-8",
-                    path.display()
-                )));
+                warnings.push(ProfileWarning {
+                    dir: dir.display().to_string(),
+                    file: None,
+                    reason: format!(
+                        "{}: file name is not valid UTF-8",
+                        path.display()
+                    ),
+                });
+                continue;
             };
             // Degrade a bad file to a warning and keep listing healthy
             // sources (DESIGN §9.1).  The requested profile is still loaded
@@ -762,6 +819,101 @@ mod tests {
         let _ = std::fs::remove_dir_all(&broken);
     }
 
+    fn chmod_dir(dir: &std::path::Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// S2-R: a directory-level error (unreadable source) degrades to one
+    /// warning with `file = None`; healthy sources still list.
+    #[test]
+    fn unreadable_directory_degrades_to_a_warning() {
+        let healthy = temp_dir("dir-degrade-healthy");
+        std::fs::write(healthy.join("x.json"), VALID).unwrap();
+        let bad = temp_dir("dir-degrade-bad");
+        std::fs::write(bad.join("y.json"), VALID).unwrap();
+        chmod_dir(&bad, 0o000);
+        if std::fs::read_dir(&bad).is_ok() {
+            // Running as root: mode 000 does not deny access, so this test
+            // cannot exercise the branch here.  The integration test under an
+            // unprivileged uid covers it.
+            chmod_dir(&bad, 0o755);
+            let _ = std::fs::remove_dir_all(&healthy);
+            let _ = std::fs::remove_dir_all(&bad);
+            return;
+        }
+        let report = collect_names_report(&[healthy.clone(), bad.clone()])
+            .expect("an unreadable directory must not fail the whole listing");
+        assert_eq!(report.names, vec!["x".to_string()]);
+        assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+        assert_eq!(report.warnings[0].dir, bad.display().to_string());
+        assert_eq!(report.warnings[0].file, None);
+        assert!(!report.warnings[0].reason.is_empty());
+        chmod_dir(&bad, 0o755);
+        let _ = std::fs::remove_dir_all(&healthy);
+        let _ = std::fs::remove_dir_all(&bad);
+    }
+
+    /// S2-R: when no source yields a readable profile, directory-level
+    /// warnings still become a hard `profiles-unreadable` naming the first
+    /// bad source (never an empty rc=0 list).
+    #[test]
+    fn all_unreadable_directories_are_profiles_unreadable() {
+        let bad = temp_dir("dir-all-bad");
+        std::fs::write(bad.join("y.json"), VALID).unwrap();
+        chmod_dir(&bad, 0o000);
+        if std::fs::read_dir(&bad).is_ok() {
+            chmod_dir(&bad, 0o755);
+            let _ = std::fs::remove_dir_all(&bad);
+            return;
+        }
+        let err = collect_names(&[bad.clone()]).expect_err("no readable source must fail");
+        assert_eq!(err.code(), "profiles-unreadable", "{err}");
+        assert!(err.to_string().contains(&bad.display().to_string()), "{err}");
+        chmod_dir(&bad, 0o755);
+        let _ = std::fs::remove_dir_all(&bad);
+    }
+
+    #[test]
+    fn non_directory_source_degrades_to_a_warning() {
+        let healthy = temp_dir("nondir-healthy");
+        std::fs::write(healthy.join("x.json"), VALID).unwrap();
+        let bogus = temp_dir("nondir-bogus").join("not-a-dir.json");
+        std::fs::write(&bogus, VALID).unwrap();
+        let report = collect_names_report(&[healthy.clone(), bogus.clone()])
+            .expect("a non-directory source must not fail the listing");
+        assert_eq!(report.names, vec!["x".to_string()]);
+        assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+        assert_eq!(report.warnings[0].file, None);
+        assert!(report.warnings[0].reason.contains("not a directory"));
+        if let Some(parent) = bogus.parent() {
+            let _ = std::fs::remove_dir_all(parent);
+        }
+        let _ = std::fs::remove_dir_all(&healthy);
+    }
+
+    /// S2-R: a non-UTF-8 file name is a directory-level problem, not a hard
+    /// failure: report it with `file = None` and keep the healthy profiles.
+    #[test]
+    fn non_utf8_file_name_degrades_to_a_warning() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = temp_dir("nonutf8");
+        std::fs::write(dir.join("x.json"), VALID).unwrap();
+        let name = std::ffi::OsStr::from_bytes(b"bad-\xff.json");
+        std::fs::write(dir.join(name), VALID).unwrap();
+        let report = collect_names_report(&[dir.clone()])
+            .expect("a non-UTF-8 file name must not fail the listing");
+        assert_eq!(report.names, vec!["x".to_string()]);
+        assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+        assert_eq!(report.warnings[0].file, None);
+        assert!(
+            report.warnings[0].reason.contains("not valid UTF-8"),
+            "{}",
+            report.warnings[0].reason
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn unmarked_ancestors_are_skipped_not_searched() {
         let root = temp_dir("ancestor");
@@ -771,7 +923,13 @@ mod tests {
         std::fs::create_dir_all(unmarked.join("config/profiles")).unwrap();
         let (dirs, skipped) = ancestor_profile_dirs(&[unmarked.clone()]);
         assert!(dirs.is_empty(), "{dirs:?}");
-        assert_eq!(skipped, vec![unmarked.join("config/profiles")]);
+        assert_eq!(
+            skipped,
+            vec![SkippedSource {
+                dir: unmarked.join("config/profiles"),
+                reason: "unmarked",
+            }]
+        );
 
         // A development checkout is accepted.
         let dev = root.join("dev");
@@ -805,7 +963,13 @@ mod tests {
         std::fs::create_dir_all(half.join("config/profiles")).unwrap();
         let (dirs, skipped) = ancestor_profile_dirs(&[half.clone()]);
         assert!(dirs.is_empty(), "{dirs:?}");
-        assert_eq!(skipped, vec![half.join("config/profiles")]);
+        assert_eq!(
+            skipped,
+            vec![SkippedSource {
+                dir: half.join("config/profiles"),
+                reason: "unmarked",
+            }]
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
