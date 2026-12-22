@@ -1843,8 +1843,29 @@ printf 'AFTER\n'",
             "a live lock must be refused on the write path"
         );
         drop(lock);
-        let held = try_lock_instance(&dir).unwrap();
-        assert!(held.is_some(), "an unlocked instance must be writable");
+        // The flock is released with `lock`, but another test in this crate
+        // may fork() a child (Command::spawn) at the same moment.  Between
+        // fork and exec the child inherits every non-CLOEXEC fd, and std sets
+        // O_CLOEXEC only so it takes effect at exec: during that window the
+        // .lock open file description is still shared and flock remains held.
+        // That is a fork/exec inheritance window, not a product lock semantic,
+        // so retry briefly instead of treating the first EWOULDBLOCK as a bug.
+        // (The strict check above, while we knowingly hold the lock, is the
+        // product assertion and stays non-retrying.)
+        let mut held = None;
+        for _ in 0..200 {
+            match try_lock_instance(&dir).unwrap() {
+                Some(file) => {
+                    held = Some(file);
+                    break;
+                }
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        let held = held.expect(
+            "an unlocked instance must become writable within 200 x 5 ms \
+             (a fork/exec fd-inheritance window should be far shorter)",
+        );
         drop(held);
         std::fs::remove_dir_all(&root).unwrap();
     }
