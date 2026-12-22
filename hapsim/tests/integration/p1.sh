@@ -261,6 +261,96 @@ set -e
 grep -qx 'hapsim.userKey=keep-me' "$live_dir/data/param/persist.para" \
     || fail "--fresh corrupted the user persist.para"
 
+echo "== fresh partial failure"
+# A subtree the engine cannot fully delete must fail loudly: non-zero exit,
+# reason=fresh-partial, `--json` error.deleted/remaining naming exactly what is
+# gone and what remains, no bootstrap, and no unrelated data touched.
+mkdir -p "$live_dir/data/app/partial-ok" "$live_dir/data/storage/el1/bundle" \
+    "$live_dir/cache/partial/sub"
+touch "$live_dir/data/app/partial-ok/keep" \
+    "$live_dir/data/storage/el1/bundle/keep" \
+    "$live_dir/cache/partial/sub/keep" \
+    "$live_dir/data/bundles/installed.hap"
+cp "$live_dir/data/param/persist.para" "$tmp/persist-before-partial"
+if [ "$(id -u)" -eq 0 ]; then
+    # Root bypasses directory mode bits, so the reset cannot be made to fail.
+    # A skip is visible on stderr and does not pretend to be a pass.
+    echo "SKIPPED: fresh partial failure (root ignores directory mode bits)" >&2
+else
+    chmod 0555 "$live_dir/cache"
+    set +e
+    # shellcheck disable=SC2086
+    "$cli" run com.example.app --fresh --json $live \
+        >"$tmp/fresh-partial.json" 2>"$tmp/fresh-partial.err"
+    partial_code=$?
+    set -e
+    chmod 0755 "$live_dir/cache"
+    if [ "$partial_code" -ne 2 ]; then
+        cat "$tmp/fresh-partial.json" "$tmp/fresh-partial.err" >&2
+        fail "--fresh partial: expected exit 2, got $partial_code"
+    fi
+    grep -q '"code": "fresh-partial"' "$tmp/fresh-partial.json" \
+        || fail "--fresh partial: JSON has no fresh-partial code"
+    grep -q '"reason": "fresh-partial"' "$tmp/fresh-partial.json" \
+        || fail "--fresh partial: JSON has no fresh-partial reason"
+    if grep -q '"mode":' "$tmp/fresh-partial.json"; then
+        fail "--fresh partial: a run document was emitted instead of an error object"
+    fi
+    # The pretty-printed arrays are small; extract their members exactly.
+    json_deleted=$(awk '/"deleted": \[/{in_array=1; next} in_array && /\]/{exit} \
+        in_array{gsub(/[", ]/, ""); if ($0 != "") printf "%s%s", sep, $0; sep=","}' \
+        "$tmp/fresh-partial.json")
+    json_remaining=$(awk '/"remaining": \[/{in_array=1; next} in_array && /\]/{exit} \
+        in_array{gsub(/[", ]/, ""); if ($0 != "") printf "%s%s", sep, $0; sep=","}' \
+        "$tmp/fresh-partial.json")
+    [ "$json_deleted" = "data/app,data/storage" ] \
+        || fail "--fresh partial: deleted[] is '$json_deleted'"
+    [ "$json_remaining" = "cache" ] \
+        || fail "--fresh partial: remaining[] is '$json_remaining'"
+    grep -q 'cache: permission-denied' "$tmp/fresh-partial.json" \
+        || fail "--fresh partial: the errno detail is missing from the JSON"
+    grep -q 'fresh reset incomplete: deleted \[data/app,data/storage\] remaining \[cache\]' \
+        "$tmp/fresh-partial.err" \
+        || fail "--fresh partial: the text error does not list both subtrees"
+    if grep -q 'HAPSIM-ENGINE-READY\|HAPSIM-BOOTSTRAP-OK\|reason=ok' \
+        "$tmp/fresh-partial.err"; then
+        fail "--fresh partial: the bootstrap ran despite the failed reset"
+    fi
+    # The criterion is the filesystem: cache lost content but survives, so it
+    # must be reported as remaining, never as deleted.
+    [ ! -e "$live_dir/cache/partial/sub/keep" ] \
+        || fail "--fresh partial: the writable child was not removed"
+    [ -d "$live_dir/cache/partial" ] \
+        || fail "--fresh partial: cache was fully deleted despite the mode"
+    [ ! -e "$live_dir/data/app" ] || fail "--fresh partial: data/app survived"
+    [ ! -e "$live_dir/data/storage" ] || fail "--fresh partial: data/storage survived"
+    [ -e "$live_dir/data/bundles/installed.hap" ] \
+        || fail "--fresh partial: unrelated data/bundles was deleted"
+    cmp -s "$tmp/persist-before-partial" "$live_dir/data/param/persist.para" \
+        || fail "--fresh partial: unrelated persist.para was touched"
+
+    # Retry after fixing the permissions: the leftover subtree is cleared.  The
+    # host engine is a stub, so the run itself still ends with runtime-stub
+    # (exit 2) -- but not with fresh-partial.  The exit-0 success path is
+    # covered by native/engine/selftest.sh with the runtime engine.
+    set +e
+    # shellcheck disable=SC2086
+    "$cli" run com.example.app --fresh $live >"$tmp/fresh-retry.txt" 2>&1
+    retry_code=$?
+    set -e
+    [ "$retry_code" -eq 2 ] || fail "--fresh retry: expected stub exit 2, got $retry_code"
+    grep -q 'reason=runtime-stub' "$tmp/fresh-retry.txt" \
+        || fail "--fresh retry: expected runtime-stub, got: $(cat "$tmp/fresh-retry.txt")"
+    if grep -q 'fresh-partial' "$tmp/fresh-retry.txt"; then
+        fail "--fresh retry: the fixed permissions still reported a partial reset"
+    fi
+    [ ! -e "$live_dir/cache/partial" ] || fail "--fresh retry: cache was not cleared"
+    [ -d "$live_dir/cache" ] || fail "--fresh retry: cache was not recreated"
+    cmp -s "$tmp/persist-before-partial" "$live_dir/data/param/persist.para" \
+        || fail "--fresh retry: persist.para was touched"
+    echo "ok: fresh partial failure is visible and the retry completes"
+fi
+
 echo "== storage layout / sdcard / permissions"
 for sub in data/storage/el1/bundle data/storage/el2/base; do
     [ -d "$live_dir/$sub" ] || fail "missing P4 storage dir $sub"

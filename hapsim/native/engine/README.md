@@ -95,6 +95,18 @@ bound) the engine removes
 `data/param/persist.para` and the external-storage tree survive.  A live lock
 is refused first, so a second start never deletes a live instance's data.
 
+The reset is **not atomic**: each subtree is attempted and recorded on its
+own.  The criterion is the filesystem, not the first errno -- a subtree is
+`deleted` only when it is verifiably gone after the attempt; a partial delete
+(even one that leaves an empty directory) is `remaining`.  If any subtree
+fails, the engine does not create the directory tree and does not run the
+bootstrap: it exits 2 with `reason=fresh-partial`, and the fd 3 status line
+plus `HAPSIM-ENGINE-START-FAILED` gain the optional, backward-compatible keys
+`freshDeleted=data/app,data/storage freshRemaining=cache
+freshDetail=cache:permission-denied` (`-` means an empty list; consumers must
+ignore unknown keys).  The per-path errno detail is also printed to stderr.
+A successful reset keeps the status line and JSON documents unchanged.
+
 The `env` entries in launcher.conf are **printed only**; the engine handles
 them with `conf_require`/`conf_count`/`conf_print` and never calls
 `setenv`/`putenv`.  Keep the **conf-declared order** separate from the
@@ -191,7 +203,7 @@ usage — emits the same START-FAILED event with a reason token, so the
 distinction between exit-2 causes is the token, not the exit code:
 `usage-error`, `config-error`, `instance-locked`, `socket-error`,
 `abc-missing`, `abc-invalid`, `runtime-lib`, `runtime-stub`,
-`internal-error` (all exit 2), `symbols`/`jsvm-create` (exit 3),
+`fresh-partial`, `internal-error` (all exit 2), `symbols`/`jsvm-create` (exit 3),
 `bootstrap-failed` (exit 1), and `bootstrap-unverified` (exit 0).  A verified
 bootstrap (`reason=ok`, `HAPSIM-BOOTSTRAP-OK`) requires
 `HasPendingException` to be present; when that optional symbol is missing the

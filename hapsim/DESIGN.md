@@ -330,7 +330,11 @@ trace_sa = off
 3. `--fresh`：**在持锁之后**删除 `data/app`、`data/storage` 整棵树与
    `cache`（CLI 不做 check-then-delete）；`data/bundles`、
    `data/param/persist.para`、`files`、`mnt`、`storage/emulated/0` 与
-   `sdcard` 链接保留；
+   `sdcard` 链接保留。删除**不是原子事务**（§18.1 第 15 项）：三个子树
+   逐个尝试、逐个记录；只有**验证为完全不存在**的子树算 `deleted`，部分
+   删除（哪怕只剩空目录）算 `remaining`。任一失败就**不建目录树、不跑
+   bootstrap**，fd 3 报 `reason=fresh-partial`（exit 2），并把两个清单写进
+   状态行（§7.13）；
 4. 建目录树（`cache/`、`files/`、`data/{app,bundles,param}`、
    `data/storage/el1/bundle`、`data/storage/el2/base`、
    `storage/emulated/0`、`mnt/expand`），并建**绝对目标**的
@@ -734,6 +738,9 @@ exit 2 退出，不会删除活实例的数据；config-only/dry-run 只打印�
 `data/app`、`data/storage` 整棵树、`cache`；`data/bundles`、
 `data/param/persist.para`、`files`、`mnt`、
 `storage/emulated/0`/`sdcard` 保留。全新实例没有 `persist.para`。
+三个子树不是原子事务（§18.1 第 15 项）：逐个删除、逐个报告，只有验证为
+完全消失的子树算已删；任一失败即 `reason=fresh-partial`、exit 2，且不建
+目录树、不启动 bootstrap。
 
 与 apksim 的差异：
 - 用 `bundles/` 而不是 `app/<pkg>-<hash>/base.apk`，符合 HAP/module 语义；
@@ -1526,6 +1533,47 @@ stdout 里**以 `HAPSIM-ENGINE-` 开头的最后一行**，普通应用输出永
 存储，**没有 fd 3** 的 engine 的回退解析因此看不到被丢弃的终态行，同样
 报告 `runtime=unknown`（不只是 engine 早死才会出现）。
 
+**`--fresh` 失败的状态行扩展（向后兼容）**：仅当 `--fresh` 有子树未完全
+删除时，status 行在 `reason=fresh-partial` 之后追加三个可选键：
+
+```
+status runtime=none appStarted=false bootstrapOnly=false reason=fresh-partial \
+  freshDeleted=data/app,data/storage freshRemaining=cache \
+  freshDetail=cache:permission-denied
+```
+
+- 值以逗号分隔、不含空格（状态行仍按空白切分 token）；`-` 表示空清单。
+  子树名固定为 `data/app|data/storage|cache`；CLI 拒绝集合外的名字、
+  重复项以及同时出现在两边的子树，防止伪装行把任意字符串注入 JSON。
+- 判定口径是**文件系统事实**，不是顶层 errno：engine 在尝试后重新
+  `lstat`，只有整棵子树确认不存在才进 `freshDeleted`；部分删除（哪怕只剩
+  空目录）一律进 `freshRemaining`。
+- `freshDetail` 是 `name:errno-token`（`strerror` 转小写、非字母数字变
+  `-`，如 `permission-denied`）；它只做诊断，完整失败路径与 errno 文本由
+  engine 写 **stderr**（`engine: fresh-partial: remaining <name>: <path>
+  (<reason>)`）。
+- **成功路径不追加任何键**：原有状态行逐字节不变，成功运行的 JSON 文档也
+  不变。
+- 兼容规则：消费者的 `key=value` 解析器**必须忽略未知键**。旧 CLI 读扩展
+  行仍得到 `reason=fresh-partial`（其余键忽略）；新 CLI 读旧 engine 的行
+  则没有清单信息，此时仍按 `fresh-partial` 报错，`deleted`/`remaining`
+  为空数组并在 message 里注明 engine 未报告。`HAPSIM-ENGINE-START-FAILED`
+  事件同样携带这三个键，供只读事件的消费者使用。
+
+`--fresh` 失败的 `--json` 输出**不是** run 文档，而是与
+`data-root-not-dedicated` 同形的错误文档：
+
+```json
+{"schemaVersion": 1, "error": {"code": "fresh-partial", "reason": "fresh-partial",
+ "message": "fresh reset incomplete: deleted [data/app,data/storage] remaining [cache]; cache: permission-denied",
+ "deleted": ["data/app", "data/storage"], "remaining": ["cache"]}}
+```
+
+退出码如实转发 engine 的 2。文本模式下 stdout 先发
+`HAPSIM-RUN exit status=2 ... reason=fresh-partial`，stderr 有一行
+`hapsim: fresh reset incomplete: deleted [...] remaining [...]`（含每个
+未删子树的 errno token）。
+
 进入 runtime/bootstrap 之后：进程正常结束只发 `HAPSIM-ENGINE-READY ...
 runtime=<...> appStarted=<...> bootstrapOnly=<...>`，不发 START-FAILED。
 READY 只表示引擎走到了这一步；**bootstrap 是否成功要看后续的
@@ -1560,6 +1608,7 @@ P1–P3 已实现）：
 | `usage-error` | 2 | engine argv 用法错误/未知选项 |
 | `config-error` | 2 | conf 解析/缺键/变量错误、实例名非法、`instance` 在 conf 里重复（`main` 的 `conf_count(&conf, "instance") > 1` 检查）、`--instance`/`--bundle` 不匹配 |
 | `data-root-not-dedicated` | 2 | `--data-root` 不是专用目录（CLI，在任何 mkdir/chmod/写文件之前；见 §18.1 第 14 项）；engine 的纵深防御也用它拒绝被符号链接替换的 `instance_root`/实例目录 |
+| `fresh-partial` | 2 | `--fresh` 有子树未完全删除：逐个报告 `freshDeleted`/`freshRemaining`，不建目录树、不启动 bootstrap（§18.1 第 15 项）；成功路径不产生该 token |
 | `instance-locked` | 2 | 实例 `.lock` 的 flock 已被占用 |
 | `socket-error` | 2 | `control.sock` 路径过长、unlink/socket/bind 失败 |
 | `abc-missing` | 2 | `classpath_abc` 不存在或不可读 |
@@ -1668,7 +1717,10 @@ CLI 在 spawn 之前就失败的情况（未知选项、profile 解析、engine 
 **`--json` 契约**：成功时 stdout 恰好一个 JSON 文档，顶层
 `schemaVersion=1`。错误时也是恰好一个文档：
 `{"schemaVersion":1,"error":{"code":"<code>","message":"..."}}`，
-`code` 取 `usage|io|profile|config|unsupported` 之一（全部 exit 2）。
+`code` 取
+`usage|io|profile|profiles-missing|profiles-unreadable|config|unsupported|data-root-not-dedicated|fresh-partial`
+之一（全部 exit 2；`data-root-not-dedicated` 与 `fresh-partial` 另带
+`reason`，后者还带 `deleted[]`/`remaining[]`）。
 `--names --json` 输出 `{schemaVersion,names:[...]}`；`run --json` 的
 run 文档在计划字段之外含 `mode`、`exitCode`、`instanceRunning`、
 `launcherConfWritten`、`launcherConf`（实例存活且未写时为 `null`）、
@@ -1737,7 +1789,7 @@ hapsim version
 | `--instance NAME` | 数据沙箱 `~/.hapsim/run/NAME`。省略时用 bundleName；若该名已被运行中的实例占用，则派生 `<bundleName>-2`、`-3`…，避免多个实例争用同一 launcher.conf/control.sock/.lock。显式给出时不派生：launch 对存活实例 exit 2，`--config-only`/`--dry-run` 只打印、exit 0 |
 | `--data-root DIR` | 数据根，默认 `$HAPSIM_HOME` 或 `~/.hapsim`。**必须是专用目录**：不存在则创建为 0700；已存在时必须为空，或只含 `run/`、`packs/`、`profiles/` 且都是真实目录；其它情况 exit 2（`reason=data-root-not-dedicated`），拒绝前不写文件、不改权限、不跟随符号链接（§18.1 第 14 项） |
 | `--hap FILE` | P4 前拒绝：exit 2（`HAPSIM-UNIMPL hap-preflight`） |
-| `--fresh` | 只清 `data/app`、`data/storage`、`cache`；保留 `data/bundles`、`data/param/persist.para` 与外部存储（`files`、`mnt`、`storage/emulated/0`、`sdcard` 链接） |
+| `--fresh` | 只清 `data/app`、`data/storage`、`cache`；保留 `data/bundles`、`data/param/persist.para` 与外部存储（`files`、`mnt`、`storage/emulated/0`、`sdcard` 链接）。非原子：任一棵未完全删除则 `reason=fresh-partial`、exit 2，`--json` 的 `error` 带 `deleted[]`/`remaining[]`，bootstrap 不启动（§18.1 第 15 项） |
 | `--headless` / `--window` | 无窗口/强制窗口（P1–P3 接受但 inert：只设 `const.hapsim.headless`，发 `HAPSIM-WARN option-inert`） |
 | `--scale F\|dp\|auto` | 窗口缩放 |
 | `--ability NAME` | 指定入口 UIAbility |
@@ -2284,6 +2336,7 @@ com.hapsim.fixture/
 > 是开放项。第 10 项（P5 native shim 注入方式）与第 12 项（schemas 不作为
 > 契约）也是同日裁决，一并追加在列表末尾。第 13 项（可选 JSNApi 符号缺失
 > 不得报 ok）与第 14 项（`--data-root` 必须是专用目录）同样是 2026-12-22
+> 裁决，追加在列表末尾。第 15 项（`--fresh` 非原子语义）同样是 2026-12-22
 > 裁决，追加在列表末尾。
 
 1. **参数优先级**：`system.para` → `hapsim.para` → conf `param` →
@@ -2419,6 +2472,21 @@ com.hapsim.fixture/
    `create_dir_all` + chmod 0700，这是对用户数据的破坏；fail-closed 比事后
    猜测安全。代价：`--data-root` 只能指向空目录或专用/布局目录；旧的
    自定义目录要迁移需手工清走外来文件；共享目录不能再当数据根。
+15. **`--fresh` 非原子，但失败必须可见**（owner 2026-12-22 裁决）：
+    `--fresh` **不要求跨子树原子删除**。三个子树逐个尝试并逐个记录，任一
+    失败就**不建目录树、不启动 bootstrap**，exit 2、
+    `reason=fresh-partial`；fd 3 状态行与 START-FAILED 事件追加
+    `freshDeleted`/`freshRemaining`/`freshDetail`（§7.13），CLI 的
+    `--json` 错误对象带 `deleted[]`/`remaining[]`，文本模式也列出两个清单。
+    判定口径固定为**文件系统事实**：只有验证为完全消失的子树进 `deleted`，
+    部分删除（哪怕只剩空目录）一律进 `remaining`，绝不静默半删。
+    理由：让三棵树一起回滚需要把内容暂存再恢复，成本远高于收益；逐子树
+    结果已足以让用户/agent 知道哪棵需要修权限后重试。代价：失败后实例树
+    可能处于**半删状态**（例如 `data/app`、`data/storage` 已删而 `cache`
+    尚存），引擎不做自动回滚；用户需按 `remaining[]` 修复权限后重跑
+    `--fresh`，但**已删除的子树不会因重跑而恢复**（它们本就是要清空的
+    应用数据）。成功路径行为不变：仍只清这三项，`data/bundles`、
+    `persist.para`、`files`、`mnt` 与外部存储不动。
 
 ### 18.2 仍未决
 

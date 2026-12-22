@@ -71,7 +71,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 108 个：92 单元 + 16 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 114 个：95 单元 + 19 CLI 黑盒契约）+ `p1.sh` |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
 | OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并执行 bootstrap | 已实现（依赖本地镜像 sysroot） | `p3.sh` |
@@ -106,7 +106,7 @@ conf；config-only/dry-run 走 print-only）；`p1.sh` 的 held-lock 用例
 
 ```bash
 tests/integration/run-all.sh       # cargo test + engine/boot selftest + P1/P2 + P3
-cargo test                         # workspace 测试（108 个）
+cargo test                         # workspace 测试（114 个）
 native/engine/selftest.sh          # 配置/实例/param/锁
 node arkts/bootstrap/selftest.js   # SA 表/占位 id/消息净化（run-all 已包含）
 tests/integration/p1.sh            # P1/P2 验收
@@ -228,7 +228,7 @@ engine 的受控致命路径（usage/conf/lock/socket/abc 预检等）都会发
 `HAPSIM-ENGINE-START-FAILED ... reason=<token>` 并写 fd 3 状态行，exit 2
 的归因要看 `reason` 而不是只看退出码；CLI 侧 fail-fast（未知选项、profile
 错误、engine 找不到、显式 `--instance` 指向存活实例等）发生在 spawn 之前，
-形状是 `--json` 的 `error.code`（`usage|io|profile|profiles-missing|profiles-unreadable|config|unsupported`），
+形状是 `--json` 的 `error.code`（`usage|io|profile|profiles-missing|profiles-unreadable|config|unsupported|data-root-not-dedicated|fresh-partial`），
 没有 engine 事件。exit 2 内部按 `runtime` 分三类：`stub`（host 无运行时）、
 `none`（选定运行时之前的 conf/usage/lock/socket 失败）、`arkvm`（abc 预检
 失败），详见 DESIGN §7.13“三类 exit 2 的区分”。用 `--engine` 可指向
@@ -358,7 +358,9 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
   只告警，不改变成功判定与退出码。
 - 失败时 `--json` 也是恰好一个文档：
   `{"schemaVersion":1,"error":{"code":"...","message":"..."}}`，`code` 为
-  `usage|io|profile|profiles-missing|profiles-unreadable|config|unsupported` 之一（都 exit 2）。
+  `usage|io|profile|profiles-missing|profiles-unreadable|config|unsupported|data-root-not-dedicated|fresh-partial`
+  之一（都 exit 2）。后两者另带 `reason`；`fresh-partial` 还带
+  `deleted[]`/`remaining[]`（见 `--fresh` 的范围与 DESIGN §7.13）。
 - 单行事件上限 64 KiB、engine stdout 总捕获上限 8 MiB；触顶时发
   `HAPSIM-EVENT-TRUNCATED stream=stdout limit=line|total cap=<n>`。
   总捕获上限只停止**存储**，不停止 tee：之后的事件仍逐行送达。截断行
@@ -420,6 +422,23 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
 执行，CLI 不做 check-then-delete：若实例仍存活，engine 在删除前就以
 exit 2 退出，活实例的数据不会被清掉。清理后 engine 会重建 `data/app`、
 `data/storage/el1/bundle`、`data/storage/el2/base` 与 `cache`。
+
+删除**不是原子事务**（DESIGN §18.1 第 15 项）：三个子树逐个尝试、逐个
+记录，判定以文件系统为准——只有**验证为完全消失**的子树算“已删”，部分
+删除（哪怕只剩空目录）算“未删”。任一失败就不建目录树、不启动 bootstrap，
+exit 2、`reason=fresh-partial`；fd 3 状态行与 START-FAILED 事件追加
+`freshDeleted`/`freshRemaining`/`freshDetail`。`--json` 时 stdout 是一个
+错误文档（不是 run 文档）：
+
+```json
+{"schemaVersion": 1, "error": {"code": "fresh-partial", "reason": "fresh-partial",
+ "message": "fresh reset incomplete: deleted [data/app,data/storage] remaining [cache]; cache: permission-denied",
+ "deleted": ["data/app", "data/storage"], "remaining": ["cache"]}}
+```
+
+文本模式在 stderr 打印同样的两个清单。修好权限后重跑 `--fresh` 会清掉
+`remaining[]` 里的子树；已删除的子树不会恢复（它们本就是应用数据）。
+成功路径行为不变，状态行与成功 JSON 都不出现 `fresh-partial` 或清单键。
 `storage/emulated/0` 与 `data/storage` 是 P3 新建的真实目录；`files/`
 与 `mnt/expand/` 只创建、不写入、没有挂载/映射实现；`data/log` 与
 `storage/self/primary` 是 P4+ 目标。`persist.para` 不由 engine 创建：
@@ -528,7 +547,7 @@ RenderService/EGL/GPU；`selftest.sh` 校验 PNG 尺寸、颜色与文字像素�
   `p3.sh` 需要本机已提取的镜像 sysroot 才会运行，否则 `run-all.sh` 打印
   `P3 integration SKIPPED`。
 
-`tests/integration/run-all.sh` 一条命令跑完：`cargo test`（108 个）、
+`tests/integration/run-all.sh` 一条命令跑完：`cargo test`（114 个）、
 engine selftest、bootstrap selftest（node 不存在时 exit 2）、P1/P2 与
 （镜像 sysroot 存在时的）P3 集成测试。脚本用 bash `set -o pipefail`：
 任一子测试失败会立即停止，不会在失败后仍打印 OK。缺镜像 sysroot 时 P3

@@ -190,6 +190,30 @@ pub struct Outcome {
     pub bootstrap_only: bool,
     /// Engine failure token (`abc-missing`, `config-error`, ...), if any.
     pub failure_reason: Option<String>,
+    /// `--fresh` subtrees the engine verifiably deleted, in engine order.
+    /// Empty unless a reset failed and reported its per-subtree result.
+    pub fresh_deleted: Vec<String>,
+    /// `--fresh` subtrees that were not fully removed (a partial delete is
+    /// still `remaining`, never `deleted`).
+    pub fresh_remaining: Vec<String>,
+    /// `(subtree, errno-token)` for each remaining subtree, e.g.
+    /// `("cache", "permission-denied")`.  The token is diagnostic only; the
+    /// engine writes the full path and strerror text to stderr.
+    pub fresh_detail: Vec<(String, String)>,
+}
+
+/// The subtrees `--fresh` may name.  The set is closed so a spoofed status
+/// line cannot inject arbitrary strings into the `--json` error document.
+const FRESH_SUBTREES: [&str; 3] = ["data/app", "data/storage", "cache"];
+
+/// Per-subtree `--fresh` result carried as optional keys on the fd 3 status
+/// line (DESIGN §7.13).  Kept out of `Status`'s required fields so an engine
+/// that does not emit them (or an old consumer) is unaffected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FreshReport {
+    deleted: Vec<String>,
+    remaining: Vec<String>,
+    detail: Vec<(String, String)>,
 }
 
 /// Terminal status the engine wrote to fd 3 (preferred) or that was recovered
@@ -200,6 +224,7 @@ struct Status {
     app_started: bool,
     bootstrap_only: bool,
     reason: Option<String>,
+    fresh: Option<FreshReport>,
 }
 
 /// What the private fd 3 channel told us.  The three cases are deliberately
@@ -219,6 +244,7 @@ fn unknown_status() -> Status {
         app_started: false,
         bootstrap_only: false,
         reason: None,
+        fresh: None,
     }
 }
 
@@ -291,6 +317,7 @@ pub fn execute(
                 app_started: false,
                 bootstrap_only: false,
                 reason: None,
+                fresh: None,
             },
         ),
         Mode::Launch => {
@@ -329,6 +356,10 @@ pub fn execute(
             (run.code, run.stdout, status)
         }
     };
+    let (fresh_deleted, fresh_remaining, fresh_detail) = match status.fresh {
+        Some(report) => (report.deleted, report.remaining, report.detail),
+        None => (Vec::new(), Vec::new(), Vec::new()),
+    };
     Ok(Outcome {
         mode,
         plan,
@@ -341,6 +372,9 @@ pub fn execute(
         app_started: status.app_started,
         bootstrap_only: status.bootstrap_only,
         failure_reason: status.reason,
+        fresh_deleted,
+        fresh_remaining,
+        fresh_detail,
     })
 }
 
@@ -471,11 +505,52 @@ fn valid_reason(token: &str) -> bool {
 /// else (e.g. app-controlled `runtime=evil`) fails the whole parse and yields
 /// an explicit unknown status.  `appStarted=true` with `bootstrapOnly=true` is
 /// a contradiction: the CLI normalizes it to unknown/false here.
+/// Parse one `freshDeleted=`/`freshRemaining=` value: comma-separated subtree
+/// names, or `-` for "none".  Unknown names, duplicates and empty items are a
+/// parse failure, never a silently dropped entry.
+fn parse_fresh_list(value: &str) -> Option<Vec<String>> {
+    if value == "-" {
+        return Some(Vec::new());
+    }
+    let mut out: Vec<String> = Vec::new();
+    for item in value.split(',') {
+        if !FRESH_SUBTREES.contains(&item) || out.iter().any(|seen| seen == item) {
+            return None;
+        }
+        out.push(item.to_string());
+    }
+    Some(out)
+}
+
+/// `freshDetail=` is `name:token[,name:token...]`, or `-`.  A detail must name
+/// a subtree that is also in `remaining`; unknown names or malformed tokens
+/// fail the parse.
+fn parse_fresh_detail(value: &str, remaining: &[String]) -> Option<Vec<(String, String)>> {
+    if value == "-" {
+        return Some(Vec::new());
+    }
+    let mut out: Vec<(String, String)> = Vec::new();
+    for item in value.split(',') {
+        let (name, token) = item.split_once(':')?;
+        if !remaining.iter().any(|seen| seen == name) || !valid_reason(token) {
+            return None;
+        }
+        if out.iter().any(|(seen, _)| seen == name) {
+            return None;
+        }
+        out.push((name.to_string(), token.to_string()));
+    }
+    Some(out)
+}
+
 fn parse_status(text: &str) -> Option<Status> {
     let mut runtime = None;
     let mut app_started = None;
     let mut bootstrap_only = None;
     let mut reason = None;
+    let mut fresh_deleted = None;
+    let mut fresh_remaining = None;
+    let mut fresh_detail = None;
     for token in text.split_whitespace() {
         if let Some(value) = token.strip_prefix("runtime=") {
             runtime = Some(value);
@@ -485,7 +560,15 @@ fn parse_status(text: &str) -> Option<Status> {
             bootstrap_only = Some(value);
         } else if let Some(value) = token.strip_prefix("reason=") {
             reason = Some(value);
+        } else if let Some(value) = token.strip_prefix("freshDeleted=") {
+            fresh_deleted = Some(value);
+        } else if let Some(value) = token.strip_prefix("freshRemaining=") {
+            fresh_remaining = Some(value);
+        } else if let Some(value) = token.strip_prefix("freshDetail=") {
+            fresh_detail = Some(value);
         }
+        // Anything else is an unknown key: ignored, so older/newer engines and
+        // consumers stay compatible in both directions.
     }
     let runtime = runtime?;
     if !matches!(runtime, "stub" | "arkvm" | "none") {
@@ -501,11 +584,34 @@ fn parse_status(text: &str) -> Option<Status> {
             return None;
         }
     }
+    // The two lists travel together: a line naming only one cannot describe a
+    // reset honestly and is rejected as a whole, like every other bad token.
+    let fresh = match (fresh_deleted, fresh_remaining) {
+        (None, None) => None,
+        (Some(deleted), Some(remaining)) => {
+            let deleted = parse_fresh_list(deleted)?;
+            let remaining = parse_fresh_list(remaining)?;
+            if deleted.iter().any(|name| remaining.contains(name)) {
+                return None;
+            }
+            let detail = match fresh_detail {
+                Some(value) => parse_fresh_detail(value, &remaining)?,
+                None => Vec::new(),
+            };
+            Some(FreshReport {
+                deleted,
+                remaining,
+                detail,
+            })
+        }
+        _ => return None,
+    };
     Some(Status {
         runtime: runtime.to_string(),
         app_started,
         bootstrap_only,
         reason: reason.map(str::to_string),
+        fresh,
     })
 }
 
@@ -1231,6 +1337,82 @@ mod tests {
             execute(plan, &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
         assert_eq!(outcome.exit_code, 0);
         assert!(marker.is_file());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn fresh_partial_report_is_parsed_from_fd3() {
+        let root = std::env::temp_dir().join(format!("hapsim-run-freshpart-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let engine = script(
+            &root,
+            "engine-fresh-partial",
+            r"printf 'status runtime=none appStarted=false bootstrapOnly=false reason=fresh-partial freshDeleted=data/app,data/storage freshRemaining=cache freshDetail=cache:permission-denied\n' >&3
+exit 2",
+        );
+        let outcome =
+            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+        assert_eq!(outcome.exit_code, 2, "the engine's code is forwarded");
+        assert_eq!(outcome.failure_reason.as_deref(), Some("fresh-partial"));
+        assert_eq!(outcome.fresh_deleted, ["data/app", "data/storage"]);
+        assert_eq!(outcome.fresh_remaining, ["cache"]);
+        assert_eq!(
+            outcome.fresh_detail,
+            [("cache".to_string(), "permission-denied".to_string())]
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn fresh_lists_reject_unknown_overlapping_or_lopsided_names() {
+        let cases = [
+            // A name outside the closed subtree set must not reach JSON.
+            "freshDeleted=data/app,../etc freshRemaining=cache",
+            // A subtree cannot be both gone and remaining.
+            "freshDeleted=cache freshRemaining=cache",
+            // One list without the other cannot describe the reset.
+            "freshDeleted=data/app",
+        ];
+        for (i, tokens) in cases.iter().enumerate() {
+            let root = std::env::temp_dir().join(format!(
+                "hapsim-run-freshbad{i}-{}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&root).unwrap();
+            let engine = script(
+                &root,
+                &format!("engine-fresh-bad-{i}"),
+                &format!(
+                    "printf 'status runtime=none appStarted=false bootstrapOnly=false reason=fresh-partial {tokens}\\n' >&3\nexit 2"
+                ),
+            );
+            let outcome =
+                execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off)
+                    .unwrap();
+            assert_eq!(outcome.runtime, "unknown", "case {i} must be invalid");
+            assert!(outcome.fresh_deleted.is_empty(), "case {i}");
+            assert!(outcome.fresh_remaining.is_empty(), "case {i}");
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+    }
+
+    #[test]
+    fn unknown_fd3_keys_stay_ignored() {
+        let root = std::env::temp_dir().join(format!("hapsim-run-unknownkey-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        // Backward compatibility: a future engine key must not invalidate a
+        // status line an older CLI already knows how to read.
+        let engine = script(
+            &root,
+            "engine-unknown-key",
+            r"printf 'status runtime=stub appStarted=false bootstrapOnly=true reason=runtime-stub futureKey=value\n' >&3
+exit 2",
+        );
+        let outcome =
+            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+        assert_eq!(outcome.runtime, "stub");
+        assert_eq!(outcome.failure_reason.as_deref(), Some("runtime-stub"));
+        assert!(outcome.fresh_deleted.is_empty());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -301,5 +301,94 @@ if grep -q 'HAPSIM-BOOTSTRAP-OK' "$run_stdout"; then
 fi
 echo "ok: healthy pending path stays verified; Execute=false fails"
 
+# --fresh: not atomic, but never silently half-deleted.  Each subtree is
+# reported on the fd 3 status line; a subtree counts as deleted only when it
+# is verifiably gone, and any failure refuses to start the bootstrap.
+instance=$tmp/run/selftest
+mkdir -p "$instance/data/app/fresh-marker" "$instance/data/bundles" \
+    "$instance/data/storage/el1/bundle"
+touch "$instance/data/app/fresh-marker/keep" \
+    "$instance/data/bundles/installed.hap" \
+    "$instance/data/storage/el1/bundle/keep"
+persist_before=$(cat "$instance/data/param/persist.para")
+run_runtime freshok "$tmp/live-ok.conf" --bundle com.example --headless --fresh
+[ "$run_code" -eq 0 ] || {
+    cat "$run_stderr" >&2
+    fail "fresh success: expected exit 0, got $run_code"
+}
+grep -qx 'status runtime=arkvm appStarted=false bootstrapOnly=true reason=ok' \
+    "$run_status" || {
+    cat "$run_status" >&2
+    fail "fresh success: unexpected fd 3 status"
+}
+[ ! -e "$instance/data/app/fresh-marker" ] || fail "fresh kept data/app content"
+[ ! -e "$instance/data/storage/el1/bundle/keep" ] \
+    || fail "fresh kept data/storage content"
+[ -e "$instance/data/bundles/installed.hap" ] \
+    || fail "fresh deleted data/bundles"
+[ "$(cat "$instance/data/param/persist.para")" = "$persist_before" ] \
+    || fail "fresh corrupted persist.para"
+for sub in data/app data/storage/el1/bundle data/storage/el2/base cache; do
+    [ -d "$instance/$sub" ] || fail "fresh did not recreate $sub"
+done
+echo "ok: fresh success clears the three subtrees and keeps bundles/persist"
+
+# Make `cache` undeletable for the current user: its children cannot be
+# unlinked and the directory itself cannot be removed.  The engine must delete
+# data/app and data/storage, report cache as remaining (a partial delete is
+# still remaining), exit 2 with reason=fresh-partial, and start nothing.
+if [ "$(id -u)" -eq 0 ]; then
+    echo "SKIPPED: fresh partial delete (root ignores directory mode bits)" >&2
+else
+    mkdir -p "$instance/cache/partial/sub"
+    touch "$instance/cache/partial/sub/keep"
+    chmod 0555 "$instance/cache"
+    run_runtime freshpartial "$tmp/live-ok.conf" --bundle com.example \
+        --headless --fresh
+    chmod 0755 "$instance/cache"
+    if [ "$run_code" -ne 2 ]; then
+        cat "$run_stderr" >&2
+        fail "fresh partial: expected exit 2, got $run_code"
+    fi
+    grep -qx 'status runtime=none appStarted=false bootstrapOnly=false reason=fresh-partial freshDeleted=data/app,data/storage freshRemaining=cache freshDetail=cache:permission-denied' \
+        "$run_status" || {
+        cat "$run_status" >&2
+        fail "fresh partial: fd 3 did not report both lists"
+    }
+    if grep -q 'HAPSIM-ENGINE-READY\|HAPSIM-BOOTSTRAP-OK' "$run_stdout"; then
+        fail "fresh partial: the bootstrap ran despite a failed reset"
+    fi
+    grep -q 'reason=fresh-partial' "$run_stdout" \
+        || fail "fresh partial: no START-FAILED event"
+    if grep -q 'reason=ok' "$run_status"; then
+        fail "fresh partial: fd 3 still claimed ok"
+    fi
+    # The criterion is the filesystem: cache lost content (partial delete) but
+    # is not gone, so it must not appear in deleted.
+    [ ! -e "$instance/cache/partial/sub/keep" ] \
+        || fail "fresh partial: the writable child was not removed"
+    [ -d "$instance/cache/partial" ] \
+        || fail "fresh partial: cache was fully deleted despite the mode"
+    [ ! -e "$instance/data/app" ] || fail "fresh partial: data/app survived"
+    [ ! -e "$instance/data/storage" ] || fail "fresh partial: data/storage survived"
+    [ -e "$instance/data/bundles/installed.hap" ] \
+        || fail "fresh partial: unrelated data/bundles was deleted"
+    [ "$(cat "$instance/data/param/persist.para")" = "$persist_before" ] \
+        || fail "fresh partial: unrelated persist.para was touched"
+    # Retry after fixing the permissions: the leftover subtree is cleared.
+    run_runtime freshretry "$tmp/live-ok.conf" --bundle com.example \
+        --headless --fresh
+    [ "$run_code" -eq 0 ] || {
+        cat "$run_stderr" >&2
+        fail "fresh retry: expected exit 0, got $run_code"
+    }
+    grep -qx 'status runtime=arkvm appStarted=false bootstrapOnly=true reason=ok' \
+        "$run_status" || fail "fresh retry: unexpected fd 3 status"
+    [ -z "$(ls -A "$instance/cache")" ] || fail "fresh retry: cache not cleared"
+    [ "$(stat -c %a "$instance/cache")" = 700 ] \
+        || fail "fresh retry: recreated cache is not 0700"
+    echo "ok: fresh partial delete is reported and retry clears the rest"
+fi
+
 [ "$status" -eq 0 ] && echo "HAPSIM-ENGINE-SELFTEST-OK"
 exit "$status"

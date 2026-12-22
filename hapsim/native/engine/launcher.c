@@ -74,6 +74,27 @@ typedef struct {
 static EngineStatus g_status = {"none", 0, 0, "engine-error"};
 static int g_status_fd = -1;
 
+/* --fresh is not atomic (DESIGN §18.1): the three subtrees are attempted and
+ * reported independently.  The report is attached to the fd 3 status line only
+ * when the reset failed, so the success line stays byte-identical to the
+ * pre-existing contract.  Old consumers tokenize `key=value` pairs and ignore
+ * keys they do not know. */
+#define FRESH_SUBTREES 3
+
+static const char *const g_fresh_names[FRESH_SUBTREES] = {
+    "data/app",
+    "data/storage",
+    "cache",
+};
+
+typedef struct {
+    int attempted;                   /* a --fresh reset ran and failed */
+    int ok[FRESH_SUBTREES];          /* subtree is verifiably gone */
+    char detail[FRESH_SUBTREES][64]; /* errno token, or "still-present" */
+} FreshReport;
+
+static FreshReport g_fresh;
+
 static void status_open(void)
 {
     struct stat st;
@@ -87,20 +108,82 @@ static void status_open(void)
     g_status_fd = STATUS_FD;
 }
 
+/* One --fresh list as a comma-separated, space-free value.  "-" means "none":
+ * an empty value would be indistinguishable from a missing key once the line
+ * is split on whitespace. */
+static void fresh_list(char *buf, size_t cap, int ok)
+{
+    size_t off = 0;
+    int any = 0;
+    if (cap == 0)
+        return;
+    buf[0] = '\0';
+    for (int i = 0; i < FRESH_SUBTREES; i++) {
+        if (g_fresh.ok[i] != ok)
+            continue;
+        int n = snprintf(buf + off, cap - off, "%s%s", any ? "," : "",
+                         g_fresh_names[i]);
+        if (n < 0 || (size_t)n >= cap - off)
+            break;
+        off += (size_t)n;
+        any = 1;
+    }
+    if (!any)
+        snprintf(buf, cap, "-");
+}
+
+/* `name:errno-token` entries for the subtrees that did not go away. */
+static void fresh_detail_list(char *buf, size_t cap)
+{
+    size_t off = 0;
+    int any = 0;
+    if (cap == 0)
+        return;
+    buf[0] = '\0';
+    for (int i = 0; i < FRESH_SUBTREES; i++) {
+        if (g_fresh.ok[i])
+            continue;
+        int n = snprintf(buf + off, cap - off, "%s%s:%s", any ? "," : "",
+                         g_fresh_names[i], g_fresh.detail[i]);
+        if (n < 0 || (size_t)n >= cap - off)
+            break;
+        off += (size_t)n;
+        any = 1;
+    }
+    if (!any)
+        snprintf(buf, cap, "-");
+}
+
 static void status_emit(void)
 {
     int fd = g_status_fd;
     if (fd < 0)
         return;
     g_status_fd = -1; /* exactly one line */
-    char line[256];
+    char line[1024];
     int n = snprintf(line, sizeof(line),
-                     "status runtime=%s appStarted=%s bootstrapOnly=%s reason=%s\n",
+                     "status runtime=%s appStarted=%s bootstrapOnly=%s reason=%s",
                      g_status.runtime, g_status.app_started ? "true" : "false",
                      g_status.bootstrap_only ? "true" : "false", g_status.reason);
+    if (n > 0 && g_fresh.attempted && (size_t)n < sizeof(line)) {
+        char deleted[128], remaining[128], detail[256];
+        fresh_list(deleted, sizeof(deleted), 1);
+        fresh_list(remaining, sizeof(remaining), 0);
+        fresh_detail_list(detail, sizeof(detail));
+        n += snprintf(line + n, sizeof(line) - (size_t)n,
+                      " freshDeleted=%s freshRemaining=%s freshDetail=%s", deleted,
+                      remaining, detail);
+    }
     if (n <= 0)
         return;
     size_t len = (size_t)n < sizeof(line) ? (size_t)n : sizeof(line) - 1;
+    /* Always terminate the single status line, even after truncation. */
+    if (len > 0 && line[len - 1] != '\n') {
+        if (len < sizeof(line) - 1)
+            line[len++] = '\n';
+        else
+            line[len - 1] = '\n';
+    }
     size_t off = 0;
     while (off < len) {
         ssize_t wrote = write(fd, line + off, len - off);
@@ -120,19 +203,32 @@ static void event_start_failed(void)
 {
     const char *app = "false";
     const char *boot = g_status.bootstrap_only ? "true" : "false";
+    /* A failed --fresh carries the same per-subtree report as the fd 3 line,
+     * so an event-only consumer sees the partial state too. */
+    char fresh[1024];
+    fresh[0] = '\0';
+    if (g_fresh.attempted) {
+        char deleted[128], remaining[128], detail[256];
+        fresh_list(deleted, sizeof(deleted), 1);
+        fresh_list(remaining, sizeof(remaining), 0);
+        fresh_detail_list(detail, sizeof(detail));
+        snprintf(fresh, sizeof(fresh),
+                 " freshDeleted=%s freshRemaining=%s freshDetail=%s", deleted,
+                 remaining, detail);
+    }
     if (g_instance != NULL && g_instance_dir != NULL) {
         printf("HAPSIM-ENGINE-START-FAILED instance=%s dir=%s params=%zu runtime=%s "
-               "appStarted=%s bootstrapOnly=%s reason=%s\n",
+               "appStarted=%s bootstrapOnly=%s reason=%s%s\n",
                g_instance, g_instance_dir, g_param_count, g_status.runtime, app, boot,
-               g_status.reason);
+               g_status.reason, fresh);
     } else if (g_instance != NULL) {
         printf("HAPSIM-ENGINE-START-FAILED instance=%s runtime=%s appStarted=%s "
-               "bootstrapOnly=%s reason=%s\n",
-               g_instance, g_status.runtime, app, boot, g_status.reason);
+               "bootstrapOnly=%s reason=%s%s\n",
+               g_instance, g_status.runtime, app, boot, g_status.reason, fresh);
     } else {
         printf("HAPSIM-ENGINE-START-FAILED runtime=%s appStarted=%s bootstrapOnly=%s "
-               "reason=%s\n",
-               g_status.runtime, app, boot, g_status.reason);
+               "reason=%s%s\n",
+               g_status.runtime, app, boot, g_status.reason, fresh);
     }
     fflush(stdout);
 }
@@ -444,46 +540,127 @@ static int bind_control_socket(const char *dir)
     return fd;
 }
 
-/* Remove a file or directory tree.  Missing paths are fine. */
-static void remove_tree(const char *path)
+/* "Permission denied" -> "permission-denied": the fd 3 line is split on
+ * whitespace, so a strerror() string cannot travel in it verbatim. */
+static void errno_token(int err, char *buf, size_t cap)
+{
+    const char *msg = strerror(err);
+    size_t off = 0;
+    if (cap == 0)
+        return;
+    for (size_t i = 0; msg[i] != '\0' && off + 1 < cap; i++) {
+        unsigned char c = (unsigned char)msg[i];
+        if (isalnum(c)) {
+            buf[off++] = (char)tolower(c);
+        } else if (off > 0 && buf[off - 1] != '-') {
+            buf[off++] = '-';
+        }
+    }
+    while (off > 0 && buf[off - 1] == '-')
+        off--;
+    buf[off] = '\0';
+    if (buf[0] == '\0')
+        snprintf(buf, cap, "error");
+}
+
+/* Remove a file or directory tree.  Missing paths are fine.  Returns 0 when
+ * the whole subtree is gone, otherwise the first errno that blocked it and
+ * sets *failed_path (malloc'ed) to the offending path.  Failures are returned,
+ * not fatal: --fresh reports them subtree by subtree. */
+static int remove_tree(const char *path, char **failed_path)
 {
     struct stat st;
     if (lstat(path, &st) != 0) {
         if (errno == ENOENT)
-            return;
-        hapsim_die_reason("internal-error", "lstat %s: %s", path, strerror(errno));
+            return 0;
+        int err = errno;
+        *failed_path = xstrdup(path);
+        return err;
     }
     if (!S_ISDIR(st.st_mode)) {
-        if (unlink(path) != 0 && errno != ENOENT)
-            hapsim_die_reason("internal-error", "unlink %s: %s", path, strerror(errno));
-        return;
+        if (unlink(path) != 0 && errno != ENOENT) {
+            int err = errno;
+            *failed_path = xstrdup(path);
+            return err;
+        }
+        return 0;
     }
     DIR *d = opendir(path);
-    if (d == NULL)
-        hapsim_die_reason("internal-error", "opendir %s: %s", path, strerror(errno));
+    if (d == NULL) {
+        int err = errno;
+        *failed_path = xstrdup(path);
+        return err;
+    }
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL) {
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
             continue;
         char *child = join_path(path, ent->d_name);
-        remove_tree(child);
+        int err = remove_tree(child, failed_path);
         free(child);
+        if (err != 0) {
+            closedir(d);
+            return err;
+        }
     }
     closedir(d);
-    if (rmdir(path) != 0 && errno != ENOENT)
-        hapsim_die_reason("internal-error", "rmdir %s: %s", path, strerror(errno));
+    if (rmdir(path) != 0 && errno != ENOENT) {
+        int err = errno;
+        *failed_path = xstrdup(path);
+        return err;
+    }
+    return 0;
 }
 
 /* --fresh: clear application data only; bundles, the param store and the
- * instance lock/socket machinery survive.  Call only while holding the lock. */
-static void reset_app_data(const char *dir)
+ * instance lock/socket machinery survive.  Call only while holding the lock.
+ *
+ * Not atomic (DESIGN §18.1 item 15): every subtree is attempted and reported
+ * independently.  The criterion is the filesystem, not remove_tree's first
+ * error: a subtree counts as deleted only when it is verifiably gone; a
+ * partial delete (even a mostly-successful one) stays in `remaining`.  Returns
+ * 0 only when all three are gone. */
+static int reset_app_data(const char *dir)
 {
-    static const char *subdirs[] = {"data/app", "data/storage", "cache"};
-    for (size_t i = 0; i < sizeof(subdirs) / sizeof(subdirs[0]); i++) {
-        char *p = join_path(dir, subdirs[i]);
-        remove_tree(p);
+    int all_ok = 1;
+    for (int i = 0; i < FRESH_SUBTREES; i++) {
+        char *p = join_path(dir, g_fresh_names[i]);
+        char *failed = NULL;
+        int err = remove_tree(p, &failed);
+        struct stat st;
+        int ok;
+        if (lstat(p, &st) != 0) {
+            ok = (errno == ENOENT);
+            if (!ok && err == 0)
+                err = errno;
+        } else {
+            ok = 0;
+        }
+        g_fresh.ok[i] = ok;
+        if (ok) {
+            free(failed);
+            free(p);
+            continue;
+        }
+        all_ok = 0;
+        if (err == 0) {
+            snprintf(g_fresh.detail[i], sizeof(g_fresh.detail[i]), "still-present");
+        } else {
+            errno_token(err, g_fresh.detail[i], sizeof(g_fresh.detail[i]));
+        }
+        fprintf(stderr, "engine: fresh-partial: remaining %s: %s (%s)\n",
+                g_fresh_names[i], failed != NULL ? failed : p, g_fresh.detail[i]);
+        free(failed);
         free(p);
     }
+    if (!all_ok) {
+        char deleted[128];
+        g_fresh.attempted = 1;
+        fresh_list(deleted, sizeof(deleted), 1);
+        fprintf(stderr, "engine: fresh-partial: deleted %s\n", deleted);
+        fprintf(stderr, "engine: fresh-partial: bootstrap not started\n");
+    }
+    return all_ok ? 0 : 1;
 }
 
 /* Merge the parameter layers in DESIGN §7.10 order into `params`:
@@ -552,8 +729,10 @@ static void create_instance(const char *root, const char *instance, ParamMap *pa
     /* Lock before touching any app data: --fresh must never delete a live
      * instance's data.  The lock fd lives for the process lifetime. */
     acquire_lock(dir);
-    if (fresh)
-        reset_app_data(dir);
+    /* A partially failed reset must not start anything: the tree may be half
+     * deleted, so report deleted/remaining and refuse the bootstrap. */
+    if (fresh && reset_app_data(dir) != 0)
+        status_fail("fresh-partial", 2);
 
     static const char *subdirs[] = {
         "cache", "files", "data/param", "data/app", "data/bundles",

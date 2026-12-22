@@ -57,6 +57,34 @@ fn error_json(err: &Error) -> Json {
             Json::Str(path.display().to_string()),
         );
     }
+    // A --fresh reset that could not finish is not atomic: the document names
+    // exactly which subtrees are gone and which remain (DESIGN §7.13).
+    if let Error::FreshPartial {
+        message,
+        deleted,
+        remaining,
+        ..
+    } = err
+    {
+        error.insert(
+            "reason".to_string(),
+            Json::Str("fresh-partial".to_string()),
+        );
+        error.insert("message".to_string(), Json::Str(message.clone()));
+        error.insert(
+            "deleted".to_string(),
+            Json::Arr(deleted.iter().map(|name| Json::Str(name.clone())).collect()),
+        );
+        error.insert(
+            "remaining".to_string(),
+            Json::Arr(
+                remaining
+                    .iter()
+                    .map(|name| Json::Str(name.clone()))
+                    .collect(),
+            ),
+        );
+    }
     let mut root = std::collections::BTreeMap::new();
     root.insert("schemaVersion".to_string(), Json::Num(1.0));
     root.insert("error".to_string(), Json::Obj(error));
@@ -113,7 +141,9 @@ RUN OPTIONS
   --ability NAME        entry UIAbility (default module mainElement)
   --hap FILE            P4 only; rejected (exit 2) until HAP preflight exists
   --instance NAME       data sandbox ~/.hapsim/run/NAME
-  --fresh               clear app data (data/app, data/storage, cache)
+  --fresh               clear app data (data/app, data/storage, cache); a
+                        failure lists deleted/remaining subtrees and exits
+                        non-zero
   --data-root DIR       override ~/.hapsim (must be a dedicated directory)
   --host DIR            host pack root (var.H); default $HAPSIM_HOST or ./host
   --sysroot DIR         image root (var.SYSROOT); default $HAPSIM_SYSROOT or ./sysroot
@@ -736,6 +766,22 @@ fn run_cmd(args: &[String]) -> Result<u8> {
     };
     let outcome = hapsim_run::execute(plan, &paths, mode, events)?;
 
+    // A failed --fresh is reported as an error document (not the run document)
+    // so `deleted[]`/`remaining[]` sit in the documented `error` object.  The
+    // engine's exit code is forwarded unchanged, and the usual `HAPSIM-RUN
+    // exit` token is still emitted first.
+    let fresh_error = fresh_partial_error(&outcome);
+    if fresh_error.is_some() && mode == hapsim_run::Mode::Launch {
+        if parsed.json {
+            eprintln!("{}", run_exit_line(&outcome));
+        } else {
+            println!("{}", run_exit_line(&outcome));
+        }
+    }
+    if let Some(err) = fresh_error {
+        return Err(err);
+    }
+
     if parsed.json {
         // Events were teed to stderr as they arrived; stdout is only the doc.
         // The exit event is part of the agent contract (DESIGN §7.13), so
@@ -808,6 +854,39 @@ fn reported_failure_reason(outcome: &hapsim_run::Outcome) -> Option<&str> {
         .failure_reason
         .as_deref()
         .filter(|reason| !matches!(*reason, "ok" | "config-check"))
+}
+
+/// A `--fresh` reset that did not fully finish becomes an `error` document:
+/// non-atomic, but never silently half-deleted.  The engine's per-subtree
+/// report is carried verbatim; `exit_code` is the engine's own.
+fn fresh_partial_error(outcome: &hapsim_run::Outcome) -> Option<Error> {
+    if outcome.failure_reason.as_deref() != Some("fresh-partial") {
+        return None;
+    }
+    let list = |names: &[String]| -> String {
+        if names.is_empty() {
+            "none".to_string()
+        } else {
+            names.join(",")
+        }
+    };
+    let mut message = format!(
+        "fresh reset incomplete: deleted [{}] remaining [{}]",
+        list(&outcome.fresh_deleted),
+        list(&outcome.fresh_remaining)
+    );
+    for (name, why) in &outcome.fresh_detail {
+        message.push_str(&format!("; {name}: {why}"));
+    }
+    if outcome.fresh_deleted.is_empty() && outcome.fresh_remaining.is_empty() {
+        message.push_str("; the engine reported no per-subtree result");
+    }
+    Some(Error::fresh_partial(
+        outcome.exit_code,
+        message,
+        outcome.fresh_deleted.clone(),
+        outcome.fresh_remaining.clone(),
+    ))
 }
 
 fn run_exit_line(outcome: &hapsim_run::Outcome) -> String {

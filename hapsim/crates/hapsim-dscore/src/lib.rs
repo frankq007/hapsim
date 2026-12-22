@@ -26,6 +26,15 @@ pub enum Error {
     /// any mkdir, chmod or file write: the directory belongs to the user (or
     /// someone else) and must never be tightened or populated.
     DataRootNotDedicated { path: PathBuf, detail: String },
+    /// `--fresh` could not fully clear its subtrees.  The reset is not atomic:
+    /// the engine reports what is verifiably gone and what remains, and
+    /// refuses to start the bootstrap.  `exit_code` is the engine's own.
+    FreshPartial {
+        exit_code: i32,
+        message: String,
+        deleted: Vec<String>,
+        remaining: Vec<String>,
+    },
 }
 
 impl Error {
@@ -60,6 +69,20 @@ impl Error {
         }
     }
 
+    pub fn fresh_partial(
+        exit_code: i32,
+        message: impl Into<String>,
+        deleted: Vec<String>,
+        remaining: Vec<String>,
+    ) -> Self {
+        Error::FreshPartial {
+            exit_code,
+            message: message.into(),
+            deleted,
+            remaining,
+        }
+    }
+
     pub fn io(path: impl Into<PathBuf>, source: io::Error) -> Self {
         Error::Io {
             path: path.into(),
@@ -78,6 +101,7 @@ impl Error {
             Error::Config(_) => "config",
             Error::Unsupported(_) => "unsupported",
             Error::DataRootNotDedicated { .. } => "data-root-not-dedicated",
+            Error::FreshPartial { .. } => "fresh-partial",
         }
     }
 
@@ -89,6 +113,9 @@ impl Error {
             Error::ProfilesMissing(_) | Error::ProfilesUnreadable(_) => 2,
             Error::Unsupported(_) => 2,
             Error::DataRootNotDedicated { .. } => 2,
+            // The engine's own code is forwarded unchanged (DESIGN §7.13);
+            // a failed --fresh exits 2.
+            Error::FreshPartial { exit_code, .. } => *exit_code,
         }
     }
 }
@@ -108,6 +135,7 @@ impl fmt::Display for Error {
                 "data root {} is not a dedicated hapsim directory: {detail}",
                 path.display()
             ),
+            Error::FreshPartial { message, .. } => write!(f, "{message}"),
         }
     }
 }

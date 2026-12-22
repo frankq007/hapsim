@@ -199,6 +199,125 @@ exit 0",
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+const FRESH_PARTIAL_STATUS: &str = "status runtime=none appStarted=false bootstrapOnly=false \
+     reason=fresh-partial freshDeleted=data/app,data/storage freshRemaining=cache \
+     freshDetail=cache:permission-denied";
+
+#[test]
+fn fresh_partial_is_a_json_error_document_with_both_lists() {
+    let root = temp_dir("fresh-partial");
+    let engine = script(
+        &root,
+        "engine-fresh-partial",
+        &format!(
+            "printf '{FRESH_PARTIAL_STATUS}\\n' >&3\n\
+             printf 'HAPSIM-ENGINE-START-FAILED runtime=none appStarted=false \
+             bootstrapOnly=false reason=fresh-partial\\n'\n\
+             exit 2"
+        ),
+    );
+    let run = run(&root, &engine, &["--json", "--fresh"]);
+    assert_eq!(run.code, 2, "stderr:\n{}\nstdout:\n{}", run.stderr, run.stdout);
+    // Exactly one document, in the documented error shape -- not the run
+    // document with a failureReason.
+    let doc = hapsim_profile::json::parse(&run.stdout)
+        .unwrap_or_else(|err| panic!("stdout is not one JSON document ({err}): {}", run.stdout));
+    assert!(doc.get("mode").is_none(), "the run document leaked: {}", run.stdout);
+    let error = doc.get("error").expect("no error object");
+    assert_eq!(error.get("code").unwrap().as_str(), Some("fresh-partial"));
+    assert_eq!(error.get("reason").unwrap().as_str(), Some("fresh-partial"));
+    let strings = |value: &hapsim_profile::json::Json| -> Vec<String> {
+        value
+            .as_arr()
+            .expect("not an array")
+            .iter()
+            .map(|item| item.as_str().expect("not a string").to_string())
+            .collect()
+    };
+    assert_eq!(strings(error.get("deleted").unwrap()), ["data/app", "data/storage"]);
+    assert_eq!(strings(error.get("remaining").unwrap()), ["cache"]);
+    assert!(
+        error
+            .get("message")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .contains("cache: permission-denied"),
+        "the errno detail is missing from the message: {}",
+        run.stdout
+    );
+    // Human text names both halves; the exit event still carries the reason.
+    assert!(
+        run.stderr.contains(
+            "hapsim: fresh reset incomplete: deleted [data/app,data/storage] remaining [cache]"
+        ),
+        "stderr:\n{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr
+            .lines()
+            .any(|line| line.starts_with("HAPSIM-RUN exit status=2")
+                && line.contains("reason=fresh-partial")),
+        "the exit event lost the reason:\n{}",
+        run.stderr
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn fresh_partial_text_mode_lists_deleted_and_remaining() {
+    let root = temp_dir("fresh-partial-text");
+    let engine = script(
+        &root,
+        "engine-fresh-partial-text",
+        &format!("printf '{FRESH_PARTIAL_STATUS}\\n' >&3\nexit 2"),
+    );
+    let run = run(&root, &engine, &["--fresh"]);
+    assert_eq!(run.code, 2, "stderr:\n{}", run.stderr);
+    assert!(
+        run.stdout
+            .lines()
+            .any(|line| line.starts_with("HAPSIM-RUN exit status=2")
+                && line.contains("reason=fresh-partial")),
+        "stdout:\n{}",
+        run.stdout
+    );
+    assert!(
+        run.stderr.contains(
+            "hapsim: fresh reset incomplete: deleted [data/app,data/storage] remaining [cache]"
+        ),
+        "stderr:\n{}",
+        run.stderr
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn successful_fresh_run_has_no_fresh_partial_marker() {
+    let root = temp_dir("fresh-ok");
+    let engine = script(
+        &root,
+        "engine-fresh-ok",
+        r"printf 'status runtime=arkvm appStarted=false bootstrapOnly=true reason=ok\n' >&3
+exit 0",
+    );
+    let run = run(&root, &engine, &["--json", "--fresh"]);
+    assert_eq!(run.code, 0, "stderr:\n{}", run.stderr);
+    assert!(
+        run.stdout.contains("\"exitCode\": 0"),
+        "the reset changed the success document: {}",
+        run.stdout
+    );
+    assert!(
+        !run.stdout.contains("fresh-partial") && !run.stderr.contains("fresh-partial"),
+        "a successful reset reported a partial failure:\nstdout {}\nstderr {}",
+        run.stdout,
+        run.stderr
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn real_failure_keeps_its_failure_reason() {
     let root = temp_dir("abc");
