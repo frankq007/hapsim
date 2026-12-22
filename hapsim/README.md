@@ -87,7 +87,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 | GPU 渲染、宿主音频 | 未实现；`--renderer gpu` / `--audio host` exit 2（`HAPSIM-UNIMPL`） | `p1.sh` |
 | 退出码 1 | 已实现转发：bootstrap 执行期未捕获异常（`bootstrap-failed`），CLI 原样保留子进程退出码，不改号 | `cargo test`：`crates/hapsim-cli/tests/run_contract.rs` 的 `bootstrap_failure_exit_one_is_forwarded_verbatim`（fake engine）；production 路径是 `launcher.c` 的 `run_bootstrap` bootstrap-failed 分支，需 OHOS 构建/手工复现 |
 | 退出码 3 | 已实现：JSVM/运行时初始化失败（缺 JSNApi 符号、`CreateJSVM` 失败），是 exit 2 的诊断子码，agent 按“无法启动”处理；没有 Android 式 ANR | `p1.sh`（fake engine 断言 exit 3） |
-| HAP 预检（P4-A）：`zip` crate（central directory + DEFLATE），取 `module.json`/`config.json`，`hap_meta::validate_metadata` 已接线 | 已实现；只预检，不安装、不写 data root、不 exec、不校验签名 | `cargo test`（`hapsim-hap` 单测）+ `p4.sh`（16 个 fixture：两种压缩、FA/stage、缺条目、坏元数据、zip-slip/绝对路径/符号链接、超大/zip-bomb、非 ZIP、加密、bundle 不一致） |
+| HAP 预检（P4-A）：`zip` crate（central directory + DEFLATE），取 `module.json`/`config.json`，`hap_meta::validate_metadata` 已接线 | 已实现；只预检，不安装、不写 data root、不 exec、不校验签名 | `cargo test`（`hapsim-hap` 单测）+ `p4.sh`（17 个 fixture：两种压缩、FA/stage、缺条目、坏元数据、zip-slip/绝对路径/符号链接、超大/zip-bomb/声明总量超限、非 ZIP、加密、bundle 不一致） |
 | HAP 安装 / AppRunner / 签名校验 | 未实现（P4-B+）；`--hap` 只预检 | — |
 | AbilityRuntime / ArkUI / 首帧 / dump-views / 输入 | 未实现（P5–P8）；只有 P0.6 的离屏绘制 spike 证据 | `spikes/p06/` |
 | native `libsamgr_proxy` / `libipc_single` 同 SONAME shim | 未实现（P5） | — |
@@ -367,8 +367,9 @@ bundleName 不同即 `hap-metadata-mismatch`。FA 条目的 `moduleType` 为
 
 上限（全部有测试锁定）：HAP 文件 ≤ 64 MiB；条目数 ≤ 4096；central
 directory ≤ 4 MiB；`module.json`/`config.json` 各 ≤ 1 MiB 未压缩；
-声明的未压缩总量 ≤ 64 MiB。inflate 一旦超过声明大小或 1 MiB 立即失败
-（zip-bomb 不会解压到上限以上）。只读这两个条目，其余条目不读取。
+声明的未压缩总量 ≤ 64 MiB（`total-too-large.hap` 用 65 MiB 的非元数据
+条目单独锁定，不依赖 1 MiB 条目上限或 zip-bomb 路径）。inflate 一旦
+超过声明大小或 1 MiB 立即失败（zip-bomb 不会解压到上限以上）。只读这两个条目，其余条目不读取。
 
 fixture 在 [tests/hap/](tests/hap/) 并以二进制提交；离线重新生成用
 `python3 tests/hap/make_fixtures.py`，测试运行本身不需要 Python。
@@ -381,8 +382,9 @@ fixture 在 [tests/hap/](tests/hap/) 并以二进制提交；离线重新生成�
   bundleName/module/ability 的白名单字符集、255 字节上限与控制字符/
   换行/反斜杠/注入拒绝（单测固定）。P4-A 的预检已对 bundleName、
   module.name、mainElement/mainAbility 与全部 abilities[].name 逐项调用
-  这些 helper，并再调用一次聚合的 `validate_metadata`；P4-A 仍不把元数据
-  写进 conf（安装属于 P4-B+）。
+  这些 helper，并再调用一次聚合的 `validate_metadata`（聚合调用与逐字段
+  helper 行为等价，无法被行为测试区分；其接线由代码审查确认）。P4-A
+  仍不把元数据写进 conf（安装属于 P4-B+）。
 - **镜像与 so**：hapsim 的安装/启动路径**当前不校验** sysroot、host、so
   的 SHA；路径来源的可信度只做最低限度检查——从可执行文件布局推导的 pack
   根、`lib/hapsim` 嵌套层、`host/`/`sysroot/`/`host/bin/` 以及开发树根和
@@ -678,7 +680,7 @@ RenderService/EGL/GPU；`selftest.sh` 校验 PNG 尺寸、颜色与文字像素�
   符号链接条目与 zip-bomb，读取 `module.json`（优先）/`config.json` 后
   对 bundle/module/main ability/abilities 逐项调用
   `hap_meta::validate_metadata`。不安装、不写 data root、不 exec；
-  `p4.sh` 用 16 个提交的 fixture 断言文本/JSON 两面与「目录未创建」。
+  `p4.sh` 用 17 个提交的 fixture 断言文本/JSON 两面与「目录未创建」。
 
 `tests/integration/run-all.sh` 一条命令跑完：`cargo test`（数量见上）、
 engine selftest、bootstrap selftest（node 不存在时 exit 2）、P1/P2 与

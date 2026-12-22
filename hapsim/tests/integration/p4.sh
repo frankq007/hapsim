@@ -1085,6 +1085,8 @@ echo "== FWR engine target is a FIFO: refused before exec"
 rmdir "$fwr_engine"
 mkfifo "$fwr_engine"
 [ -p "$fwr_engine" ] || fail "FWR FIFO: fixture engine is not a FIFO"
+# Clear any marker left by an earlier case: this section must be self-contained.
+rm -f "$fwr_marker"
 set +e
 env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT -u HAPSIM_ENGINE \
     HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
@@ -1565,6 +1567,7 @@ p4a_fail absolute "$hap_dir/absolute-path.hap" hap-zip-unsafe
 p4a_fail symlink "$hap_dir/symlink.hap" hap-zip-unsafe
 p4a_fail huge "$hap_dir/huge-entry.hap" hap-entry-too-large
 p4a_fail bomb "$hap_dir/zip-bomb.hap" hap-entry-too-large
+p4a_fail total "$hap_dir/total-too-large.hap" hap-entry-too-large
 p4a_fail encrypted "$hap_dir/encrypted.hap" hap-zip-unsupported
 p4a_fail not-zip "$hap_dir/not-zip.hap" hap-not-zip
 p4a_fail missing "$tmp/p4a-absent.hap" hap-missing

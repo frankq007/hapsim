@@ -195,8 +195,9 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
   目录条目可存在但被忽略。全部 → `hap-zip-unsafe`。
 - **大小/资源上限**：HAP 文件 ≤ 64 MiB；条目数 ≤ 4096；central
   directory ≤ 4 MiB；只读取 `module.json`/`config.json` 两个条目，各未
-  压缩 ≤ 1 MiB；全部条目声明的未压缩总量 ≤ 64 MiB；inflate 输出超过
-  声明或上限立即失败（`hap-entry-too-large`）。
+  压缩 ≤ 1 MiB；全部条目声明的未压缩总量 ≤ 64 MiB（`p4.sh` 的
+  `total-too-large.hap` 用元数据合法 + 65 MiB 非元数据条目单独锁定）；
+  inflate 输出超过声明或上限立即失败（`hap-entry-too-large`）。
 - **元数据**：构建后的 HAP 携带编译后的 `module.json`（**`module.json5`
   是源码形态**；P4-A 不解析 JSON5/源码，也不读 `pack.info`）。stage 模型
   取 `app.bundleName`、`module.name`、`module.abilities[].name`、
@@ -209,7 +210,9 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
 - **校验**：bundleName、module.name、mainElement/mainAbility 以及**全部**
   `abilities[].name` 逐项调用 `hapsim_plan::hap_meta` 的 helper，并再调用
   一次聚合的 `validate_metadata`；任一失败 → `hap-metadata-invalid`
-  （message 带字段位置）。这是 §12“P4 前置验收”的接线。
+  （message 带字段位置）。聚合调用是 §12“P4 前置验收”要求接线的项，但
+  其行为是三个逐字段 helper 的合取，行为测试无法区分，接线由代码审查
+  确认；拒绝行为由逐字段路径与 fixture 覆盖。
 - **输出**：文本
   `HAPSIM-HAP-PREFLIGHT-OK bundle=... module=... ability=<name|-> entry=module.json|config.json`；
   `--json` 为 `{schemaVersion, hap:{bundleName,module,ability,moduleType,entry}, preflight:"ok"}`。
@@ -2327,9 +2330,11 @@ warning（目录级 `file=null`）。只有“一个可读 profile 都没有”�
 3. 状态：P4-A（2026-12-22）已把 `validate_metadata` **接线**——预检对
    bundleName、module.name、mainElement/mainAbility 与全部
    abilities[].name 逐项调用 `hap_meta` helper，并再调用一次聚合函数；
-   非法值以 `hap-metadata-invalid` exit 2，且有 `hap_meta` 单测 +
-   提交的 HAP fixture 黑盒用例。由于 P4-A 不安装，这里落实的是“拒绝
-   预检/不产生任何安装或 conf 副作用”，安装期的拒绝仍随 P4-B 的安装
+   聚合调用与逐字段 helper 行为等价，无法被行为测试区分，其接线由
+   代码审查确认。非法值以 `hap-metadata-invalid` exit 2，逐字段路径有
+   `hap_meta` 单测 + 提交的 HAP fixture 黑盒用例。由于 P4-A 不安装，
+   这里落实的是“拒绝预检/不产生任何安装或 conf 副作用”，安装期的拒绝
+   仍随 P4-B 的安装
    实现补齐。CLI 自带的 bundleName 参数在非 `--hap` 路径上仍沿用既有的
    转义路径。
 

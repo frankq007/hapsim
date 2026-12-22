@@ -186,6 +186,14 @@ def main():
     write("zip-bomb.hap",
           zip_bytes([entry("module.json", b"a" * (2 * 1024 * 1024), declared=1024)]))
 
+    # 8b: declared uncompressed total > 64 MiB.  The metadata entry above is
+    # small and valid; a separate, honest non-metadata entry declares 65 MiB
+    # of zeroes.  The compressed fixture stays small and preflight never
+    # reads the non-metadata entry.
+    write("total-too-large.hap",
+          zip_bytes([entry("module.json", good),
+                     entry("assets/big.bin", b"\0" * (65 * 1024 * 1024))]))
+
     # 9: not a ZIP.
     write("not-zip.hap", b"this is not a zip archive\n")
 
