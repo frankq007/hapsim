@@ -254,7 +254,15 @@ pub fn execute(
     mode: Mode,
     events: EventStream,
 ) -> Result<Outcome> {
-    // The data root contract comes first: a non-dedicated directory must be
+    // The fallback-derived engine target is checked first, before this
+    // function creates anything: an unsafe target must leave no data root,
+    // run/, instance directory or launcher.conf behind.  Only a real launch
+    // execs the engine; --config-only/--dry-run must not fail because of the
+    // engine file's mode.
+    if mode == Mode::Launch {
+        paths.verify_engine_target()?;
+    }
+    // The data root contract comes next: a non-dedicated directory must be
     // rejected before the liveness probe or the write path can create anything
     // or tighten its mode.  A missing root is created 0700 here.
     ensure_dedicated_data_root(&plan.data_root)?;
@@ -741,11 +749,9 @@ fn str_prefix(s: &str, max: usize) -> &str {
 /// blank the fields.
 fn run_engine(plan: &Plan, paths: &LaunchPaths, events: EventStream) -> Result<EngineRun> {
     let engine = paths.engine_binary();
-    // File-level check of the fallback-derived target, before any spawn.  An
-    // explicit --engine/$HAPSIM_ENGINE is exempt (user intent).  A missing
-    // fallback target still falls through to the documented "engine not
-    // found" error below.
-    paths.verify_engine_target()?;
+    // The file-level check already ran at the execute entry, before any
+    // write.  A missing fallback target still produces the documented
+    // "engine not found" error below.
     if !engine.is_file() {
         return Err(Error::config(format!(
             "engine not found: {} (build native/engine/build.sh, or pass --engine)",
@@ -1285,6 +1291,50 @@ mod tests {
         assert!(matches!(err, Error::Config(_)));
         assert_eq!(err.exit_code(), 2);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An unsafe fallback engine is refused at the execute entry, before the
+    /// data root or any instance file exists.  The same target is irrelevant
+    /// to --config-only, which never execs it.
+    #[test]
+    fn unsafe_fallback_engine_is_refused_before_writes_and_only_on_launch() {
+        let root = std::env::temp_dir().join(format!("hapsim-run-unsafe-{}", std::process::id()));
+        let host = root.join("host");
+        let engine = host.join("bin/hapsim_engine");
+        let marker = root.join("ENGINE-EXECUTED");
+        std::fs::create_dir_all(engine.parent().unwrap()).unwrap();
+        std::fs::write(
+            &engine,
+            format!("#!/bin/sh\n: >\"{}\"\nexit 0\n", marker.display()),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&engine).unwrap().permissions();
+        perms.set_mode(0o777);
+        std::fs::set_permissions(&engine, perms).unwrap();
+        let paths = LaunchPaths {
+            host,
+            sysroot: root.join("sysroot"),
+            api_version: "26".into(),
+            engine: None,
+        };
+
+        let err = execute(plan(&root), &paths, Mode::Launch, EventStream::Off).unwrap_err();
+        assert_eq!(err.code(), "world-writable-file");
+        assert_eq!(err.exit_code(), 2);
+        assert!(
+            !data_root(&root).exists(),
+            "refusal must happen before the data root is created"
+        );
+        assert!(!marker.exists(), "the unsafe engine must never be exec'd");
+
+        let outcome = execute(plan(&root), &paths, Mode::ConfigOnly, EventStream::Off).unwrap();
+        assert_eq!(outcome.exit_code, 0);
+        assert!(
+            outcome.plan.launcher_conf.is_file(),
+            "config-only still writes the conf"
+        );
+        assert!(!marker.exists(), "config-only never execs the engine");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

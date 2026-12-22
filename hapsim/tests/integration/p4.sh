@@ -7,8 +7,8 @@
 #   S1     - only marked executable ancestors are profile sources;
 #   FWR    - the fallback-derived engine file itself must be a regular file
 #            with no group/other write bits (world-writable-file /
-#            engine-not-regular), refused before exec; explicit --engine is
-#            exempt;
+#            engine-not-regular), refused before any write; explicit --engine
+#            is exempt and config-only never checks;
 #   D7     - --verify-signature is explicitly rejected (HAPSIM-UNIMPL),
 #            never accepted as a no-op.
 set -eu
@@ -937,9 +937,10 @@ grep -q "HAPSIM-WARN pack-source-skipped dir=\"$v1b_pack/host/bin\" reason=\"wor
 # 0755 engine runs, a symlink is fail-closed (`engine-not-regular`), and an
 # explicit --engine is exempt (user intent, DESIGN §18.1 第 17 项).
 #
-# The probe engine writes a marker.  Rejection must leave the marker absent,
-# and the existing flow (which validates the data root and writes the conf
-# before run_engine) must not gain any extra writes.
+# The probe engine writes a marker.  The check runs at the execute entry,
+# before any data root/instance/conf write, so rejection must leave the marker
+# absent and the data root non-existent.  --config-only never execs and must
+# not be refused even though the engine target is unsafe.
 echo "== FWR fallback engine file mode: 0777 refused before exec"
 fwr_base=$tmp/fwr
 fwr_pack=$fwr_base/pack
@@ -974,16 +975,25 @@ grep -q "engine target $fwr_engine cannot be executed: mode 0777" "$tmp/fwr.err"
     || { cat "$tmp/fwr.err"; fail "FWR: no mode evidence for the refused engine"; }
 grep -q 'reason=world-writable-file' "$tmp/fwr.err" \
     || { cat "$tmp/fwr.err"; fail "FWR: no world-writable-file reason"; }
-# Existing flow writes the data root, run/ and the instance conf before
-# run_engine; the refusal must add nothing else.  In particular no engine
-# output and no half-spawned children.
-fwr_instance=$fwr_base/data/run/fwr
-[ -f "$fwr_instance/launcher.conf" ] \
-    || fail "FWR: expected the existing flow to have written launcher.conf"
-[ "$(cd "$fwr_base/data" && ls -A | tr '\n' ' ')" = "run " ] \
-    || { ls -laR "$fwr_base/data"; fail "FWR: refusal wrote outside run/"; }
-[ "$(cd "$fwr_instance" && ls -A | sort | tr '\n' ' ')" = ".lock launcher.conf " ] \
-    || { ls -la "$fwr_instance"; fail "FWR: refusal left unexpected instance entries"; }
+# Zero writes: the check precedes ensure_dedicated_data_root/ensure_private_dir
+# and conf generation, so the data root never appears.
+if [ -e "$fwr_base/data" ]; then
+    ls -laR "$fwr_base/data"
+    fail "FWR: refusal created the data root (check must precede every write)"
+fi
+
+echo "== FWR config-only ignores the engine file mode (never execs)"
+env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT -u HAPSIM_ENGINE \
+    HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
+    "$fwr_pack/bin/hapsim" run com.example.app --config-only --headless \
+    --instance fwr-conf --data-root "$fwr_base/data-conf" --profile phone \
+    >"$tmp/fwr-conf.out" 2>"$tmp/fwr-conf.err" \
+    || { cat "$tmp/fwr-conf.err"; fail "FWR: config-only failed on a 0777 engine it never execs"; }
+fwr_conf=$(sed -n 's/^HAPSIM-CONFIG-OK //p' "$tmp/fwr-conf.out")
+[ -f "$fwr_conf" ] || fail "FWR: config-only marker points at a missing file"
+if [ -e "$fwr_marker" ]; then
+    fail "FWR: config-only executed the engine"
+fi
 
 echo "== FWR fallback engine 0755 runs"
 chmod 0755 "$fwr_engine"
@@ -1026,6 +1036,10 @@ set -e
     || { cat "$tmp/fwr-link.out" "$tmp/fwr-link.err"; fail "FWR symlink: expected exit 2, got $fwr_link_code"; }
 if [ -e "$fwr_marker" ]; then
     fail "FWR symlink: a symlinked engine was executed"
+fi
+if [ -e "$fwr_base/data-link" ]; then
+    ls -laR "$fwr_base/data-link"
+    fail "FWR symlink: refusal created the data root"
 fi
 grep -q '"reason": "engine-not-regular"' "$tmp/fwr-link.out" \
     || { cat "$tmp/fwr-link.out"; fail "FWR symlink: --json reason is not engine-not-regular"; }

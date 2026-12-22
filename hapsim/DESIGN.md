@@ -204,8 +204,9 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
   闭包清单，`verify-runtime.sh` 用清单校验；但 hapsim 的安装/启动路径
   **当前不校验** sysroot、host 或 so 的 SHA/来源。见 §15。
 - engine exec 目标：**只**对回退推导出的最终目标
-  `<host>/bin/hapsim_engine` 做文件级检查（§18.1 第 17 项），在 spawn
-  之前拒绝：符号链接或非规则文件 fail-closed（`engine-not-regular`）；
+  `<host>/bin/hapsim_engine` 做文件级检查（§18.1 第 17 项），在 `execute`
+  入口、**任何写入之前**且仅在 `Mode::Launch` 时拒绝：符号链接或非规则
+  文件 fail-closed（`engine-not-regular`）；
   `mode & 0o022 != 0`（组或他人写位，不区分 owner）拒绝
   （`world-writable-file`）。exit 2，stderr 带路径与 mode 证据。**不查
   属主**，**不遍历**依赖库/sysroot，父目录判据仍由上面的目录检查负责；
@@ -1648,10 +1649,13 @@ P1–P3 已实现）：
 拒绝路径**零副作用**：不创建 `run/` 或实例目录、不 chmod、不写
 `launcher.conf`，也不跟随 `--data-root` 符号链接做任何写入。
 
-engine 目标拒绝（`world-writable-file`/`engine-not-regular`）同样发生在
-spawn 之前，但它在既有 launch 流程中更靠后：data root、`run/`、实例目录
-与 `launcher.conf` 已由前面的步骤准备。拒绝**不 exec**、不产生 engine
-事件、不写其它文件；stderr 一行
+engine 目标拒绝（`world-writable-file`/`engine-not-regular`）发生在
+**`execute` 入口、任何写入之前**，且**只在 `Mode::Launch` 时**判定：
+早于 `ensure_dedicated_data_root`、`ensure_private_dir` 与 conf 生成，因此
+拒绝路径**零写入**——data root（原本不存在时）、`run/`、实例目录与
+`launcher.conf` 都不会被创建，也不 exec、不产生 engine 事件。
+`--config-only`/`--dry-run` 不 exec，因此不检查 engine 文件 mode，也不会
+因一个 0777 的回退 engine 而失败。拒绝时 stderr 一行
 `hapsim: engine target <path> cannot be executed: <detail> (reason=<token>)`，
 `--json` 的 `error` 对象带 `code`/`reason`（同为该 token）、`message` 与
 `path`。
@@ -2570,6 +2574,10 @@ com.hapsim.fixture/
 17. **最终 exec 目标的文件级检查**（owner 2026-12-22 裁决）：只对
     **回退推导**的最终 exec 目标 `<host>/bin/hapsim_engine` 在 spawn 前
     取文件状态，检查范围**只有这一个文件**：
+    - **判定位置**：`hapsim_run::execute` 入口、仅在 `Mode::Launch` 时，
+      早于 `ensure_dedicated_data_root`/`ensure_private_dir`/conf 生成；
+      拒绝路径**零写入**（data root、`run/`、实例目录、`launcher.conf`
+      都不创建）。`--config-only`/`--dry-run` 不 exec，不检查。
     - `symlink_metadata` 判类型；符号链接或非规则文件（目录/FIFO/socket/
       设备）→ fail-closed 拒绝，reason `engine-not-regular`；
     - `mode & 0o022 != 0`（组或他人写位）→ 拒绝，reason
@@ -2593,10 +2601,11 @@ com.hapsim.fixture/
     不误伤显式指定的开发/测试 engine。代价：用户自己 `chmod g+w` 的
     engine 也会被拒（需去掉组/他人写位，或用显式 `--engine`）；用符号
     链接指向 engine 的 pack 布局被 fail-closed 拒绝（显式 `--engine`
-    可绕过）；拒绝时 data root/`run/`/实例目录/`launcher.conf` 已由既有
-    流程创建，拒绝只保证**不 exec、不写其它文件**，不是“零副作用”。
-    残余风险：属主/root 仍可替换该文件；依赖库、sysroot 与其它 pack 文件
-    仍未按 mode 或 SHA 检查。
+    可绕过）；检查排在 data root 校验之前，因此一个同时有坏 data root 的
+    调用会先报 engine 目标错误。
+    残余风险：属主/root 仍可替换该文件；检查与 `spawn` 之间存在 TOCTOU
+    窗口（未用 `fexecve`）；依赖库、sysroot 与其它 pack 文件仍未按 mode
+    或 SHA 检查。
 
 ### 18.2 仍未决
 
