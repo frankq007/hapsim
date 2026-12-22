@@ -378,7 +378,8 @@ bundleName 不同即 `hap-metadata-mismatch`。FA 条目的 `moduleType` 为
   诚实声明 `cd_size` 的同一上限（p4 运行时用 `dd` + POSIX `printf` 生成，
   不落第二份 4 MiB fixture）。
 - **单测锁定**（`hapsim-hap`）：64 MiB HAP 文件、central directory
-  4 MiB（含 `walk_central_directory` 的实测区间判据）、ZIP64
+  4 MiB 上限本体（声明支与遍历支已由 p4 黑盒分别锁定，见上；单测另锁
+  `walk_central_directory` 的区间判据与 `scan_limits` 的声明支）、ZIP64
   哨兵/locator、多盘、4096 条目上限本体、声明大小判据
   `check_declared_metadata_size`（直接传入 1 MiB / 1 MiB+1，不经
   `read_text`），以及 `NotZip`/`Unsupported`/`Invalid`/`TooLarge` 到
