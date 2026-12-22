@@ -77,7 +77,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 164 个：145 单元 + 19 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 165 个：146 单元 + 19 CLI 黑盒契约）+ `p1.sh` |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
 | OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并执行 bootstrap | 已实现（依赖本地镜像 sysroot） | `p3.sh` |
@@ -367,22 +367,30 @@ bundleName 不同即 `hap-metadata-mismatch`。FA 条目的 `moduleType` 为
 
 上限与拒绝分支按覆盖层级标注（不是“全部黑盒锁定”）：
 
-- **p4 黑盒锁定**：`../`/绝对路径/符号链接；空名/NUL/反斜杠/盘符；
+- **p4 黑盒锁定**：`../`/绝对路径/符号链接（detail 断言区分我方
+  `validate_name` 与 crate 的 `enclosed_name`）；空名/NUL/反斜杠/盘符；
   64 MiB 声明总量（`total-too-large.hap`，不依赖 1 MiB 条目上限或
-  zip-bomb 路径）；4097 条目计数（`too-many-entries.hap`）；2 MiB 元数据
-  声明（`huge-entry.hap`）；zip-bomb 输出封顶；EOCD 少报条目
-  （`under-report-*.hap`）与同时缩短 `cd_size` 隐藏条目
-  （`under-cdsize.hap`）；前置字节 + 相对 `cd_offset` 的正常归档
+  zip-bomb 路径）；4097 条目计数（`too-many-entries.hap`）；zip-bomb
+  输出封顶；EOCD 少报条目（`under-report-*.hap`）与同时缩短 `cd_size`
+  隐藏条目（`under-cdsize.hap`）；前置字节 + 相对 `cd_offset` 的正常归档
   （`prefixed-good.hap`）及其无元数据变体（`prefix-nonhap.hap`）。
 - **单测锁定**（`hapsim-hap`）：64 MiB HAP 文件、central directory
   4 MiB、ZIP64 哨兵/locator、多盘、4096 条目上限本体、声明大小判据
-  `check_declared_metadata_size`，以及 `NotZip`/`Unsupported`/
-  `Invalid`/`TooLarge` 到 reason 的映射（含 method=12 的 archive 映射）。
+  `check_declared_metadata_size`（直接传入 1 MiB / 1 MiB+1，不经
+  `read_text`），以及 `NotZip`/`Unsupported`/`Invalid`/`TooLarge` 到
+  reason 的映射（含 method=12 的 archive 映射）；EOCD 遍历的
+  `eocd > data.len()`、`start > eocd` 与记录字段越过 EOCD 的边界。
+  2 MiB 元数据声明（`huge-entry.hap`）在 p4 里也会失败，但它**不是**
+  声明大小判据的独占证据：关掉 `check_declared_metadata_size` 后
+  `read_text` 的 produced-vs-declared 与最终 1 MiB 复核仍会拒绝，p4
+  保持绿色，所以该判据只按单测锁定。
   例外：`hap-json-invalid` 目前只有单测（没有独立的坏 JSON fixture）。
 - **冗余防御（代码审查确认，无行为测试可区分）**：`preflight` 的
   `ZipArchive::len()` 二次核对（少报/多报已由 EOCD 预扫拒绝）；
   `read_text` 的 produced-vs-declared 与最终 1 MiB 复核（声明上限与
-  `take` 已先行失败）。
+  `take` 已先行失败）；`scan_limits` 的 `cd_end > data.len()` 分支被
+  `cd_end > eocd` 蕴含（`find_eocd` 只返回文件内位置），保留为
+  fail-closed 防御。
 
 inflate 一旦超过声明大小或 1 MiB 立即失败（zip-bomb 不会解压到上限
 以上）。只读 `module.json`/`config.json`，其余条目不读取。

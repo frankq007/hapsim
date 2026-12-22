@@ -576,6 +576,22 @@ mod tests {
     }
 
     #[test]
+    fn rejects_a_record_whose_fields_overrun_the_eocd() {
+        // A full 46-byte header is present, but the declared name length runs
+        // past the EOCD.  This is the `record_end > end` bound, distinct from
+        // the short-header truncation case.
+        let mut data = central_record("a");
+        let eocd_pos = data.len();
+        data.extend_from_slice(&eocd(0, 0, 1, 1, eocd_pos as u32, 0));
+        data[28..30].copy_from_slice(&100u16.to_le_bytes());
+        let limits = scan_limits(&data).unwrap();
+        let err =
+            walk_central_directory(&data, 0, limits.eocd, limits.declared_entries).unwrap_err();
+        assert_eq!(err.problem, Problem::Invalid);
+        assert!(err.detail.contains("overruns"), "{}", err.detail);
+    }
+
+    #[test]
     fn rejects_a_bad_central_signature_during_the_walk() {
         let mut data = archive(&["a", "b"], 2);
         data[0] ^= 0xFF;

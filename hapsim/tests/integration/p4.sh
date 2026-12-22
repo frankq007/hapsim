@@ -1579,6 +1579,13 @@ grep -qF 'declares 1 entries but the central directory contains 2' "$tmp/p4a-und
 # A prefixed archive with no metadata still fails the metadata check, so the
 # rebase is not a blanket acceptance of prepended bytes.
 p4a_fail prefix-nonhap "$hap_dir/prefix-nonhap.hap" hap-entry-missing
+# Distinguish our own name policy from the crate's `enclosed_name`: these two
+# names are also rejected by the crate as "escapes the archive root", so the
+# reason token alone would not show which layer rejected them.
+grep -qF "unsafe: '.' or '..' component" "$tmp/p4a-zip-slip.err" \
+    || { cat "$tmp/p4a-zip-slip.err"; fail "P4-A zip-slip: rejected by the crate, not by the '..' component rule"; }
+grep -qF "unsafe: absolute path" "$tmp/p4a-absolute.err" \
+    || { cat "$tmp/p4a-absolute.err"; fail "P4-A absolute: rejected by the crate, not by the absolute-path rule"; }
 p4a_fail empty-name "$hap_dir/empty-name.hap" hap-zip-unsafe
 p4a_fail nul-name "$hap_dir/nul-name.hap" hap-zip-unsafe
 p4a_fail backslash-name "$hap_dir/backslash-name.hap" hap-zip-unsafe
