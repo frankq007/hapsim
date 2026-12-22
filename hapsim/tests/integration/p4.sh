@@ -1092,6 +1092,9 @@ fwr_fifo_code=$?
 set -e
 [ "$fwr_fifo_code" -eq 2 ] \
     || { cat "$tmp/fwr-fifo.out" "$tmp/fwr-fifo.err"; fail "FWR FIFO: expected exit 2, got $fwr_fifo_code"; }
+if [ -e "$fwr_marker" ]; then
+    fail "FWR FIFO: the engine path was executed"
+fi
 grep -q "engine target $fwr_engine cannot be executed: it is not a regular file" "$tmp/fwr-fifo.err" \
     || { cat "$tmp/fwr-fifo.err"; fail "FWR FIFO: no non-regular evidence for the refused engine"; }
 grep -q 'reason=engine-not-regular' "$tmp/fwr-fifo.err" \
