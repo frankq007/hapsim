@@ -1,0 +1,220 @@
+#define _GNU_SOURCE
+#include "shim_common.h"
+
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+/* One row per (soname, symbol) seen since the process started.  The array is
+ * fixed and never freed: shims run inside the engine's constructors and must
+ * not depend on any later initialisation.  Counts use atomics; insertion is
+ * benign because the framework calls these paths from one thread during
+ * start-up. */
+typedef struct {
+    const char *soname;
+    const char *symbol;
+    unsigned long count;
+} ShimHit;
+
+#define HAPSIM_MAX_HITS 256
+static ShimHit g_hits[HAPSIM_MAX_HITS];
+static size_t g_hit_count;
+
+static void shim_write_line(const char *line)
+{
+    size_t len = strlen(line);
+    (void)!write(STDERR_FILENO, line, len);
+    const char *log = getenv("HAPSIM_SHIM_LOG");
+    if (log != NULL && log[0] != '\0') {
+        int fd = open(log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+        if (fd >= 0) {
+            (void)!write(fd, line, len);
+            close(fd);
+        }
+    }
+}
+
+static unsigned long next_count(const char *soname, const char *symbol)
+{
+    for (size_t i = 0; i < g_hit_count; i++) {
+        if (strcmp(g_hits[i].soname, soname) == 0 && strcmp(g_hits[i].symbol, symbol) == 0)
+            return __atomic_add_fetch(&g_hits[i].count, 1, __ATOMIC_RELAXED);
+    }
+    if (g_hit_count < HAPSIM_MAX_HITS) {
+        size_t slot = g_hit_count++;
+        g_hits[slot].soname = soname;
+        g_hits[slot].symbol = symbol;
+        g_hits[slot].count = 1;
+        return 1;
+    }
+    return 0;
+}
+
+void hapsim_shim_hit(const char *soname, const char *symbol, const char *via)
+{
+    unsigned long count = next_count(soname, symbol);
+    char line[1024];
+    int n = snprintf(line, sizeof line,
+                     "HAPSIM-SHIM-HIT soname=%s symbol=%s caller=engine via=%s count=%lu\n",
+                     soname, symbol, via, count);
+    if (n > 0 && (size_t)n < sizeof line)
+        shim_write_line(line);
+}
+
+static long shim_unhandled(const char *soname, const char *symbol)
+{
+    hapsim_shim_hit(soname, symbol, "stub");
+    return 0;
+}
+
+long hapsim_shim_unhandled_samgr(long id, const char *symbol)
+{
+    (void)id;
+    return shim_unhandled("libsamgr_proxy.z.so", symbol);
+}
+
+long hapsim_shim_unhandled_ipc(long id, const char *symbol)
+{
+    (void)id;
+    return shim_unhandled("libipc_single.z.so", symbol);
+}
+
+/* --- real-library resolver (anti-self-recursion) ------------------------- */
+
+typedef struct {
+    const char *soname;
+    void *handle;
+    char path[PATH_MAX];
+} RealLib;
+
+#define HAPSIM_MAX_REAL 4
+static RealLib g_real[HAPSIM_MAX_REAL];
+static size_t g_real_count;
+
+static int same_file(const char *a, const char *b)
+{
+    char ra[PATH_MAX];
+    char rb[PATH_MAX];
+    if (a == NULL || b == NULL || a[0] == '\0' || b[0] == '\0')
+        return 0;
+    if (realpath(a, ra) == NULL || realpath(b, rb) == NULL)
+        return 0;
+    return strcmp(ra, rb) == 0;
+}
+
+/* The shim's own file, from dladdr.  This guard works even when
+ * HAPSIM_SHIM_DIR is unset (e.g. a caller attached the shim by absolute
+ * path), which is what makes the recursion protection testable in isolation. */
+static const char *own_file(void)
+{
+    static char path[PATH_MAX];
+    static int have;
+    if (!have) {
+        Dl_info info;
+        if (dladdr((void *)(uintptr_t)hapsim_shim_resolve_real, &info) != 0 &&
+            info.dli_fname != NULL) {
+            const char *resolved = realpath(info.dli_fname, path);
+            if (resolved != NULL)
+                have = 1;
+        }
+    }
+    return have ? path : NULL;
+}
+
+static int is_shim_dir(const char *dir)
+{
+    const char *shim = getenv("HAPSIM_SHIM_DIR");
+    return shim != NULL && shim[0] != '\0' && same_file(dir, shim);
+}
+
+static void note_skip(const char *soname, const char *dir, const char *reason)
+{
+    char line[PATH_MAX + 160];
+    int n = snprintf(line, sizeof line, "HAPSIM-SHIM-SKIP soname=%s dir=%s reason=%s\n",
+                     soname, dir, reason);
+    if (n > 0 && (size_t)n < sizeof line)
+        shim_write_line(line);
+}
+
+void *hapsim_shim_real_open(const char *soname, char *path, size_t path_size)
+{
+    if (path != NULL && path_size > 0)
+        path[0] = '\0';
+    for (size_t i = 0; i < g_real_count; i++) {
+        if (strcmp(g_real[i].soname, soname) == 0) {
+            if (path != NULL && path_size > 0)
+                snprintf(path, path_size, "%s", g_real[i].path);
+            return g_real[i].handle;
+        }
+    }
+
+    const char *path_env = getenv("LD_LIBRARY_PATH");
+    if (path_env != NULL) {
+        const char *cursor = path_env;
+        while (*cursor != '\0') {
+            const char *end = strchr(cursor, ':');
+            size_t len = end != NULL ? (size_t)(end - cursor) : strlen(cursor);
+            if (len > 0 && len < PATH_MAX) {
+                char dir[PATH_MAX];
+                memcpy(dir, cursor, len);
+                dir[len] = '\0';
+                char candidate[PATH_MAX * 2];
+                snprintf(candidate, sizeof candidate, "%s/%s", dir, soname);
+                if (access(candidate, R_OK) == 0) {
+                    const char *own = own_file();
+                    if (is_shim_dir(dir)) {
+                        note_skip(soname, dir, "shim-dir");
+                    } else if (own != NULL && same_file(candidate, own)) {
+                        /* Without HAPSIM_SHIM_DIR this is the only guard: a
+                         * directory that happens to hold this shim's file. */
+                        note_skip(soname, dir, "self");
+                    } else {
+                        void *handle = dlopen(candidate, RTLD_LAZY | RTLD_LOCAL);
+                        char line[PATH_MAX * 2 + 128];
+                        int n = snprintf(line, sizeof line,
+                                         "HAPSIM-SHIM-REAL soname=%s path=%s status=%s\n",
+                                         soname, candidate, handle != NULL ? "ok" : "fail");
+                        if (n > 0 && (size_t)n < sizeof line)
+                            shim_write_line(line);
+                        if (g_real_count < HAPSIM_MAX_REAL) {
+                            RealLib *slot = &g_real[g_real_count++];
+                            slot->soname = soname;
+                            slot->handle = handle;
+                            snprintf(slot->path, sizeof slot->path, "%s", candidate);
+                        }
+                        if (path != NULL && path_size > 0)
+                            snprintf(path, path_size, "%s", candidate);
+                        return handle;
+                    }
+                }
+            }
+            if (end == NULL)
+                break;
+            cursor = end + 1;
+        }
+    }
+    /* Negative result: cache it so later intercepted calls do not rescan. */
+    if (g_real_count < HAPSIM_MAX_REAL) {
+        RealLib *slot = &g_real[g_real_count++];
+        slot->soname = soname;
+        slot->handle = NULL;
+        slot->path[0] = '\0';
+    }
+    return NULL;
+}
+
+void *hapsim_shim_resolve_real(const char *soname)
+{
+    return hapsim_shim_real_open(soname, NULL, 0);
+}
+
+void *hapsim_shim_real_symbol(const char *soname, const char *symbol)
+{
+    void *handle = hapsim_shim_real_open(soname, NULL, 0);
+    return handle != NULL ? dlsym(handle, symbol) : NULL;
+}

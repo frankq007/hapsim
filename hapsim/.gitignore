@@ -6,6 +6,7 @@ target/
 spikes/p0/out/
 spikes/p06/out/
 native/engine/out/
+native/shims/out/
 
 # tool caches
 __pycache__/

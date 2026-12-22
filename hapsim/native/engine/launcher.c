@@ -43,6 +43,7 @@
 
 #ifndef HAPSIM_NO_RUNTIME
 #include "../runtime-shim/runtime_shim.h"
+#include "../shims/ldpath.h"
 #endif
 
 static const char *g_instance = NULL;
@@ -1102,6 +1103,14 @@ int main(int argc, char **argv)
     free(root);
     g_param_count = params.len;
     print_params(&params);
+
+    /* P5: report the search order the loader actually received, after the conf
+     * is parsed and before the runtime is dlopen'ed (DESIGN §7.3.2).  Emitted
+     * only when launch injected a shim, so an off/no-shim run stays identical
+     * to pre-P5 output. */
+#ifndef HAPSIM_NO_RUNTIME
+    hapsim_report_ldpath();
+#endif
 
     /* The bootstrap is optional on the host build. */
     char *abc_path = conf_join(&conf, "classpath_abc", "");
