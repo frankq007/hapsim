@@ -1366,7 +1366,7 @@ conf 写入时就是上面这样；落在存活实例上、conf 未落盘时分�
 `--json` 下这两条都不打印（那时 stdout 只有 JSON 文档，计数为 0）；集成
 脚本把 `HAPSIM-CONFIG-OK ` 前缀当机器可读契约，用
 `sed -n 's/^HAPSIM-CONFIG-OK //p'` 从写入形态取 conf 路径（见
-`hapsim/tests/integration/p1.sh`、`p3.sh`）。
+`tests/integration/p1.sh`、`p3.sh`）。
 launch 模式结尾由 CLI
 追加
 `HAPSIM-RUN exit status=<code> instance=... conf=... runtime=...
@@ -1483,7 +1483,7 @@ hapsim version
 CLI 会以 unknown option 或 `HAPSIM-UNIMPL` 拒绝（exit 2）。
 
 `--config-only` / `--dry-run` 落在**存活实例**上时是“只打印”模式：绝不
-覆盖该实例的 `launcher.conf`，人类可读输出注明 `instance is running`。
+覆盖该实例的 `launcher.conf`，人类可读输出注明 `instance is running`（确切形状见 §7.13）。
 落在非存活实例上时照常写入并打印。这是有意行为，不是失败（退出码 0）。
 这是一处 **breaking change**：`--config-only --json` 与 `--dry-run --json`
 的 `launcherConf` 从“总是字符串”变成**可能为 `null`**，消费者必须处理
