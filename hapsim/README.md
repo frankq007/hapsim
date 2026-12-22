@@ -55,11 +55,11 @@ tools/                                  tools/
 | [spikes/p0/runtime-manifest.json](spikes/p0/runtime-manifest.json) | 固定运行时：image/loader/ArkVM/etsstdlib 的版本与 SHA-256；`env.sh` 校验已提取库，`verify-runtime.sh` 校验三张镜像 |
 | [spikes/p06/](spikes/p06/) | P0.6：`libruntime.z.so` / ArkUI 的 dlopen、同 SONAME shim 注入，以及镜像 ArkUI/Rosen + CPU Skia 的离屏首帧（`out/first-frame.png`） |
 | [config/profiles/](config/profiles/) | 8 个设备 profile（phone、phone-small、foldable、tablet、2in1、tv、wear、car） |
-| [schemas/profile.schema.json](schemas/profile.schema.json) | 设备 profile schema |
-| [schemas/profiles-list.schema.json](schemas/profiles-list.schema.json) | `profiles [--names] --json` 列表文档 schema（含 `warnings`）；当前无自动化校验（待 I15/schema 裁决） |
-| [schemas/capabilities.schema.json](schemas/capabilities.schema.json) | 能力边界报告 schema |
-| [schemas/ui-tree.schema.json](schemas/ui-tree.schema.json) | ArkUI 树（dump-views）schema |
-| [schemas/bundle.schema.json](schemas/bundle.schema.json) | 实例包数据库 schema |
+| [schemas/profile.schema.json](schemas/profile.schema.json) | 设备 profile schema（**设计参考**，非契约；与解析器有已知偏差，见 [schemas/README.md](schemas/README.md)） |
+| [schemas/profiles-list.schema.json](schemas/profiles-list.schema.json) | `profiles [--names] --json` 列表文档 schema 的**设计参考**（含 `warnings`）；不接自动化校验（owner 2026-12-22 裁决，DESIGN §18.1 第 12 项） |
+| [schemas/capabilities.schema.json](schemas/capabilities.schema.json) | 能力边界报告 schema 的**设计参考**（`capabilities` 尚未实现） |
+| [schemas/ui-tree.schema.json](schemas/ui-tree.schema.json) | ArkUI 树（dump-views）schema 的**设计参考**（`dump-views` 尚未实现） |
+| [schemas/bundle.schema.json](schemas/bundle.schema.json) | 实例包数据库 schema 的**设计参考**（安装/包数据库尚未实现） |
 
 ## 状态（docs at batch J commit; code/self-check at 5daf094 + 106d2a9 (batch K)）
 
@@ -295,7 +295,9 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
 
 - stdout **只**输出一个 JSON 文档（格式化的单个对象），没有事件行或人类
   日志；退出码仍按 run 结果返回。
-- 顶层对象始终含 `"schemaVersion": 1`。
+- 顶层对象始终含 `"schemaVersion": 1`（字段名 `schemaVersion`，当前整数值
+  `1`）；但字段集合**不承诺跨版本稳定**，字段契约以代码与本节文字为准，
+  `schemas/` 仅是设计参考（DESIGN §18.1 第 12 项）。
 - engine 把事件写在自己的 stdout；CLI 在 `--json` 时把这些行与所有诊断
   转发到 **stderr**，非 `--json` 时转发到 stdout（engine 日志本就在
   stderr）。

@@ -762,8 +762,10 @@ crate 是 P4+ 目标。`instances`/`path`/`profiles` 目前直接实现在
 超时”，不做预检/安装。
 
 CLI 设计要点：
-- 所有输出默认人类可读；`--json` 输出稳定 schema，且 stdout 只含一个
-  JSON 文档，不夹带事件或日志；
+- 所有输出默认人类可读；`--json` 输出单个 JSON 文档，且 stdout 只含这一个
+  文档，不夹带事件或日志。文档顶层带 `schemaVersion`（字段名
+  `schemaVersion`，当前整数值 `1`），但**字段集合不承诺跨版本稳定**；
+  字段契约以序列化实现与本文档文字为准，`schemas/` 仅供设计参考；
 - 所有失败给可操作建议；
 - `--instance` 缺省为 bundleName；若同名实例正在运行，则自动派生
   `<bundleName>-2`、`-3`…（避免共享 launcher.conf/control.sock/.lock）；
@@ -1418,7 +1420,8 @@ quit
 执行模型：
 - 命令在 ArkUI/UI 线程执行（`onUiThread`），保证视图状态一致；
 - 默认 UI 超时 5 s，超时返回 ERR；
-- 输出统一 UTF-8，JSON 使用稳定 schema。
+- 输出统一 UTF-8；JSON 文档顶层带 `schemaVersion`（当前为 `1`），但字段
+  集合不承诺跨版本稳定，字段契约以代码与文档为准（§9.4）。
 
 **P1–P3 现状**：上面的协议与命令集尚未实现。engine 只对
 `control.sock` 只执行 `bind`（0600），为将来的 P7 控制循环占位；
@@ -1645,6 +1648,10 @@ run 文档在计划字段之外含 `mode`、`exitCode`、`instanceRunning`、
 没有失败时为 `null`）、`engine`、`engineArgs`，launch 模式
 再加 `engineStdout`，config-only/dry-run（或活实例未写）再加
 `launcherConfText`。
+
+`schemaVersion` 是运行时真实输出字段（当前恒为整数 `1`），但字段集合**不
+承诺跨版本稳定**；字段契约以序列化实现与本文档文字为准。`schemas/*.json`
+只是设计参考、不是校验契约，且已知与 `profile` 解析器漂移（§18.1 第 12 项）。
 
 **三类 exit 2 的区分**：不能只看退出码，要看 `reason=`。host/sysroot 的
 runtime stub 一定伴随 `runtime=stub appStarted=false bootstrapOnly=false
@@ -1975,7 +1982,10 @@ warning（目录级 `file=null`）。只有“一个可读 profile 都没有”�
 
 ### 9.4 控制协议
 
-见 §7.11。所有 JSON 输出带 `schemaVersion`，便于 agent 稳定解析。
+见 §7.11。所有 JSON 输出带顶层 `schemaVersion`（字段名 `schemaVersion`，
+当前整数值 `1`），便于 agent 做版本协商；但**字段集合不承诺跨版本稳定**，
+字段契约以序列化实现与本文档文字为准。`schemas/*.json` 仅是设计参考，不具
+约束力，且 `profile.schema.json` 与解析器存在已知偏差（§18.1 第 12 项）。
 
 ---
 
@@ -2223,7 +2233,8 @@ com.hapsim.fixture/
 
 1. 本设计文档（`DESIGN.md`）。
 2. 设备 profile（`config/profiles/*.json`）。
-3. 控制协议/能力/UI 树 schema（`schemas/*.json`）。
+3. 控制协议/能力/UI 树 schema 的**设计参考**（`schemas/*.json`；非运行时
+   契约、非验收门禁，见 §18.1 第 12 项）。
 4. CLI 规格（§8）与阶段计划（§12）。
 5. 验证 fixture 设计（§14）。
 6. 风险登记（§13）。
@@ -2240,8 +2251,8 @@ com.hapsim.fixture/
 > 2026-12-22 owner 裁决关闭了本批三项：第 7 项（`data/param` 权限收敛）、
 > 第 9 项（`exitCode=0` + `runtime=unknown` 组合）与第 11 项（bootstrap
 > 入口 `main(args)`）。前两项是既定行为，第 11 项是 P4 目标契约；都不再
-> 是开放项。第 10 项（P5 native shim 注入方式）也是同日裁决，一并追加在
-> 列表末尾。
+> 是开放项。第 10 项（P5 native shim 注入方式）与第 12 项（schemas 不作为
+> 契约）也是同日裁决，一并追加在列表末尾。
 
 1. **参数优先级**：`system.para` → `hapsim.para` → conf `param` →
    `persist.para`，`persist.para` 通常最高；它只存用户显式设过的键，派生值
@@ -2319,6 +2330,20 @@ com.hapsim.fixture/
     造成语义漂移。代价：P1–P3 的 `bootstrap.js` 是 IIFE，P4 需要把包装
     重写成导出 `main(args)` 的模块；P1–P3 在本裁决下保持现状，P4 落地前
     IIFE 仍是唯一实现的路径。
+12. **schemas 不作为契约**（owner 2026-12-22 裁决）：`schemas/*.json` 降级为
+    **设计参考 / 文档辅助**，不是运行时契约，也不是验收门禁；不接入任何
+    测试或运行时校验。字段契约以代码（struct/序列化实现）与 DESIGN/README
+    文字为准；两者冲突时以代码与文档为准，schema 不具约束力。已知偏差：
+    `profile.schema.json` 与 `hapsim-profile` 的 `Profile::parse` 在 21 个
+    顶层字段中有 19 个接受/拒绝判定相反（仅 `width`/`height` 一致），另有
+    根级 `additionalProperties:false` 与「解析器忽略未知字段」相反；相反项
+    集中在 `locale`/`colorMode` 必填、`deviceType:"default"` 与
+    `foldStatus`/`foldStatuses`/`camera` 枚举、`densityDpi` 范围、
+    `location` 经纬度范围、`input`/`sensors`/`location` 结构以及标量类型。
+    该偏差登记为已知偏差，**不作为准入门禁**，本批不修、不接线。理由：
+    schema 与实现已漂移，维护两套规则的成本高于收益；字段契约以代码与
+    文档为准已足够。代价：第三方无法依赖机器可读 schema 做校验，只能读
+    DESIGN/README 或代码。
 
 ### 18.2 仍未决
 
