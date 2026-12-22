@@ -5,9 +5,16 @@
 //! declared central-directory size, the on-disk entry count before parsing,
 //! or whether the archive is multi-disk, and it accepts ZIP64.  This module
 //! reads the fixed EOCD record (and the ZIP64 locator signature just before
-//! it) and walks the central-directory headers only to count real entries and
-//! prove they match the EOCD declaration.  Entry content is left to the
-//! crate.
+//! it) before the crate is constructed, then walks the central-directory
+//! headers to count real entries and prove they match the EOCD declaration.
+//!
+//! The walk starts from the crate's own central-directory position
+//! ([`zip::ZipArchive::central_directory_start`]) and ends at the real EOCD
+//! record, not at `cd_offset + cd_size`: both of those fields come from the
+//! same unverified EOCD, so an archive that shrinks `cd_size` to hide trailing
+//! records would otherwise pass.  The crate rebases a relative `cd_offset` by
+//! the archive offset (prepended bytes), so a prefixed archive is walked where
+//! it really starts.
 //!
 //! Problems map to the preflight reason tokens via [`Problem`]:
 //! `NotZip` → `hap-not-zip`, `Unsupported` → `hap-zip-unsupported`,
@@ -18,6 +25,8 @@ use crate::{MAX_CENTRAL_DIR_BYTES, MAX_ENTRIES};
 pub(crate) const SIG_EOCD: u32 = 0x0605_4b50;
 pub(crate) const SIG_CENTRAL: u32 = 0x0201_4b50;
 pub(crate) const SIG_ZIP64_LOCATOR: u32 = 0x0706_4b50;
+/// Optional record that may follow the last central-directory header.
+pub(crate) const SIG_DIGITAL_SIGNATURE: u32 = 0x0505_4b50;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Problem {
@@ -82,9 +91,20 @@ fn find_eocd(data: &[u8]) -> Result<usize, ScanError> {
     ))
 }
 
-/// Validate the EOCD fields the `zip` crate does not expose and return the
-/// declared entry count.
-pub(crate) fn scan(data: &[u8]) -> Result<usize, ScanError> {
+/// Limits that must be checked before the `zip` crate is constructed.
+///
+/// The crate accepts ZIP64 and multi-disk archives and parses the central
+/// directory from the unverified EOCD fields, so these rejections cannot wait
+/// for it.  `eocd` is the absolute position of the EOCD record; the walk later
+/// stops there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ScanLimits {
+    pub eocd: usize,
+    pub declared_entries: usize,
+}
+
+/// Validate the EOCD fields the `zip` crate does not expose.
+pub(crate) fn scan_limits(data: &[u8]) -> Result<ScanLimits, ScanError> {
     let eocd = find_eocd(data)?;
     let disk = read_u16(data, eocd + 4)?;
     let central_disk = read_u16(data, eocd + 6)?;
@@ -127,8 +147,12 @@ pub(crate) fn scan(data: &[u8]) -> Result<usize, ScanError> {
             ),
         ));
     }
-    let cd_start = cd_offset as usize;
-    let cd_end = cd_start
+    // Boundary sanity only: the declared directory must lie inside the file
+    // and before the EOCD.  This is not the walk bound (see
+    // `walk_central_directory`).  `find_eocd` guarantees `eocd < data.len()`,
+    // so the `cd_end > eocd` arm already excludes out-of-file directories;
+    // the `data.len()` arm is kept as fail-closed defense.
+    let cd_end = (cd_offset as usize)
         .checked_add(cd_size as usize)
         .ok_or_else(|| ScanError::new(Problem::Invalid, "central directory offset overflow"))?;
     if cd_end > data.len() || cd_end > eocd {
@@ -137,36 +161,89 @@ pub(crate) fn scan(data: &[u8]) -> Result<usize, ScanError> {
             "central directory extends past the EOCD record",
         ));
     }
-    // Walk every central-directory header from cd_offset to cd_offset +
-    // cd_size.  This is a structural count only: names and sizes are the zip
-    // crate's job.  The walk must land exactly on cd_end, and the real count
-    // must equal the EOCD declaration in both directions.  Never use
-    // `count * 46 == cd_size`: extra/comment fields make that false for
-    // legitimate archives.
-    let mut real = 0usize;
-    let mut pos = cd_start;
-    while pos < cd_end {
-        pos = central_entry_end(data, pos, cd_end)?;
-        real += 1;
-    }
-    if real != count {
+    Ok(ScanLimits {
+        eocd,
+        declared_entries: count,
+    })
+}
+
+/// Walk every central-directory header from `start` to the real EOCD record.
+///
+/// `start` is [`zip::ZipArchive::central_directory_start`], i.e. the EOCD's
+/// relative `cd_offset` already rebased by the crate's archive offset.  The
+/// walk must land exactly on the EOCD, and the real count must equal the
+/// declared count in both directions.  Never use `count * 46 == cd_size`:
+/// extra/comment fields make that false for legitimate archives.
+///
+/// A single central-directory digital-signature record (`0x05054b50` + u16
+/// length) may follow the last header; it is accepted only when it ends
+/// exactly at the EOCD.  Any other trailing bytes are refused.
+pub(crate) fn walk_central_directory(
+    data: &[u8],
+    start: u64,
+    eocd: usize,
+    declared: usize,
+) -> Result<usize, ScanError> {
+    let start = usize::try_from(start).map_err(|_| {
+        ScanError::new(Problem::Invalid, "central directory start offset is too large")
+    })?;
+    if eocd > data.len() {
         return Err(ScanError::new(
             Problem::Invalid,
-            format!(
-                "EOCD declares {count} entries but the central directory contains {real}"
-            ),
+            "EOCD position is past the end of the file",
+        ));
+    }
+    if start > eocd {
+        return Err(ScanError::new(
+            Problem::Invalid,
+            "central directory starts after the EOCD record",
+        ));
+    }
+    let mut real = 0usize;
+    let mut pos = start;
+    while pos < eocd {
+        if read_u32(data, pos).ok() == Some(SIG_DIGITAL_SIGNATURE) {
+            let fixed_end = pos.checked_add(6).ok_or_else(|| {
+                ScanError::new(Problem::Invalid, "digital signature offset overflow")
+            })?;
+            if fixed_end > eocd {
+                return Err(ScanError::new(
+                    Problem::Invalid,
+                    "truncated central directory digital signature",
+                ));
+            }
+            let len = read_u16(data, pos + 4)? as usize;
+            let end = fixed_end.checked_add(len).ok_or_else(|| {
+                ScanError::new(Problem::Invalid, "digital signature length overflow")
+            })?;
+            if end != eocd {
+                return Err(ScanError::new(
+                    Problem::Invalid,
+                    "central directory digital signature does not end at the EOCD record",
+                ));
+            }
+            break;
+        }
+        pos = central_entry_end(data, pos, eocd)?;
+        real += 1;
+    }
+    if real != declared {
+        return Err(ScanError::new(
+            Problem::Invalid,
+            format!("EOCD declares {declared} entries but the central directory contains {real}"),
         ));
     }
     Ok(real)
 }
 
 /// Validate one central-directory header at `pos` and return the offset just
-/// past its name/extra/comment fields.
-fn central_entry_end(data: &[u8], pos: usize, cd_end: usize) -> Result<usize, ScanError> {
+/// past its name/extra/comment fields.  `end` bounds the record (the real EOCD
+/// position) and is the overrun limit.
+fn central_entry_end(data: &[u8], pos: usize, end: usize) -> Result<usize, ScanError> {
     let fixed_end = pos
         .checked_add(46)
         .ok_or_else(|| ScanError::new(Problem::Invalid, "central directory entry offset overflow"))?;
-    if fixed_end > cd_end {
+    if fixed_end > end {
         return Err(ScanError::new(
             Problem::Invalid,
             "truncated central directory entry",
@@ -181,18 +258,18 @@ fn central_entry_end(data: &[u8], pos: usize, cd_end: usize) -> Result<usize, Sc
     let name_len = read_u16(data, pos + 28)? as usize;
     let extra_len = read_u16(data, pos + 30)? as usize;
     let comment_len = read_u16(data, pos + 32)? as usize;
-    let end = fixed_end
+    let record_end = fixed_end
         .checked_add(name_len)
         .and_then(|end| end.checked_add(extra_len))
         .and_then(|end| end.checked_add(comment_len))
         .ok_or_else(|| ScanError::new(Problem::Invalid, "central directory entry length overflow"))?;
-    if end > cd_end {
+    if record_end > end {
         return Err(ScanError::new(
             Problem::Invalid,
             "central directory entry overruns its record",
         ));
     }
-    Ok(end)
+    Ok(record_end)
 }
 
 #[cfg(test)]
@@ -219,9 +296,50 @@ mod tests {
         out
     }
 
+    fn central_record(name: &str) -> Vec<u8> {
+        let mut out = vec![0u8; 46];
+        out[0..4].copy_from_slice(&SIG_CENTRAL.to_le_bytes());
+        out[28..30].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out
+    }
+
+    /// Central directory at offset 0 followed by an EOCD that declares
+    /// `declared` entries and (unless overridden) the real directory size.
+    fn archive(names: &[&str], declared: u16) -> Vec<u8> {
+        let cd = records(names);
+        let cd_size = cd.len() as u32;
+        finish(cd, declared, cd_size)
+    }
+
+    fn records(names: &[&str]) -> Vec<u8> {
+        let mut data = Vec::new();
+        for name in names {
+            data.extend_from_slice(&central_record(name));
+        }
+        data
+    }
+
+    fn finish(mut cd: Vec<u8>, declared: u16, cd_size: u32) -> Vec<u8> {
+        let cd_offset = 0u32;
+        cd.extend_from_slice(&eocd(0, 0, declared, declared, cd_size, cd_offset));
+        cd
+    }
+
+    /// Scan the limits and walk from the directory start (`cd_offset = 0`).
+    fn scan(data: &[u8]) -> Result<usize, ScanError> {
+        let limits = scan_limits(data)?;
+        walk_central_directory(data, 0, limits.eocd, limits.declared_entries)
+    }
+
     #[test]
     fn accepts_a_minimal_empty_archive() {
-        assert_eq!(scan(&eocd(0, 0, 0, 0, 0, 0)).unwrap(), 0);
+        let limits = scan_limits(&eocd(0, 0, 0, 0, 0, 0)).unwrap();
+        assert_eq!(limits.declared_entries, 0);
+        assert_eq!(
+            walk_central_directory(&eocd(0, 0, 0, 0, 0, 0), 0, limits.eocd, 0).unwrap(),
+            0
+        );
     }
 
     #[test]
@@ -230,21 +348,25 @@ mod tests {
         let len = data.len();
         data[len - 2..].copy_from_slice(&3u16.to_le_bytes());
         data.extend_from_slice(b"abc");
-        assert_eq!(scan(&data).unwrap(), 0);
+        let limits = scan_limits(&data).unwrap();
+        assert_eq!(
+            walk_central_directory(&data, 0, limits.eocd, limits.declared_entries).unwrap(),
+            0
+        );
     }
 
     #[test]
     fn rejects_a_missing_eocd_signature() {
         let mut data = eocd(0, 0, 0, 0, 0, 0);
         data[0] ^= 0xFF;
-        assert_eq!(scan(&data).unwrap_err().problem, Problem::NotZip);
+        assert_eq!(scan_limits(&data).unwrap_err().problem, Problem::NotZip);
     }
 
     #[test]
     fn rejects_trailing_bytes() {
         let mut data = eocd(0, 0, 0, 0, 0, 0);
         data.push(0);
-        assert_eq!(scan(&data).unwrap_err().problem, Problem::NotZip);
+        assert_eq!(scan_limits(&data).unwrap_err().problem, Problem::NotZip);
     }
 
     #[test]
@@ -253,7 +375,7 @@ mod tests {
         data.extend_from_slice(&SIG_ZIP64_LOCATOR.to_le_bytes());
         data.extend_from_slice(&[0; 16]);
         data.extend_from_slice(&eocd(0, 0, 0, 0, 0, 0));
-        assert_eq!(scan(&data).unwrap_err().problem, Problem::Unsupported);
+        assert_eq!(scan_limits(&data).unwrap_err().problem, Problem::Unsupported);
     }
 
     #[test]
@@ -263,7 +385,7 @@ mod tests {
             eocd(0, 0, 0, 1, 0xFFFF_FFFF, 0),
             eocd(0, 0, 0, 1, 0, 0xFFFF_FFFF),
         ] {
-            assert_eq!(scan(&data).unwrap_err().problem, Problem::Unsupported);
+            assert_eq!(scan_limits(&data).unwrap_err().problem, Problem::Unsupported);
         }
     }
 
@@ -274,14 +396,14 @@ mod tests {
             eocd(0, 1, 1, 1, 0, 0),
             eocd(0, 0, 1, 2, 0, 0),
         ] {
-            assert_eq!(scan(&data).unwrap_err().problem, Problem::Unsupported);
+            assert_eq!(scan_limits(&data).unwrap_err().problem, Problem::Unsupported);
         }
     }
 
     #[test]
     fn rejects_too_many_entries() {
         let data = eocd(0, 0, 4097, 4097, 0, 0);
-        assert_eq!(scan(&data).unwrap_err().problem, Problem::TooLarge);
+        assert_eq!(scan_limits(&data).unwrap_err().problem, Problem::TooLarge);
     }
 
     #[test]
@@ -289,13 +411,29 @@ mod tests {
         let mut data = vec![0; 16];
         let cd_offset = data.len() as u32;
         data.extend_from_slice(&eocd(0, 0, 0, 0, 4 * 1024 * 1024 + 1, cd_offset));
-        assert_eq!(scan(&data).unwrap_err().problem, Problem::TooLarge);
+        assert_eq!(scan_limits(&data).unwrap_err().problem, Problem::TooLarge);
     }
 
     #[test]
     fn rejects_a_central_directory_that_overruns_the_file() {
+        // The EOCD is the whole file; the declared directory starts past it.
         let data = eocd(0, 0, 1, 1, 46, 22);
-        assert_eq!(scan(&data).unwrap_err().problem, Problem::Invalid);
+        assert_eq!(scan_limits(&data).unwrap_err().problem, Problem::Invalid);
+    }
+
+    #[test]
+    fn rejects_a_declared_directory_that_extends_past_the_eocd() {
+        // The declared directory ends inside the file but past the EOCD.
+        let mut data = vec![0; 10];
+        let cd_offset = data.len() as u32;
+        data.extend_from_slice(&eocd(0, 0, 1, 1, 10, cd_offset));
+        let err = scan_limits(&data).unwrap_err();
+        assert_eq!(err.problem, Problem::Invalid);
+        assert!(
+            err.detail.contains("past the EOCD"),
+            "{}",
+            err.detail
+        );
     }
 
     #[test]
@@ -303,25 +441,28 @@ mod tests {
         let mut data = vec![0; 10];
         let cd_offset = data.len() as u32;
         data.extend_from_slice(&eocd(0, 0, 0, 0, 10, cd_offset));
-        assert_eq!(scan(&data).unwrap_err().problem, Problem::Invalid);
+        assert_eq!(scan_limits(&data).unwrap_err().problem, Problem::Invalid);
     }
 
-    fn central_record(name: &str) -> Vec<u8> {
-        let mut out = vec![0u8; 46];
-        out[0..4].copy_from_slice(&SIG_CENTRAL.to_le_bytes());
-        out[28..30].copy_from_slice(&(name.len() as u16).to_le_bytes());
-        out.extend_from_slice(name.as_bytes());
-        out
+    #[test]
+    fn rejects_a_walk_that_starts_after_the_eocd() {
+        let data = archive(&["a"], 1);
+        let eocd = scan_limits(&data).unwrap().eocd;
+        let err = walk_central_directory(&data, eocd as u64 + 1, eocd, 1).unwrap_err();
+        assert_eq!(err.problem, Problem::Invalid);
+        assert!(err.detail.contains("after the EOCD"), "{}", err.detail);
     }
 
-    fn archive(names: &[&str], declared: u16) -> Vec<u8> {
-        let mut data = Vec::new();
-        for name in names {
-            data.extend_from_slice(&central_record(name));
-        }
-        let cd_size = data.len() as u32;
-        data.extend_from_slice(&eocd(0, 0, declared, declared, cd_size, 0));
-        data
+    #[test]
+    fn rejects_an_eocd_position_past_the_end_of_the_file() {
+        let data = archive(&["a"], 1);
+        let eocd = scan_limits(&data).unwrap().eocd;
+        let err = walk_central_directory(&data, 0, data.len() + 1, 1).unwrap_err();
+        assert_eq!(err.problem, Problem::Invalid);
+        assert!(err.detail.contains("past the end"), "{}", err.detail);
+        // A start past the real file is caught by the same in-file check even
+        // when the declared EOCD itself is in range.
+        assert!(walk_central_directory(&data, data.len() as u64 + 1, eocd, 1).is_err());
     }
 
     #[test]
@@ -346,16 +487,79 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_cd_size_that_does_not_match_its_records() {
-        let mut cd = central_record("a");
-        cd.extend_from_slice(&central_record("b"));
-        cd.extend_from_slice(&[0; 4]);
-        let cd_size = cd.len() as u32;
-        let mut data = cd;
-        data.extend_from_slice(&eocd(0, 0, 2, 2, cd_size, 0));
+    fn rejects_a_shrunk_cd_size_that_hides_a_record() {
+        // N1: the EOCD declares one entry and `cd_size` covers only the first
+        // record, but a second record still sits between `cd_offset + cd_size`
+        // and the real EOCD.  The walk must end at the EOCD, not at cd_end.
+        let cd = records(&["a", "b"]);
+        let first_len = central_record("a").len() as u32;
+        let data = finish(cd, 1, first_len);
         let err = scan(&data).unwrap_err();
         assert_eq!(err.problem, Problem::Invalid);
-        assert!(err.detail.contains("truncated"), "{}", err.detail);
+        assert!(err.detail.contains("declares 1"), "{}", err.detail);
+        assert!(err.detail.contains("contains 2"), "{}", err.detail);
+    }
+
+    #[test]
+    fn accepts_the_archive_offset_rebasing_of_a_prefixed_archive() {
+        // N2: 128 bytes of junk, then a central directory whose EOCD
+        // `cd_offset` is relative (0).  The crate reports `dir_start` rebased
+        // to 128; the walk must start there, not at the raw cd_offset.
+        let mut data = vec![0xAA; 128];
+        let cd_start = data.len() as u64;
+        data.extend_from_slice(&records(&["a", "b"]));
+        let cd_size = (data.len() as u32) - 128;
+        data.extend_from_slice(&eocd(0, 0, 2, 2, cd_size, 0));
+        let limits = scan_limits(&data).unwrap();
+        assert_eq!(limits.declared_entries, 2);
+        assert_eq!(
+            walk_central_directory(&data, cd_start, limits.eocd, 2).unwrap(),
+            2
+        );
+        // Starting at the raw (unrebased) cd_offset lands in the prefix.
+        let err = walk_central_directory(&data, 0, limits.eocd, 2).unwrap_err();
+        assert_eq!(err.problem, Problem::Invalid);
+        assert!(err.detail.contains("signature"), "{}", err.detail);
+    }
+
+    #[test]
+    fn accepts_a_digital_signature_record_before_the_eocd() {
+        let mut cd = records(&["a", "b"]);
+        cd.extend_from_slice(&SIG_DIGITAL_SIGNATURE.to_le_bytes());
+        cd.extend_from_slice(&3u16.to_le_bytes());
+        cd.extend_from_slice(b"sig");
+        let cd_size = cd.len() as u32;
+        let data = finish(cd, 2, cd_size);
+        assert_eq!(scan(&data).unwrap(), 2);
+    }
+
+    #[test]
+    fn rejects_a_digital_signature_that_does_not_reach_the_eocd() {
+        let mut cd = records(&["a"]);
+        cd.extend_from_slice(&SIG_DIGITAL_SIGNATURE.to_le_bytes());
+        cd.extend_from_slice(&3u16.to_le_bytes());
+        cd.extend_from_slice(b"sig");
+        let cd_size = cd.len() as u32;
+        let mut data = finish(cd, 1, cd_size);
+        // Insert a gap between the signature and the EOCD.
+        let eocd_pos = data.len() - 22;
+        data.insert(eocd_pos, 0);
+        let limits = scan_limits(&data).unwrap();
+        let err =
+            walk_central_directory(&data, 0, limits.eocd, limits.declared_entries).unwrap_err();
+        assert_eq!(err.problem, Problem::Invalid);
+        assert!(err.detail.contains("digital signature"), "{}", err.detail);
+    }
+
+    #[test]
+    fn rejects_other_trailing_bytes_before_the_eocd() {
+        let mut cd = records(&["a"]);
+        cd.extend_from_slice(&[0; 46]);
+        let cd_size = cd.len() as u32;
+        let data = finish(cd, 1, cd_size);
+        let err = scan(&data).unwrap_err();
+        assert_eq!(err.problem, Problem::Invalid);
+        assert!(err.detail.contains("signature"), "{}", err.detail);
     }
 
     #[test]
@@ -365,8 +569,7 @@ mod tests {
         second.truncate(20);
         cd.extend_from_slice(&second);
         let cd_size = cd.len() as u32;
-        let mut data = cd;
-        data.extend_from_slice(&eocd(0, 0, 2, 2, cd_size, 0));
+        let data = finish(cd, 2, cd_size);
         let err = scan(&data).unwrap_err();
         assert_eq!(err.problem, Problem::Invalid);
         assert!(err.detail.contains("truncated"), "{}", err.detail);

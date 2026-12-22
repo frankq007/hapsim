@@ -198,9 +198,16 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
   压缩 ≤ 1 MiB；全部条目声明的未压缩总量 ≤ 64 MiB（`p4.sh` 的
   `total-too-large.hap` 用元数据合法 + 65 MiB 非元数据条目单独锁定）；
   inflate 输出超过声明或上限立即失败（`hap-entry-too-large`）。
-- **条目计数**：EOCD 预扫遍历中央目录的头部，真实条目数必须等于
+- **条目计数**：EOCD 预扫先做 crate 构造前的上限检查（ZIP64/多盘/
+  4096 条目/声明目录 4 MiB），crate 构造后再从
+  `ZipArchive::central_directory_start()`（crate 已按前置字节重定位）
+  遍历到**真实 EOCD 位置**；必须恰好落在 EOCD，且真实条目数等于
   `entries_disk`/`entries_total`，少报与多报都 `hap-zip-invalid`。
-  `lib.rs` 里 `ZipArchive::len()` 的二次核对是冗余防御：不一致已被预扫
+  不使用 EOCD 的 `cd_size` 作为遍历终点（同源未验证字段，缩短即可隐藏
+  尾部记录），也不使用未重定位的 `cd_offset`（前置字节会导致起点落在
+  文件数据里）。条目之后允许一条恰好结束于 EOCD 的
+  central-directory digital signature record，其余多余字节拒绝。
+  `lib.rs` 里 `ZipArchive::len()` 的二次核对是冗余防御：不一致已被遍历
   拒绝，行为测试无法单独命中，由代码审查确认。
 - **元数据**：构建后的 HAP 携带编译后的 `module.json`（**`module.json5`
   是源码形态**；P4-A 不解析 JSON5/源码，也不读 `pack.info`）。stage 模型

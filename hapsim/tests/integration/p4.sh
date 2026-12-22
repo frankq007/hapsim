@@ -1515,6 +1515,10 @@ p4a_ok good-config "$hap_dir/good-config-only.hap" com.example.fa \
     "HAPSIM-HAP-PREFLIGHT-OK bundle=com.example.fa module=entry ability=MainAbility entry=config.json"
 p4a_ok good-both "$hap_dir/good-both.hap" com.example.app \
     "HAPSIM-HAP-PREFLIGHT-OK bundle=com.example.app module=entry ability=EntryAbility entry=module.json"
+# Prepended bytes with a relative cd_offset (python zipfile convention): the
+# directory starts where the crate rebases it, not at the raw field.
+p4a_ok prefixed-good "$hap_dir/prefixed-good.hap" com.example.app \
+    "HAPSIM-HAP-PREFLIGHT-OK bundle=com.example.app module=entry ability=EntryAbility entry=module.json"
 
 echo "== P4-A --json document"
 "$cli" run com.example.app --hap "$hap_dir/good-deflate.hap" --data-root "$tmp/p4a-data-json" --json \
@@ -1567,6 +1571,14 @@ p4a_fail absolute "$hap_dir/absolute-path.hap" hap-zip-unsafe
 p4a_fail symlink "$hap_dir/symlink.hap" hap-zip-unsafe
 p4a_fail under-report-symlink "$hap_dir/under-report-symlink.hap" hap-zip-invalid
 p4a_fail under-report-mismatch "$hap_dir/under-report-mismatch.hap" hap-zip-invalid
+# Same under-report, but cd_size shrunk to the first record as well: the walk
+# must end at the real EOCD, not at cd_offset + cd_size.
+p4a_fail under-cdsize "$hap_dir/under-cdsize.hap" hap-zip-invalid
+grep -qF 'declares 1 entries but the central directory contains 2' "$tmp/p4a-under-cdsize.err" \
+    || { cat "$tmp/p4a-under-cdsize.err"; fail "P4-A under-cdsize: missing the count-mismatch detail"; }
+# A prefixed archive with no metadata still fails the metadata check, so the
+# rebase is not a blanket acceptance of prepended bytes.
+p4a_fail prefix-nonhap "$hap_dir/prefix-nonhap.hap" hap-entry-missing
 p4a_fail empty-name "$hap_dir/empty-name.hap" hap-zip-unsafe
 p4a_fail nul-name "$hap_dir/nul-name.hap" hap-zip-unsafe
 p4a_fail backslash-name "$hap_dir/backslash-name.hap" hap-zip-unsafe

@@ -144,6 +144,30 @@ def patch_eocd_entries(data, entries):
     return bytes(out)
 
 
+def patch_eocd_cd_size(data, entries, cd_size):
+    """Rewrite the EOCD entry counts and central-directory size.
+
+    `cd_offset` is left untouched, matching an archive whose EOCD was edited
+    to claim a shorter directory than the one really present.
+    """
+    out = bytearray(data)
+    pos = out.rfind(struct.pack("<I", SIG_EOCD))
+    if pos < 0 or pos + 22 != len(out):
+        raise ValueError("EOCD is not the last record in the archive")
+    struct.pack_into("<HH", out, pos + 8, entries, entries)
+    struct.pack_into("<I", out, pos + 12, cd_size)
+    return bytes(out)
+
+
+def first_central_record_length(data):
+    """Length of the first central-directory record (header + fields)."""
+    pos = data.find(struct.pack("<I", SIG_CENTRAL))
+    if pos < 0:
+        raise ValueError("no central directory record")
+    name_len, extra_len, comment_len = struct.unpack_from("<HHH", data, pos + 28)
+    return 46 + name_len + extra_len + comment_len
+
+
 def write(name, data):
     path = os.path.join(HERE, name)
     with open(path, "wb") as handle:
@@ -207,6 +231,26 @@ def main():
                          entry("config.json",
                                config_json(bundle="com.example.other"))]),
               1))
+
+    # 5b-bis: EOCD declares one entry *and* shrinks cd_size to the first
+    # record, while a second record still sits between cd_offset + cd_size and
+    # the real EOCD.  Both fields come from the same unverified EOCD, so only
+    # a walk that ends at the real EOCD can see the hidden entry.
+    two = zip_bytes([entry("module.json", good),
+                     entry("assets/data.bin", b"x", METHOD_STORED)])
+    write("under-cdsize.hap",
+          patch_eocd_cd_size(two, 1, first_central_record_length(two)))
+
+    # 5b-ter: prepended bytes (as produced when an archive is embedded in a
+    # larger file) with a relative cd_offset, which is what python zipfile
+    # records.  The crate rebases the directory start; the walk must start
+    # there.  The non-HAP variant proves the rebase does not bypass the
+    # metadata check.
+    prefix = b"HAPSIM-PREFIX" + b"\0" * 115  # 128 bytes
+    write("prefixed-good.hap", prefix + zip_bytes([entry("module.json", good)]))
+    write("prefix-nonhap.hap",
+          prefix + zip_bytes([entry("a.txt", b"a", METHOD_STORED),
+                              entry("b.txt", b"b", METHOD_STORED)]))
 
     # 5c: names that only the strict per-component policy catches.  The zip
     # crate accepts all four as ordinary names; preflight must refuse each

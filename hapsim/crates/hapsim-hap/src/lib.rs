@@ -50,7 +50,9 @@ pub const MAX_METADATA_ENTRY_BYTES: usize = 1024 * 1024;
 /// Largest accepted sum of declared uncompressed sizes across all entries.
 pub const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
 
-type Archive = ZipArchive<Cursor<Vec<u8>>>;
+/// The archive borrows the preflight buffer so the central-directory walk can
+/// read the same bytes after the crate has located the directory.
+type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
 
 /// Which metadata file supplied the preflight result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,14 +120,27 @@ fn archive_error(path: &Path, err: ZipError) -> Error {
 /// Read and validate one HAP's metadata.  No file is created or modified.
 pub fn preflight(path: &Path) -> Result<HapPreflight> {
     let data = read_hap(path)?;
-    // scan() walks the central directory and rejects any EOCD count that is
-    // lower or higher than the real count, so this value is already verified.
-    let real_entries = eocd::scan(&data).map_err(|err| scan_error(path, err))?;
+    // Limits that the crate does not enforce (ZIP64, multi-disk, entry count,
+    // declared central-directory size) must be refused before construction.
+    let limits = eocd::scan_limits(&data).map_err(|err| scan_error(path, err))?;
     let mut archive =
-        ZipArchive::new(Cursor::new(data)).map_err(|err| archive_error(path, err))?;
+        ZipArchive::new(Cursor::new(data.as_slice())).map_err(|err| archive_error(path, err))?;
+    // Walk the central directory only after the crate has located it: the
+    // start is the crate's rebased directory position (prepended bytes move
+    // it), the end is the real EOCD record.  Using the EOCD's own
+    // `cd_size` as the end would let an archive hide trailing records by
+    // shrinking that field.  A mismatch in either direction is refused.
+    let real_entries = eocd::walk_central_directory(
+        &data,
+        archive.central_directory_start(),
+        limits.eocd,
+        limits.declared_entries,
+    )
+    .map_err(|err| scan_error(path, err))?;
     // Redundant defense: the zip crate derives its count from the same EOCD
-    // field that scan() has just cross-checked against the walked directory.
-    // Kept fail-closed; no test distinguishes this branch (code review only).
+    // field that walk_central_directory() has just cross-checked against the
+    // walked directory.  Kept fail-closed; no test distinguishes this branch
+    // (code review only).
     if archive.len() != real_entries {
         return Err(hap_error(
             path,
@@ -327,7 +342,7 @@ fn read_hap(path: &Path) -> Result<Vec<u8>> {
 /// Read one metadata entry, capped by both its declared size and the 1 MiB
 /// metadata limit.  Reading one byte past the declaration turns a lying
 /// "small" entry into `hap-entry-too-large` instead of unbounded output.
-fn read_text(path: &Path, archive: &mut Archive, index: usize, name: &str) -> Result<String> {
+fn read_text(path: &Path, archive: &mut Archive<'_>, index: usize, name: &str) -> Result<String> {
     let mut file = archive
         .by_index(index)
         .map_err(|err| archive_error(path, err))?;
