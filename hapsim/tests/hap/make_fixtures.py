@@ -130,6 +130,20 @@ def entry(name, data, method=METHOD_DEFLATE, flags=0, attrs=0, declared=None):
     return (name, data, method, flags, attrs, declared)
 
 
+def patch_eocd_entries(data, entries):
+    """Rewrite the EOCD per-disk/total entry counts, leaving cd_size alone.
+
+    Used to build archives whose EOCD under-reports entries that are really
+    present in the central directory.
+    """
+    out = bytearray(data)
+    pos = out.rfind(struct.pack("<I", SIG_EOCD))
+    if pos < 0 or pos + 22 != len(out):
+        raise ValueError("EOCD is not the last record in the archive")
+    struct.pack_into("<HH", out, pos + 8, entries, entries)
+    return bytes(out)
+
+
 def write(name, data):
     path = os.path.join(HERE, name)
     with open(path, "wb") as handle:
@@ -177,6 +191,22 @@ def main():
     write("symlink.hap",
           zip_bytes([entry("module.json", good),
                      entry("link", b"/etc/passwd", METHOD_STORED, attrs=symlink_attrs)]))
+
+    # 5b: the EOCD under-reports the entry count (declares 1, two are really
+    # present; cd_size still spans both records).  Preflight must reject the
+    # mismatch rather than silently dropping the second entry.
+    write("under-report-symlink.hap",
+          patch_eocd_entries(
+              zip_bytes([entry("module.json", good),
+                         entry("link", b"/etc/passwd", METHOD_STORED,
+                               attrs=symlink_attrs)]),
+              1))
+    write("under-report-mismatch.hap",
+          patch_eocd_entries(
+              zip_bytes([entry("module.json", good),
+                         entry("config.json",
+                               config_json(bundle="com.example.other"))]),
+              1))
 
     # 8: size limits.  huge-entry declares 2 MiB (> 1 MiB metadata cap);
     # zip-bomb lies (declares 1 KiB) but inflates to 2 MiB, so the inflater

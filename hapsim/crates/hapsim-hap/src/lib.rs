@@ -104,15 +104,20 @@ fn archive_error(path: &Path, err: ZipError) -> Error {
 /// Read and validate one HAP's metadata.  No file is created or modified.
 pub fn preflight(path: &Path) -> Result<HapPreflight> {
     let data = read_hap(path)?;
-    let declared_entries = eocd::scan(&data).map_err(|err| scan_error(path, err))?;
+    // scan() walks the central directory and rejects any EOCD count that is
+    // lower or higher than the real count, so this value is already verified.
+    let real_entries = eocd::scan(&data).map_err(|err| scan_error(path, err))?;
     let mut archive =
         ZipArchive::new(Cursor::new(data)).map_err(|err| archive_error(path, err))?;
-    if archive.len() != declared_entries {
+    // Redundant defense: the zip crate derives its count from the same EOCD
+    // field that scan() has just cross-checked against the walked directory.
+    // Kept fail-closed; no test distinguishes this branch (code review only).
+    if archive.len() != real_entries {
         return Err(hap_error(
             path,
             reason::HAP_ZIP_INVALID,
             format!(
-                "EOCD declares {declared_entries} entries but the central directory has {}",
+                "central directory has {} entries but the verified count is {real_entries}",
                 archive.len()
             ),
         ));

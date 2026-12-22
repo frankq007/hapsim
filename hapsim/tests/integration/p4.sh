@@ -1565,6 +1565,8 @@ echo "== P4-A ZIP refusals"
 p4a_fail zip-slip "$hap_dir/zip-slip.hap" hap-zip-unsafe
 p4a_fail absolute "$hap_dir/absolute-path.hap" hap-zip-unsafe
 p4a_fail symlink "$hap_dir/symlink.hap" hap-zip-unsafe
+p4a_fail under-report-symlink "$hap_dir/under-report-symlink.hap" hap-zip-invalid
+p4a_fail under-report-mismatch "$hap_dir/under-report-mismatch.hap" hap-zip-invalid
 p4a_fail huge "$hap_dir/huge-entry.hap" hap-entry-too-large
 p4a_fail bomb "$hap_dir/zip-bomb.hap" hap-entry-too-large
 p4a_fail total "$hap_dir/total-too-large.hap" hap-entry-too-large

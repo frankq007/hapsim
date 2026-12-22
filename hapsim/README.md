@@ -77,7 +77,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 147 个：128 单元 + 19 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 153 个：134 单元 + 19 CLI 黑盒契约）+ `p1.sh` |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
 | OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并执行 bootstrap | 已实现（依赖本地镜像 sysroot） | `p3.sh` |
@@ -87,7 +87,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 | GPU 渲染、宿主音频 | 未实现；`--renderer gpu` / `--audio host` exit 2（`HAPSIM-UNIMPL`） | `p1.sh` |
 | 退出码 1 | 已实现转发：bootstrap 执行期未捕获异常（`bootstrap-failed`），CLI 原样保留子进程退出码，不改号 | `cargo test`：`crates/hapsim-cli/tests/run_contract.rs` 的 `bootstrap_failure_exit_one_is_forwarded_verbatim`（fake engine）；production 路径是 `launcher.c` 的 `run_bootstrap` bootstrap-failed 分支，需 OHOS 构建/手工复现 |
 | 退出码 3 | 已实现：JSVM/运行时初始化失败（缺 JSNApi 符号、`CreateJSVM` 失败），是 exit 2 的诊断子码，agent 按“无法启动”处理；没有 Android 式 ANR | `p1.sh`（fake engine 断言 exit 3） |
-| HAP 预检（P4-A）：`zip` crate（central directory + DEFLATE），取 `module.json`/`config.json`，`hap_meta::validate_metadata` 已接线 | 已实现；只预检，不安装、不写 data root、不 exec、不校验签名 | `cargo test`（`hapsim-hap` 单测）+ `p4.sh`（17 个 fixture：两种压缩、FA/stage、缺条目、坏元数据、zip-slip/绝对路径/符号链接、超大/zip-bomb/声明总量超限、非 ZIP、加密、bundle 不一致） |
+| HAP 预检（P4-A）：`zip` crate（central directory + DEFLATE），取 `module.json`/`config.json`，`hap_meta::validate_metadata` 已接线 | 已实现；只预检，不安装、不写 data root、不 exec、不校验签名 | `cargo test`（`hapsim-hap` 单测）+ `p4.sh`（19 个 fixture：两种压缩、FA/stage、缺条目、坏元数据、zip-slip/绝对路径/符号链接、EOCD 少报条目、超大/zip-bomb/声明总量超限、非 ZIP、加密、bundle 不一致） |
 | HAP 安装 / AppRunner / 签名校验 | 未实现（P4-B+）；`--hap` 只预检 | — |
 | AbilityRuntime / ArkUI / 首帧 / dump-views / 输入 | 未实现（P5–P8）；只有 P0.6 的离屏绘制 spike 证据 | `spikes/p06/` |
 | native `libsamgr_proxy` / `libipc_single` 同 SONAME shim | 未实现（P5） | — |
@@ -370,6 +370,11 @@ directory ≤ 4 MiB；`module.json`/`config.json` 各 ≤ 1 MiB 未压缩；
 声明的未压缩总量 ≤ 64 MiB（`total-too-large.hap` 用 65 MiB 的非元数据
 条目单独锁定，不依赖 1 MiB 条目上限或 zip-bomb 路径）。inflate 一旦
 超过声明大小或 1 MiB 立即失败（zip-bomb 不会解压到上限以上）。只读这两个条目，其余条目不读取。
+
+EOCD 预扫还会遍历中央目录的头部，要求真实条目数等于 `entries_disk` /
+`entries_total`（少报、多报都 `hap-zip-invalid`）。`preflight` 里
+`ZipArchive::len()` 与真实条目数的二次核对是冗余防御：不一致已在预扫被
+拒绝，行为测试无法单独命中它，由代码审查确认。
 
 fixture 在 [tests/hap/](tests/hap/) 并以二进制提交；离线重新生成用
 `python3 tests/hap/make_fixtures.py`，测试运行本身不需要 Python。
@@ -680,7 +685,7 @@ RenderService/EGL/GPU；`selftest.sh` 校验 PNG 尺寸、颜色与文字像素�
   符号链接条目与 zip-bomb，读取 `module.json`（优先）/`config.json` 后
   对 bundle/module/main ability/abilities 逐项调用
   `hap_meta::validate_metadata`。不安装、不写 data root、不 exec；
-  `p4.sh` 用 17 个提交的 fixture 断言文本/JSON 两面与「目录未创建」。
+  `p4.sh` 用 19 个提交的 fixture 断言文本/JSON 两面与「目录未创建」。
 
 `tests/integration/run-all.sh` 一条命令跑完：`cargo test`（数量见上）、
 engine selftest、bootstrap selftest（node 不存在时 exit 2）、P1/P2 与
