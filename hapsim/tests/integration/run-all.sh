@@ -32,7 +32,69 @@ case "$cargo_bin" in
 esac
 
 echo "== cargo test"
-"$cargo_bin" test --workspace -q
+# Not `-q`: quiet mode suppresses cargo's `Running <target>` lines, and the
+# test-count gate below needs them to split unit tests from the CLI contract
+# binary.  The output is tee'd so the same run both reports and is parsed.
+# No CARGO_TARGET_DIR: p1.sh/p4.sh hard-code <root>/target/debug/hapsim.
+test_log=$(mktemp "${TMPDIR:-/tmp}/hapsim-cargo-test.XXXXXX")
+trap 'rm -f "$test_log"' EXIT
+"$cargo_bin" test --workspace 2>&1 | tee "$test_log"
+
+# Test-count gate.  README carries exactly one authoritative declaration
+#   `cargo test`（workspace N 个：U 单元 + C CLI 黑盒契约）
+# and every other mention refers to it instead of repeating numbers.  Sum the
+# `test result: ok. N passed` that follows each `Running <target>` line;
+# doc-test groups have no `Running` line and are ignored.  Bucket by binary
+# name: run_contract is the CLI black-box contract suite, everything else is
+# a unit-test binary.  Refuse on any drift in the total or the split.
+counts=$(awk '
+  /^[[:space:]]*Running / {
+    line = $0
+    sub(/^[^(]*\(/, "", line)
+    sub(/\)[[:space:]]*$/, "", line)
+    n = split(line, part, "/")
+    bin = part[n]
+    sub(/-[0-9a-f]+$/, "", bin)
+    want = 1
+    next
+  }
+  want && /^test result: ok\. [0-9]+ passed/ {
+    n = $0
+    sub(/^test result: ok\. /, "", n)
+    sub(/ passed.*/, "", n)
+    total += n
+    if (bin == "run_contract") cli += n; else unit += n
+    want = 0
+    next
+  }
+  END { printf "%d %d %d\n", total, unit, cli }
+' "$test_log")
+read -r total unit cli <<EOF
+$counts
+EOF
+if [ "$total" -eq 0 ]; then
+    echo "test-count gate: parsed no test results from the cargo output" >&2
+    exit 1
+fi
+if [ "$total" -ne $((unit + cli)) ]; then
+    echo "test-count gate: parsed total $total != unit $unit + cli $cli" >&2
+    exit 1
+fi
+
+doc=$(grep -E '`cargo test`（workspace [0-9]+ 个：[0-9]+ 单元 \+ [0-9]+ CLI 黑盒契约）' README.md || true)
+doc_lines=$(printf '%s\n' "$doc" | grep -c . || true)
+if [ "$doc_lines" -ne 1 ]; then
+    echo "test-count gate: README.md must carry exactly one authoritative test-count declaration, found $doc_lines" >&2
+    exit 1
+fi
+doc_total=$(printf '%s\n' "$doc" | sed -E 's/.*workspace ([0-9]+) 个.*/\1/')
+doc_unit=$(printf '%s\n' "$doc" | sed -E 's/.*个：([0-9]+) 单元.*/\1/')
+doc_cli=$(printf '%s\n' "$doc" | sed -E 's/.*\+ ([0-9]+) CLI 黑盒契约.*/\1/')
+if [ "$total" -ne "$doc_total" ] || [ "$unit" -ne "$doc_unit" ] || [ "$cli" -ne "$doc_cli" ]; then
+    echo "test-count gate: actual total=$total (unit=$unit, cli=$cli) != README total=$doc_total (unit=$doc_unit, cli=$doc_cli)" >&2
+    exit 1
+fi
+echo "== test counts: $total = $unit unit + $cli CLI contract (matches README)"
 
 echo "== engine selftest"
 "$root/native/engine/selftest.sh" | tail -1

@@ -10,7 +10,7 @@ use hapsim_dscore::{Error, Result};
 use hapsim_launch::LaunchPaths;
 use hapsim_plan::{AudioBackend, Options, Plan, Renderer};
 use hapsim_profile::json::{self, Json};
-use hapsim_profile::{Profile, ProfileWarning};
+use hapsim_profile::{Profile, ProfileWarning, StickySource};
 
 const NOTE: &str = "P1-P3: plan + launcher.conf + engine exec + ArkVM bootstrap (53 fake SAs)";
 
@@ -196,7 +196,7 @@ fn schema_collection(field: &str, items: Vec<Json>) -> Json {
 
 /// DESIGN §9.1: listing documents always carry `warnings` (an array, possibly
 /// empty) so a degraded source is visible without changing `schemaVersion`.
-fn with_warnings(document: Json, warnings: &[ProfileWarning]) -> Json {
+fn with_warnings(document: Json, warnings: &[ProfileWarning], sticky: &[StickySource]) -> Json {
     let mut root = match document {
         Json::Obj(map) => map,
         other => {
@@ -205,7 +205,7 @@ fn with_warnings(document: Json, warnings: &[ProfileWarning]) -> Json {
             map
         }
     };
-    let items = warnings
+    let mut items: Vec<Json> = warnings
         .iter()
         .map(|warning| {
             let mut obj = std::collections::BTreeMap::new();
@@ -221,6 +221,26 @@ fn with_warnings(document: Json, warnings: &[ProfileWarning]) -> Json {
             Json::Obj(obj)
         })
         .collect();
+    // Sticky listing is observational: the source is still used, so it sits
+    // in `warnings` next to unreadable sources instead of `skipped`.  `file`
+    // stays null and `parent` names the 1777 container that was listed.
+    for source in sticky {
+        let mut obj = std::collections::BTreeMap::new();
+        obj.insert(
+            "dir".to_string(),
+            Json::Str(source.dir.display().to_string()),
+        );
+        obj.insert("file".to_string(), Json::Null);
+        obj.insert(
+            "parent".to_string(),
+            Json::Str(source.parent.display().to_string()),
+        );
+        obj.insert(
+            "reason".to_string(),
+            Json::Str("sticky-listing-source".to_string()),
+        );
+        items.push(Json::Obj(obj));
+    }
     root.insert("warnings".to_string(), Json::Arr(items));
     Json::Obj(root)
 }
@@ -235,6 +255,20 @@ fn warn_skipped_profile_sources() {
             "HAPSIM-WARN profile-source-skipped dir={} reason={}",
             hapsim_dscore::json_string(&source.dir.display().to_string()),
             hapsim_dscore::json_string(source.reason)
+        );
+    }
+}
+
+/// `HAPSIM-WARN sticky-listing-source` for every adopted source that was
+/// found by listing a sticky world-writable (1777) `<home>` or
+/// `<home>/packs`.  Sticky prevents replacing entries, not adding them; the
+/// source stays adopted and the exit code is unchanged.
+fn warn_sticky_listing_sources(sources: &[StickySource]) {
+    for source in sources {
+        eprintln!(
+            "HAPSIM-WARN sticky-listing-source dir={} parent={}",
+            hapsim_dscore::json_string(&source.dir.display().to_string()),
+            hapsim_dscore::json_string(&source.parent.display().to_string())
         );
     }
 }
@@ -279,6 +313,7 @@ fn profiles_cmd(args: &[String]) -> Result<u8> {
     if let Some(name) = wanted {
         if !hapsim_profile::spec_is_path(&name) {
             warn_skipped_profile_sources();
+            warn_sticky_listing_sources(&hapsim_profile::sticky_listing_sources());
         }
         let profile = Profile::load(&name)?;
         println!(
@@ -289,12 +324,15 @@ fn profiles_cmd(args: &[String]) -> Result<u8> {
     }
 
     warn_skipped_profile_sources();
+    let sticky = hapsim_profile::sticky_listing_sources();
+    warn_sticky_listing_sources(&sticky);
     let listing = hapsim_profile::list_names_report()?;
     warn_unreadable_profile_sources(&listing.warnings);
     if names_only {
         if as_json {
             let items = listing.names.into_iter().map(Json::Str).collect();
-            let document = with_warnings(schema_collection("names", items), &listing.warnings);
+            let document =
+                with_warnings(schema_collection("names", items), &listing.warnings, &sticky);
             println!("{}", json::to_string(&document));
         } else {
             for name in listing.names {
@@ -325,7 +363,8 @@ fn profiles_cmd(args: &[String]) -> Result<u8> {
                 Json::Obj(obj)
             })
             .collect();
-        let document = with_warnings(schema_collection("profiles", items), &listing.warnings);
+        let document =
+            with_warnings(schema_collection("profiles", items), &listing.warnings, &sticky);
         println!("{}", json::to_string(&document));
         return Ok(0);
     }
@@ -716,6 +755,7 @@ fn run_cmd(args: &[String]) -> Result<u8> {
     let parsed = parse_run(args)?;
     if !hapsim_profile::spec_is_path(&parsed.profile) {
         warn_skipped_profile_sources();
+        warn_sticky_listing_sources(&hapsim_profile::sticky_listing_sources());
     }
     let profile = Profile::load(&parsed.profile)?;
     let data_root = match parsed.data_root {

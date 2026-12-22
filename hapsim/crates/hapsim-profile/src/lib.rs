@@ -337,10 +337,29 @@ pub fn search_dirs() -> Vec<PathBuf> {
 /// shown in `HAPSIM-WARN profile-source-skipped`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkippedSource {
+    /// `dir` names the refused source member itself for `world-writable`/
+    /// `unmarked`/`uid-unknown`, but the offending **ancestor** for
+    /// `world-writable-ancestor` (see [`hapsim_dscore::SkippedSource`]).
     pub dir: PathBuf,
     /// One token from `hapsim_dscore::reason`: `unmarked`, `world-writable`,
     /// `world-writable-ancestor` or `uid-unknown`.
     pub reason: &'static str,
+}
+
+/// A source that was adopted even though it was discovered by listing a
+/// sticky, world-writable (1777) container.  Sticky only stops non-owners
+/// from replacing or removing existing entries; it does **not** stop them
+/// from adding new ones (a new `<home>/packs/<version>` that then wins on
+/// version, or a new `<home>/profiles`).  This is an observational warning:
+/// the source is still used and the exit code is unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StickySource {
+    /// The enumerated source: a `<home>/packs/*` version directory or
+    /// `<home>/profiles`.
+    pub dir: PathBuf,
+    /// The 1777 container that was listed to find it: `<home>/packs` for a
+    /// version directory, `<home>` for `<home>/profiles`.
+    pub parent: PathBuf,
 }
 
 /// The resolved search path plus the ancestor directories that were refused.
@@ -351,6 +370,9 @@ pub struct SearchOutcome {
     /// Existing candidate profile directories skipped because their ancestor
     /// lacks a trust marker, is world-writable, or has an unknown euid.
     pub skipped: Vec<SkippedSource>,
+    /// Adopted sources that were found by listing a sticky, world-writable
+    /// container (see [`StickySource`]).  Never refuses a source.
+    pub sticky: Vec<StickySource>,
 }
 
 pub fn search_outcome() -> SearchOutcome {
@@ -372,8 +394,9 @@ pub fn search_outcome() -> SearchOutcome {
             skipped.push(source);
         }
     }
+    let mut sticky: Vec<StickySource> = Vec::new();
     if let Ok(root) = hapsim_dscore::data_root() {
-        let (home_dirs, home_skipped) = home_profile_dirs(&root);
+        let (home_dirs, home_skipped, home_sticky) = home_profile_dirs(&root);
         for dir in home_dirs {
             push_unique(&mut dirs, dir);
         }
@@ -382,14 +405,34 @@ pub fn search_outcome() -> SearchOutcome {
                 skipped.push(source);
             }
         }
+        for source in home_sticky {
+            if !sticky.contains(&source) {
+                sticky.push(source);
+            }
+        }
     }
-    SearchOutcome { dirs, skipped }
+    SearchOutcome {
+        dirs,
+        skipped,
+        sticky,
+    }
 }
 
 /// Profile directories contributed by the implicit `HAPSIM_HOME` sources
 /// (`<home>/packs/*` and `<home>/profiles`), plus the ones refused because a
 /// directory on the way to them is world-writable or has a world-writable
-/// non-sticky ancestor (V4/W-B/W-D).
+/// non-sticky ancestor (V4/W-B/W-D), plus adopted sources that were found by
+/// listing a sticky world-writable (1777) container.
+///
+/// The container boundary is exactly the two enumeration entries: the
+/// `<home>/packs` and `<home>` directories are listed, and their entries
+/// (`<home>/packs/<version>` and `<home>/profiles`) are the sources.  A
+/// 1777 `<home>/packs` or `<home>` lets another local user *add* a source
+/// (a higher version that then wins, or a new `profiles/`) even though
+/// sticky prevents replacing existing entries.  Sources and members below
+/// the entry (`<version>/hapsim`, `config/profiles`, ...) are covered by the
+/// `world-writable`/`world-writable-ancestor` refusal rules, not by this
+/// listing warning; it never refuses anything or changes the exit code.
 ///
 /// These sources are *implicit*: unlike `HAPSIM_PROFILES` (explicit, trusted
 /// like `--host`/`--sysroot`), nobody named them on the command line, so a
@@ -397,10 +440,12 @@ pub fn search_outcome() -> SearchOutcome {
 /// `reason="world-writable"`.  Otherwise any local user could drop a rewritten
 /// `phone.json` into the data root and have it picked up as a lower-priority
 /// source.  Split out so the rule is unit-testable without process-wide env.
-fn home_profile_dirs(root: &Path) -> (Vec<PathBuf>, Vec<SkippedSource>) {
+fn home_profile_dirs(root: &Path) -> (Vec<PathBuf>, Vec<SkippedSource>, Vec<StickySource>) {
     let mut dirs = Vec::new();
     let mut skipped = Vec::new();
+    let mut sticky = Vec::new();
     let packs = root.join("packs");
+    let packs_sticky = sticky_world_writable(&packs);
     if let Ok(entries) = std::fs::read_dir(&packs) {
         let mut pack_dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         // Highest version first (O1), so `locate` picks the newest installed
@@ -455,7 +500,12 @@ fn home_profile_dirs(root: &Path) -> (Vec<PathBuf>, Vec<SkippedSource>) {
                                     push_skipped(&mut skipped, source, refusal.problem.reason());
                                 }
                             }
-                            None => push_unique(&mut dirs, source),
+                            None => {
+                                if packs_sticky && source.is_dir() {
+                                    push_sticky(&mut sticky, entry.clone(), packs.clone());
+                                }
+                                push_unique(&mut dirs, source);
+                            }
                         }
                     }
                 }
@@ -472,9 +522,32 @@ fn home_profile_dirs(root: &Path) -> (Vec<PathBuf>, Vec<SkippedSource>) {
                 push_skipped(&mut skipped, home_profiles, refusal.problem.reason());
             }
         }
-        None => push_unique(&mut dirs, home_profiles),
+        None => {
+            if home_profiles.is_dir() && sticky_world_writable(root) {
+                push_sticky(&mut sticky, home_profiles.clone(), root.to_path_buf());
+            }
+            push_unique(&mut dirs, home_profiles);
+        }
     }
-    (dirs, skipped)
+    (dirs, skipped, sticky)
+}
+
+/// True when `path` exists and carries both `S_IWOTH` and the sticky bit
+/// (`1777`): others may add entries, but cannot rename or unlink ours.
+fn sticky_world_writable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match std::fs::metadata(path) {
+            Ok(meta) => meta.mode() & 0o002 != 0 && meta.mode() & 0o1000 != 0,
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
 }
 
 fn dir_name(path: &Path) -> &str {
@@ -502,8 +575,10 @@ fn pack_version_key(name: &str) -> Option<Vec<u64>> {
         }
         match rest.strip_prefix('.') {
             Some(after) if !after.is_empty() => rest = after,
-            // A non-dot tail is a suffix (or a malformed remainder such as
-            // `1.x`); the numeric prefix still orders the version.
+            // A non-dot tail is a suffix (`0.1.0-rc1`); the numeric prefix
+            // still orders the version.  A dot followed by a non-digit
+            // (`1.x`) is not a suffix: the next pass finds no leading digit,
+            // so the whole name is unparsable and sorts after every version.
             _ => return Some(numbers),
         }
     }
@@ -541,6 +616,13 @@ fn push_skipped(skipped: &mut Vec<SkippedSource>, dir: PathBuf, reason: &'static
     let source = SkippedSource { dir, reason };
     if !skipped.contains(&source) {
         skipped.push(source);
+    }
+}
+
+fn push_sticky(sticky: &mut Vec<StickySource>, dir: PathBuf, parent: PathBuf) {
+    let source = StickySource { dir, parent };
+    if !sticky.contains(&source) {
+        sticky.push(source);
     }
 }
 
@@ -718,6 +800,14 @@ pub fn list_names_report() -> Result<ProfileListing> {
 /// per entry, including the reason token.
 pub fn skipped_sources() -> Vec<SkippedSource> {
     search_outcome().skipped
+}
+
+/// Adopted sources that were found by listing a sticky world-writable (1777)
+/// `HAPSIM_HOME` or `HAPSIM_HOME/packs`.  Callers print one
+/// `HAPSIM-WARN sticky-listing-source` line per entry; the warning never
+/// refuses the source or changes the exit code.
+pub fn sticky_listing_sources() -> Vec<StickySource> {
+    search_outcome().sticky
 }
 
 /// `list_names_report` over an explicit search path, separated out so the
@@ -1228,14 +1318,14 @@ mod tests {
         let pack = home.join("packs/0.1.0/hapsim");
         let source = pack.join("lib/hapsim/config/profiles");
         std::fs::create_dir_all(&source).unwrap();
-        let (dirs, skipped) = home_profile_dirs(&home);
+        let (dirs, skipped, _) = home_profile_dirs(&home);
         assert!(dirs.contains(&source), "{dirs:?}");
         assert!(skipped.is_empty(), "{skipped:?}");
 
         // World-writable glob entry (`packs/*`): its sources are refused.
         let entry = home.join("packs/0.1.0");
         chmod_dir(&entry, 0o777);
-        let (dirs, skipped) = home_profile_dirs(&home);
+        let (dirs, skipped, _) = home_profile_dirs(&home);
         assert!(!dirs.contains(&source), "{dirs:?}");
         assert!(
             skipped
@@ -1249,7 +1339,7 @@ mod tests {
         let profiles = home2.join("profiles");
         std::fs::create_dir_all(&profiles).unwrap();
         chmod_dir(&profiles, 0o777);
-        let (dirs, skipped) = home_profile_dirs(&home2);
+        let (dirs, skipped, _) = home_profile_dirs(&home2);
         assert!(dirs.is_empty(), "{dirs:?}");
         assert_eq!(
             skipped,
@@ -1279,7 +1369,7 @@ mod tests {
         let root = temp_dir("version-order");
         install_version(&root, "0.1.0");
         install_version(&root, "0.2.0");
-        let (dirs, _) = home_profile_dirs(&root);
+        let (dirs, _, _) = home_profile_dirs(&root);
         assert!(
             dirs[0].starts_with(root.join("packs/0.2.0")),
             "0.2.0 must win over 0.1.0: {dirs:?}"
@@ -1288,7 +1378,7 @@ mod tests {
         let root = temp_dir("version-numeric");
         install_version(&root, "0.9.0");
         install_version(&root, "0.10.0");
-        let (dirs, _) = home_profile_dirs(&root);
+        let (dirs, _, _) = home_profile_dirs(&root);
         assert!(
             dirs[0].starts_with(root.join("packs/0.10.0")),
             "0.10.0 must win over 0.9.0 (numeric, not lexical): {dirs:?}"
@@ -1297,7 +1387,7 @@ mod tests {
         let root = temp_dir("version-latest");
         install_version(&root, "latest");
         install_version(&root, "0.1.0");
-        let (dirs, _) = home_profile_dirs(&root);
+        let (dirs, _, _) = home_profile_dirs(&root);
         assert!(
             dirs[0].starts_with(root.join("packs/0.1.0")),
             "a parsable version must beat 'latest': {dirs:?}"
@@ -1307,8 +1397,8 @@ mod tests {
         let root = temp_dir("version-tie");
         install_version(&root, "0.1.0");
         install_version(&root, "0.1.0-rc1");
-        let (first, _) = home_profile_dirs(&root);
-        let (second, _) = home_profile_dirs(&root);
+        let (first, _, _) = home_profile_dirs(&root);
+        let (second, _, _) = home_profile_dirs(&root);
         assert!(first[0].starts_with(root.join("packs/0.1.0/")), "{first:?}");
         assert_eq!(first, second, "version ordering must be stable");
     }
@@ -1323,7 +1413,7 @@ mod tests {
         let pack = home.join("packs/0.1.0/hapsim");
         // Glob entry `packs/0.1.0` stays 0755; only the pack dir is 0777.
         chmod_dir(&pack, 0o777);
-        let (dirs, skipped) = home_profile_dirs(&home);
+        let (dirs, skipped, _) = home_profile_dirs(&home);
         assert!(!dirs.contains(&source), "{dirs:?}");
         assert!(
             skipped
@@ -1335,7 +1425,7 @@ mod tests {
         chmod_dir(&pack, 0o755);
         // Candidate profile directory itself 0777, every ancestor 0755.
         chmod_dir(&source, 0o777);
-        let (dirs, skipped) = home_profile_dirs(&home);
+        let (dirs, skipped, _) = home_profile_dirs(&home);
         assert!(!dirs.contains(&source), "{dirs:?}");
         assert!(
             skipped
@@ -1358,7 +1448,7 @@ mod tests {
         let nested = install_version(&home, "0.1.0");
         let nested_pack = home.join("packs/0.1.0/hapsim");
         chmod_dir(&nested_pack.join("lib"), 0o777);
-        let (dirs, skipped) = home_profile_dirs(&home);
+        let (dirs, skipped, _) = home_profile_dirs(&home);
         assert!(!dirs.contains(&nested), "{dirs:?}");
         assert!(
             skipped
@@ -1367,7 +1457,7 @@ mod tests {
             "the intermediate <pack>/lib was not walked: {skipped:?}"
         );
         chmod_dir(&nested_pack.join("lib"), 0o755);
-        let (dirs, skipped) = home_profile_dirs(&home);
+        let (dirs, skipped, _) = home_profile_dirs(&home);
         assert!(dirs.contains(&nested), "{dirs:?}");
         assert!(skipped.is_empty(), "{skipped:?}");
 
@@ -1377,7 +1467,7 @@ mod tests {
         std::fs::create_dir_all(&flat).unwrap();
         let flat_pack = home.join("packs/0.1.0/hapsim");
         chmod_dir(&flat_pack.join("config"), 0o777);
-        let (dirs, skipped) = home_profile_dirs(&home);
+        let (dirs, skipped, _) = home_profile_dirs(&home);
         assert!(!dirs.contains(&flat), "{dirs:?}");
         assert!(
             skipped
@@ -1386,7 +1476,7 @@ mod tests {
             "the intermediate <pack>/config was not walked: {skipped:?}"
         );
         chmod_dir(&flat_pack.join("config"), 0o755);
-        let (dirs, skipped) = home_profile_dirs(&home);
+        let (dirs, skipped, _) = home_profile_dirs(&home);
         assert!(dirs.contains(&flat), "{dirs:?}");
         assert!(skipped.is_empty(), "{skipped:?}");
     }
@@ -1400,7 +1490,7 @@ mod tests {
         let home = root.join("home");
         let source = install_version(&home, "0.1.0");
         chmod_dir(&home.join("packs"), 0o777);
-        let (dirs, skipped) = home_profile_dirs(&home);
+        let (dirs, skipped, _) = home_profile_dirs(&home);
         assert!(!dirs.contains(&source), "{dirs:?}");
         assert!(
             skipped
@@ -1413,13 +1503,74 @@ mod tests {
         let profiles = home.join("profiles");
         std::fs::create_dir_all(&profiles).unwrap();
         chmod_dir(&home, 0o777);
-        let (dirs, skipped) = home_profile_dirs(&home);
+        let (dirs, skipped, _) = home_profile_dirs(&home);
         assert!(!dirs.contains(&profiles), "{dirs:?}");
         assert!(
             skipped
                 .iter()
                 .any(|s| s.dir == profiles && s.reason == "world-writable-ancestor"),
             "{skipped:?}"
+        );
+        chmod_dir(&home, 0o755);
+    }
+
+    /// Sticky 1777 containers only prevent replacing entries, not adding
+    /// them.  A source enumerated from such a container is still adopted
+    /// (exit code unchanged) but reported as `sticky-listing-source`:
+    /// `<home>/packs` for a `<home>/packs/<version>` entry and `<home>` for
+    /// `<home>/profiles`.  Members below the entry are not covered.
+    #[test]
+    fn sticky_world_writable_containers_report_but_keep_sources() {
+        let root = temp_dir("sticky-listing");
+        let home = root.join("home");
+        let source = install_version(&home, "0.1.0");
+        let entry = home.join("packs/0.1.0");
+        let packs = home.join("packs");
+        chmod_dir(&packs, 0o1777);
+
+        let (dirs, skipped, sticky) = home_profile_dirs(&home);
+        assert!(skipped.is_empty(), "{skipped:?}");
+        assert!(
+            dirs.contains(&source),
+            "a sticky container must not refuse the source: {dirs:?}"
+        );
+        assert_eq!(
+            sticky,
+            vec![StickySource {
+                dir: entry.clone(),
+                parent: packs.clone(),
+            }],
+            "a 1777 <home>/packs must warn once per enumerated entry"
+        );
+
+        // A non-sticky 0777 container is refused by the ancestor rule, so
+        // there is no adopted source to warn about.
+        chmod_dir(&packs, 0o777);
+        let (dirs, skipped, sticky) = home_profile_dirs(&home);
+        assert!(!dirs.contains(&source), "{dirs:?}");
+        assert!(sticky.is_empty(), "{sticky:?}");
+        assert!(
+            skipped
+                .iter()
+                .any(|s| s.dir == source && s.reason == "world-writable-ancestor"),
+            "{skipped:?}"
+        );
+
+        // `<home>/profiles` is enumerated from `<home>` itself.
+        chmod_dir(&packs, 0o755);
+        let profiles = home.join("profiles");
+        std::fs::create_dir_all(&profiles).unwrap();
+        chmod_dir(&home, 0o1777);
+        let (dirs, skipped, sticky) = home_profile_dirs(&home);
+        assert!(skipped.is_empty(), "{skipped:?}");
+        assert!(dirs.contains(&profiles), "{dirs:?}");
+        assert_eq!(
+            sticky,
+            vec![StickySource {
+                dir: profiles.clone(),
+                parent: home.clone(),
+            }],
+            "a 1777 <home> must warn for the enumerated profiles directory"
         );
         chmod_dir(&home, 0o755);
     }

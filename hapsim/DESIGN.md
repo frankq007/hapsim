@@ -677,8 +677,10 @@ sticky** 时整体丢弃该候选（`reason="world-writable-ancestor"`）；
 绝不用于推导 `var.H`/`var.SYSROOT` 或执行其 `host/bin/hapsim_engine`；
 只检查到 pack 根不够——`host/` 或 `sysroot/` 单独世界可写同样可让本地
 用户替换 engine/镜像。只有回退真正被采用时才向 stderr 发
-`HAPSIM-WARN pack-source-skipped dir="<path>" reason="world-writable"`（或
-`reason="world-writable-ancestor"`、`reason="uid-unknown"`）；显式
+`HAPSIM-WARN pack-source-skipped dir="<path>" reason="world-writable"`（这里
+`dir` 是来源自身的世界可写成员，如 pack 根、`host/`、`sysroot/`、
+`host/bin`；`reason="world-writable-ancestor"` 时 `dir` 是祖先链上肇事的
+祖先目录，`reason="uid-unknown"` 时是来源根）；显式
 `--host`/`--sysroot` 或对应环境变量指名的来源不受此检查影响，也不打印
 该行。
 所有候选都被拒时按既有错误失败：exit 2 +
@@ -1678,9 +1680,10 @@ engine 行与 CLI 行两类。engine 行是：
 或回退扫描的 `HAPSIM-ENGINE-` 事件行）自相矛盾时打印
 `HAPSIM-WARN status-contradictory instance=<instance> (appStarted=true with bootstrapOnly=true; status normalized to runtime=unknown appStarted=false bootstrapOnly=false)`
 （`--json` 下同样只到 stderr，绝不进 JSON 文档）。来源类告警也各占一行、
-只到 stderr：`HAPSIM-WARN profile-source-skipped dir="<path>" reason="unmarked|world-writable|world-writable-ancestor|uid-unknown"`（候选 profile 目录被拒）、
+只到 stderr：`HAPSIM-WARN profile-source-skipped dir="<path>" reason="unmarked|world-writable|world-writable-ancestor|uid-unknown"`（候选 profile 目录被拒；`dir` 对 `unmarked`/`uid-unknown` 指候选目录，对 `world-writable` 指来源自身的世界可写成员，对 `world-writable-ancestor` 指肇事祖先目录）、
 `HAPSIM-WARN profile-source-unreadable dir="<path>" file="<name>|-" reason="<why>"`（来源可读但内容/目录读取降级）、
-`HAPSIM-WARN pack-source-skipped dir="<path>" reason="world-writable|world-writable-ancestor|uid-unknown"`（launch 回退候选被拒，仅在回退真正被采用时出现）。
+`HAPSIM-WARN sticky-listing-source dir="<source>" parent="<container>"`（枚举 `<home>/packs` 或 `<home>` 得到的来源被采用，但容器是 sticky world-writable 1777；仅观测，不改变 rc；`--json` 的 `warnings` 同样收录，`file` 为 `null`）、
+`HAPSIM-WARN pack-source-skipped dir="<path>" reason="world-writable|world-writable-ancestor|uid-unknown"`（launch 回退候选被拒，仅在回退真正被采用时出现；`dir` 语义同上：`world-writable` 指来源成员、`world-writable-ancestor` 指祖先目录、`uid-unknown` 指来源根）。
 engine 自身在可选
 JSNApi 符号缺失时也只向 stderr 打印
 `HAPSIM-WARN bootstrap-symbol-missing symbol=<name> <consequence>`（每个
@@ -1932,6 +1935,22 @@ Want 参数（`--` 之后）：
    这两类是**隐式**来源（用户没有指名），而第 1 项 `HAPSIM_PROFILES` 是
    **显式**来源，按用户意图信任，世界可写也照用（与 `--host`/`--sysroot`
    同口径）。
+   两类 WARN 的 `dir` 语义必须区分：`profile-source-skipped` 的
+   `world-writable` 指来源自身的世界可写成员（`packs/*` 条目、pack 目录或
+   候选目录），`world-writable-ancestor` 指祖先链上的肇事祖先目录，
+   `unmarked`/`uid-unknown` 指候选目录；`pack-source-skipped` 同理
+   （来源成员 / 肇事祖先 / 来源根）。不要把这些 `dir` 一概当成“来源路径”。
+   此外，**sticky 只防替换、不防新增**：1777 容器放行，但能写它的本地
+   用户仍可新建条目。枚举入口只有两级——`<home>/packs`（来源是
+   `<home>/packs/<version>`）与 `<home>`（来源是 `<home>/profiles`）；
+   来源来自这种 1777 容器时发
+   `HAPSIM-WARN sticky-listing-source dir="<source>" parent="<container>"`，
+   仅观测、不改变 rc、来源照常采用。已知可新建路径是
+   `<home>/packs/<新版本>`（O1 最高版本优先会放大风险）与
+   `<home>/profiles`；`<version>/hapsim` 等内容不算本规则。`profiles/`
+   自身是来源目录而非枚举容器：它自己 1777 时按来源自身的
+   `world-writable` 拒绝，不产生本告警。owner 2026-12-22 裁决不收紧判据
+   （理由与残余风险见 §18.1 第 16 项）。
 
 标记校验只能**排除误命中**：把二进制复制到没有标记的临时目录、再在旁边
 植入 `config/profiles/phone.json` 不会生效。它不是安全边界——标记文件与
@@ -2153,7 +2172,7 @@ warning（目录级 `file=null`）。只有“一个可读 profile 都没有”�
 | P1 | engine + launcher.conf + 实例/param | `--config-only` 生成可读配置；`--dry-run` 通过 ✅；`hapsim_engine` 解析 argv/conf，先建实例目录并持 `.lock`，再建目录树、`control.sock`，按 system.para → hapsim.para → conf param → persist.para 灌参（persist 通常最高，保留键只读，不回写）；CLI exec engine 并转发退出码/`--timeout`（124）；host 构建报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 |
 | P2 | CLI run/plan/profile/instances | `hapsim profiles`、`instances`、`path`、`completion`、`run --headless`（含 `--fresh`、`--engine`）✅；HAP 预检/安装仍属 P4 |
 | P3 | Bootstrap + SamgrHost + SA 注册表 | 53 个注册项（2 个手写 SA + 51 个空壳）注册并逐个查询通过，bootstrap 在镜像 ArkVM 上由 engine 执行 ✅；手写 SA 是 semantic/registry-local，native samgr/ipc 同 SONAME shim（拦截 framework 调用）留到 P5 |
-| P4 | HAP 预检 + BundleDb + 安装 + Bootstrap 入口改 `main(args)` | 安装/卸载/列表/去重；错误码正确；bootstrap 按 `main_module`/`main_function` 调用 `com.hapsim.Bootstrap.main(args)`，argv 顺序与内容原样透传；缺键/指向不存在目标明确失败；P1–P3 的 IIFE 路径保持现状（详见下方 P4 入口验收） |
+| P4 | HAP 预检 + BundleDb + 安装 + Bootstrap 入口改 `main(args)` | 安装/卸载/列表/去重；错误码正确；HAP 元数据预检调用 `validate_metadata`，非法 name/ability 拒绝安装且有测试（详见下方 P4 前置验收）；bootstrap 按 `main_module`/`main_function` 调用 `com.hapsim.Bootstrap.main(args)`，argv 顺序与内容原样透传；缺键/指向不存在目标明确失败；P1–P3 的 IIFE 路径保持现状（详见下方 P4 入口验收） |
 | P5 | AbilityHost + 入口解析（镜像运行时；`libruntime.z.so`/`libappkit_native.z.so`/`libabilityms.z.so`，samgr/ipc native shim 先行） | UIAbility onCreate/onForeground 被调用 |
 | P6 | ArkUI（`libace_compatible.z.so`）+ 离屏 surface + 首帧 | 最小页面渲染，`window-first-frame` 事件 |
 | P7 | 控制面 + dump-views + screenshot | JSON 树/PNG 可用；UI 线程一致 |
@@ -2178,6 +2197,23 @@ warning（目录级 `file=null`）。只有“一个可读 profile 都没有”�
    `config-error`、指向不存在 `bootstrap-entry-missing`），不得静默成功；
 4. 与 P1–P3 互不干扰：P1–P3 的 IIFE 路径保持现状，`HAPSIM-P1-P3-OK`
    继续通过；P4 入口失败不改变 P1–P3 成功状态行的语义。
+
+**P4 前置验收（HAP 元数据）**（与 P4 入口验收并列，二者都是 P4 的准入
+门槛）：
+
+1. P4 的 HAP 预检必须调用 `hapsim_plan::hap_meta::validate_metadata`
+   （或等价的逐字段 helper）：从 `module.json5`/`pack.info` 取出的
+   `app.bundleName`、`module.name`、`abilities[].name` 在构建 `Plan` 或写
+   `launcher.conf`/`bundle.json` **之前**逐项校验；非法 name/ability
+   （空串、`.`/`..`、超 255 字节、控制字符/换行、反斜杠、空白、`=`、
+   `;`、引号、非法首字符）→ exit 2，**拒绝安装**，且不产生 conf/安装
+   布局副作用；
+2. 必须有测试固定这一拒绝：`hap_meta` 单测固定 helper 本体；P4 还要有
+   黑盒/fixture HAP 用例，断言非法 `module.json5` 被预检拒绝、合法 HAP
+   通过；
+3. 已知状态：P1–P3 不解析 HAP，`validate_metadata` **尚未接线**；CLI 自带
+   的 bundleName 参数沿用既有的转义路径。P4 落地时必须接线后才能声明
+   P4 通过。
 
 每个阶段都必须有：
 - 自动化测试（unit/integration/fixture HAP）；
@@ -2337,7 +2373,8 @@ com.hapsim.fixture/
 > 契约）也是同日裁决，一并追加在列表末尾。第 13 项（可选 JSNApi 符号缺失
 > 不得报 ok）与第 14 项（`--data-root` 必须是专用目录）同样是 2026-12-22
 > 裁决，追加在列表末尾。第 15 项（`--fresh` 非原子语义）同样是 2026-12-22
-> 裁决，追加在列表末尾。
+> 裁决，追加在列表末尾。第 16 项（sticky 只防替换不防新增）同样是
+> 2026-12-22 裁决，追加在列表末尾。
 
 1. **参数优先级**：`system.para` → `hapsim.para` → conf `param` →
    `persist.para`，`persist.para` 通常最高；它只存用户显式设过的键，派生值
@@ -2487,6 +2524,27 @@ com.hapsim.fixture/
     `--fresh`，但**已删除的子树不会因重跑而恢复**（它们本就是要清空的
     应用数据）。成功路径行为不变：仍只清这三项，`data/bundles`、
     `persist.para`、`files`、`mnt` 与外部存储不动。
+16. **sticky 只防替换、不防新增**（owner 2026-12-22 裁决）：**不收紧**
+    `hapsim-dscore` 的 trust predicate 与 reason 词表，也不拒绝 sticky
+    目录下靠枚举/新建发现的来源。理由：低成本、可观测优先；收紧判据会把
+    `/tmp`、`/var/tmp` 等常见但合法的祖先连同枚举行为一起误伤，且真正
+    的防护需要写权限模型（谁能在容器内新建条目），超出当前信任谓词。
+    具体做法只有两件：
+    - 文档写清 sticky 豁免（1777）只防替换：它能阻止非 owner
+      rename/unlink 他人条目，但**不阻止新建**。已知可新建路径：
+      `<home>/packs/<新版本>`（新建后按最高版本优先被采用，O1 会放大该
+      风险）与 `<home>/profiles`。容器边界只有枚举入口的两级
+      （`<home>/packs` 与 `<home>`；`profiles/` 自身是来源目录，1777 时按
+      `world-writable` 拒绝，不是本告警）；`<version>/hapsim` 等内容仍属
+      来源成员，由既有 `world-writable`/`world-writable-ancestor` 规则
+      处理。
+    - 当来源来自枚举发现且其父目录是 sticky world-writable（1777）时，
+      输出 `HAPSIM-WARN sticky-listing-source dir="<source>"
+      parent="<container>"`；**不得影响 rc**，来源照常采用，并同样进入
+      `--json` 列表的 `warnings` 数组（`file=null`，带 `parent`）。
+    残余风险：能写该 1777 容器的本地用户仍可新建来源（例如投放一个更高
+    版本 pack 或新的 `<home>/profiles`），该告警只是让行为可观测，不是
+    阻止。
 
 ### 18.2 仍未决
 

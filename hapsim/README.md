@@ -71,7 +71,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 114 个：95 单元 + 19 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 115 个：96 单元 + 19 CLI 黑盒契约）+ `p1.sh` |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
 | OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并执行 bootstrap | 已实现（依赖本地镜像 sysroot） | `p3.sh` |
@@ -106,7 +106,7 @@ conf；config-only/dry-run 走 print-only）；`p1.sh` 的 held-lock 用例
 
 ```bash
 tests/integration/run-all.sh       # cargo test + engine/boot selftest + P1/P2 + P3
-cargo test                         # workspace 测试（114 个）
+cargo test                         # workspace 测试（数量见上）
 native/engine/selftest.sh          # 配置/实例/param/锁
 node arkts/bootstrap/selftest.js   # SA 表/占位 id/消息净化（run-all 已包含）
 tests/integration/p1.sh            # P1/P2 验收
@@ -141,7 +141,11 @@ profile 目录在**运行期**解析（不依赖编译期仓库路径），顺�
 世界可写（`mode & S_IWOTH`，**不区分 owner**）的祖先一律跳过，即使带标记
 也不接受，打印同样的行、`reason="world-writable"`；effective uid 读不到时
 同样拒绝，`reason="uid-unknown"`（fail-closed，不会用可执行文件 owner
-顶替）。除目录自身外，**祖先链**也逐级 stat 到文件系统根：世界可写且
+顶替）。WARN 行的 `dir` 语义随 reason 变化：`unmarked`/`uid-unknown`
+指向被拒的候选目录，`world-writable` 指向来源自身的世界可写成员（候选
+目录、pack 根、`host/` 等），`world-writable-ancestor` 则指向**肇事祖先
+目录**（如 `<home>/packs`），不是被拒的来源路径。除目录自身外，
+**祖先链**也逐级 stat 到文件系统根：世界可写且
 **无 sticky** 的祖先同样拒绝（`reason="world-writable-ancestor"`）；
 世界可写**带 sticky** 的祖先（`/tmp`、`/var/tmp`、`/dev/shm`）放行，
 因为 sticky 禁止非 owner rename/unlink 他人条目。来源目录自身世界可写
@@ -159,14 +163,36 @@ profiles 目录一路 stat 到文件系统根——`$HAPSIM_HOME/packs`、`$HAPS
 `~/.hapsim/packs/<version>/hapsim` 下 `profiles --names` /
 `profiles --json` 正常返回。
 
+**sticky 只防替换、不防新增**（owner 2026-12-22 裁决，见 DESIGN §18.1
+第 16 项）：1777 的祖先/容器放行，因为非 owner 不能 rename/unlink 别人的
+条目；但 sticky **不禁止新建条目**。枚举发现的来源若其父目录是 1777，
+则额外打印一条观测告警（来源仍被采用，**不改变 rc**）：
+
+```
+HAPSIM-WARN sticky-listing-source dir="<source>" parent="<container>"
+```
+
+规则边界只有枚举入口的两级：`<home>/packs` 被列出时，来源是
+`<home>/packs/<version>`、父目录是 `<home>/packs`；`<home>/profiles` 是
+`<home>` 列出的来源、父目录是 `<home>`。`<version>/hapsim`、`config`、
+候选 `config/profiles` 等条目内部仍由上面的
+`world-writable`/`world-writable-ancestor` 拒绝规则处理，不触发这条告警。
+`<home>/profiles` 本身是来源目录、不是枚举容器：它自己 1777 时按来源
+自身世界可写拒绝（`reason="world-writable"`），不产生本告警。
+已知可新建路径：`<home>/packs/<新版本>`（新建后按 O1「最高版本优先」直接
+被采用，因此会放大该风险）与 `<home>/profiles`。选择不收紧判据的理由是
+低成本、可观测优先；真正防护需要写权限模型。残余风险：能写该 1777 容器
+的本地用户仍可新建来源。
+
 列目录时单个来源里的坏文件**降级**为
 `HAPSIM-WARN profile-source-unreadable dir="<path>" file="<name>" reason="<...>"`
 （stderr），健康来源照常列出。目录级问题（`read_dir` 失败、权限、路径不是
 目录、文件名非 UTF-8）同样降级，`file="-"`（`--json` 中 `file` 为
 `null`）。WARN 的 `dir`/`file`/`reason` 值统一用双引号包裹并转义内部
 引号/反斜杠，路径含空格也不会裂成额外 token；`--json` 不受影响。
-`--json` 列表因此带 `{"warnings":[{"dir","file","reason"}]}`，`schemaVersion`
-仍为 1。一个可读 profile 都没有时仍不会 `rc=0` 返回空列表：
+`--json` 列表因此带 `{"warnings":[{"dir","file","reason"}]}`（sticky 条目
+另带 `parent`，`file` 为 `null`，`reason` 为 `sticky-listing-source`），
+`schemaVersion` 仍为 1。一个可读 profile 都没有时仍不会 `rc=0` 返回空列表：
 `profiles-missing` 表示没有任何 profile 数据，`profiles-unreadable` 表示
 所有来源都拿不到可读 profile（错误 message 指认第一个坏来源）；两者都
 exit 2，`--json` 下给
@@ -193,8 +219,10 @@ pack 检查其 `host/`、`sysroot/`、`host/bin/`，所以“开发树回退”�
 **带 sticky** 的祖先（`/tmp` 等）放行；来源目录自身世界可写仍一律拒绝，
 不豁免 sticky；euid 不可得时 fail-closed。被拒候选绝不从中推导
 `var.H`/`var.SYSROOT` 或执行其 engine；只有回退真正被采用时才发
-`HAPSIM-WARN pack-source-skipped dir="<path>" reason="world-writable"`（或
-`reason="world-writable-ancestor"`、`reason="uid-unknown"`），显式
+`HAPSIM-WARN pack-source-skipped dir="<path>" reason="world-writable"`（此处
+`dir` 是来源自身的世界可写成员，如 pack 根、`host/`、`sysroot/`、
+`host/bin`；`reason="world-writable-ancestor"` 时 `dir` 是肇事祖先目录，
+`reason="uid-unknown"` 时是来源根），显式
 `--host`/`--sysroot`（或对应的环境变量）
 不会描述这些未被采用的候选。所有候选都被拒时按既有错误失败：exit 2 +
 `cannot locate the host pack: pass --host or set HAPSIM_HOST`。开发仓库下
@@ -292,9 +320,12 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
   `HAPSIM_HOME` 下的 packs/profiles 是隐式来源，目录世界可写时同样跳过
   并告警，并检查 `HAPSIM_HOME/packs`、`HAPSIM_HOME` 及其祖先链；显式
   `HAPSIM_PROFILES` 按用户意图信任（世界可写也照用，同
-  `--host`/`--sysroot`）。标记只用于排除误命中，**不**构成对
-  同机低权限用户的防线：能写标记目录的对手也能伪造标记。
-  profile 内容本身没有签名/来源摘要，仍不应视为可信输入。
+  `--host`/`--sysroot`）。**sticky 豁免只防替换、不防新增**：1777 的
+  `<home>`/`<home>/packs` 放行，但能写它的本地用户仍可新增
+  `<home>/profiles` 或更高版本的 `<home>/packs/<version>`；这种枚举来源
+  会打印 `sticky-listing-source` 观测告警（rc 不变）。标记只用于排除
+  误命中，**不**构成对同机低权限用户的防线：能写标记目录的对手也能伪造
+  标记。profile 内容本身没有签名/来源摘要，仍不应视为可信输入。
 - `capabilities` 命令尚未实现（P8+）；实现时必须如实列出以上未校验项，
   而不是把“没有字段”当成“已校验”。
 
@@ -547,7 +578,7 @@ RenderService/EGL/GPU；`selftest.sh` 校验 PNG 尺寸、颜色与文字像素�
   `p3.sh` 需要本机已提取的镜像 sysroot 才会运行，否则 `run-all.sh` 打印
   `P3 integration SKIPPED`。
 
-`tests/integration/run-all.sh` 一条命令跑完：`cargo test`（114 个）、
+`tests/integration/run-all.sh` 一条命令跑完：`cargo test`（数量见上）、
 engine selftest、bootstrap selftest（node 不存在时 exit 2）、P1/P2 与
 （镜像 sysroot 存在时的）P3 集成测试。脚本用 bash `set -o pipefail`：
 任一子测试失败会立即停止，不会在失败后仍打印 OK。缺镜像 sysroot 时 P3

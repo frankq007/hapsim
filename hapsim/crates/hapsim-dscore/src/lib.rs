@@ -224,6 +224,12 @@ pub fn pack_layer(pack: &Path) -> Option<PathBuf> {
 /// these on stderr; the library never prints.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkippedSource {
+    /// Which path this names depends on `reason`: for `world-writable` it is
+    /// the offending member of the source itself (the pack root, `host/`,
+    /// `host/bin/`, or a candidate profile directory); for
+    /// `world-writable-ancestor` it is the offending directory **above** the
+    /// source (for example `<home>/packs`); for `unmarked`/`uid-unknown` it
+    /// is the candidate source directory.
     pub dir: PathBuf,
     /// One token from [`reason`] (`world-writable`, `world-writable-ancestor`,
     /// `uid-unknown`, `unmarked`).
@@ -244,12 +250,18 @@ pub struct SourceSearch {
 /// cannot drift (O3).
 pub mod reason {
     /// A directory that is itself a source or a source member is world-writable.
+    /// The `dir` reported with this reason is that member (pack root, `host/`,
+    /// `host/bin/`, or the candidate profile directory), never an ancestor.
     pub const WORLD_WRITABLE: &str = "world-writable";
     /// An ancestor of the source is world-writable and lacks the sticky bit.
+    /// The `dir` reported with this reason is the offending ancestor
+    /// (for example `<home>/packs`), not the source it refuses.
     pub const WORLD_WRITABLE_ANCESTOR: &str = "world-writable-ancestor";
     /// The effective uid could not be determined, so the rule fails closed.
+    /// The `dir` reported with this reason is the candidate source directory.
     pub const UID_UNKNOWN: &str = "uid-unknown";
     /// A required development-tree or pack marker is missing.
+    /// The `dir` reported with this reason is the candidate source directory.
     pub const UNMARKED: &str = "unmarked";
 }
 

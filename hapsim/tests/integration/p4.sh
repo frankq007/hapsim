@@ -601,7 +601,8 @@ cleanup_u1
 # `sysroot/` and `host/bin/` are checked exactly like an installed pack, so a
 # 0777 `host/` refuses the tree instead of falling through to it after the
 # pack candidate was rejected.  With every candidate refused the documented
-# failure is rc=2 and the planted engine never runs.
+# failure is rc=2 and the planted engine never runs.  The WARN `dir` for
+# `world-writable` is the refused member (`<dev>/host`), not the tree root.
 echo "== W-A world-writable host/ in a development tree refuses the fallback"
 wa_dev=$tmp/wa-dev
 wa_marker=$tmp/wa-marker
@@ -641,10 +642,48 @@ if grep -q "^var.H .* = $wa_dev" "$tmp/wa.out"; then
     fail "W-A: a refused development tree still produced var.H"
 fi
 
+# Y5: a marked development tree does not vouch for its own profile candidate.
+# `<dev>/config/profiles` being 0777 while the rest of the tree is 0755 must
+# refuse that source, exactly as W-A refuses a 0777 `<dev>/host`.  The
+# judgement here is the planted value, not the script's own claim: the
+# tampered model must never reach launcher.conf, while the run still succeeds
+# from the legit HAPSIM_HOME profile.  In the WARN line `dir` names the
+# refused source member (the candidate), not an ancestor.
+echo "== Y5 world-writable config/profiles in a marked development tree"
+y5_dev=$tmp/y5-dev
+mkdir -p "$y5_dev/bin" "$y5_dev/config/profiles" "$tmp/y5-host" "$tmp/y5-sysroot"
+cp "$cli" "$y5_dev/bin/hapsim"
+printf '[workspace]\n' >"$y5_dev/Cargo.toml"
+sed 's/"model": "hapsim Phone"/"model": "Y5-FORGE"/' \
+    "$profiles_src/phone.json" >"$y5_dev/config/profiles/phone.json"
+chmod 0755 "$y5_dev" "$y5_dev/config"
+chmod 0777 "$y5_dev/config/profiles"
+[ -n "$(find "$y5_dev/config/profiles" -maxdepth 0 -perm -0002 2>/dev/null)" ] \
+    || fail "Y5: fixture config/profiles is not world-writable"
+
+env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT \
+    HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
+    "$y5_dev/bin/hapsim" run com.example.app --config-only --headless \
+    --instance y5 --data-root "$tmp/y5-data" --profile phone \
+    --host "$tmp/y5-host" --sysroot "$tmp/y5-sysroot" \
+    >"$tmp/y5.out" 2>"$tmp/y5.err" \
+    || { cat "$tmp/y5.err"; fail "Y5: run --config-only failed"; }
+y5_conf=$(sed -n 's/^HAPSIM-CONFIG-OK //p' "$tmp/y5.out")
+[ -f "$y5_conf" ] || fail "Y5: config marker points at a missing file"
+grep -q 'const.product.model=hapsim Phone$' "$y5_conf" \
+    || fail "Y5: the legit HAPSIM_HOME profile was not used"
+if grep -q 'Y5-FORGE' "$y5_conf"; then
+    fail "Y5: a world-writable <dev>/config/profiles was adopted"
+fi
+grep -q "HAPSIM-WARN profile-source-skipped dir=\"$y5_dev/config/profiles\" reason=\"world-writable\"" \
+    "$tmp/y5.err" \
+    || { cat "$tmp/y5.err"; fail "Y5: the 0777 candidate under a marked ancestor was not reported"; }
+
 # W-B: the ancestor chain above a pack root is part of the trust boundary.
 # A plain 0777 parent (no sticky) refuses the candidate even when the pack
 # itself is 0755; a sticky 1777 parent is accepted, because sticky prevents
-# non-owners from renaming or unlinking our entries.
+# non-owners from renaming or unlinking our entries.  The refusal's `dir` is
+# that offending ancestor (the parent), not the pack.
 echo "== W-B non-sticky world-writable pack parent refuses the fallback"
 wb_parent=$tmp/wb-parent
 wb_pack=$wb_parent/pack
@@ -744,6 +783,60 @@ grep -q '"code": "profiles-missing"' "$tmp/wd-home.json" \
 grep -q "HAPSIM-WARN profile-source-skipped dir=\"$wd_home/profiles\" reason=\"world-writable-ancestor\"" \
     "$tmp/wd-home.err" \
     || { cat "$tmp/wd-home.err"; fail "W-D home: world-writable <home> was not reported"; }
+
+# Owner decision 2026-12-22: sticky (1777) only prevents replacing existing
+# entries, not adding new ones.  An enumerated source under a 1777 container
+# is still adopted, but reported as `sticky-listing-source`; the warning must
+# not change rc.  The container boundary is the enumerated level itself:
+# `<home>/packs` for a `<home>/packs/<version>` entry and `<home>` for
+# `<home>/profiles`.  Members below the entry are not covered by this rule.
+echo "== sticky 1777 <home>/packs keeps the source, warns, rc=0"
+sticky_packs=$tmp/sticky-packs
+install_pack "$sticky_packs"
+chmod 1777 "$sticky_packs/packs"
+[ -n "$(find "$sticky_packs/packs" -maxdepth 0 -perm -1000 2>/dev/null)" ] \
+    || fail "sticky packs: fixture <home>/packs lacks the sticky bit"
+set +e
+env -u HAPSIM_PROFILES HAPSIM_HOME="$sticky_packs" HOME="$tmp/home2" \
+    "$installed/bin/hapsim" profiles --names --json \
+    >"$tmp/sticky-packs.json" 2>"$tmp/sticky-packs.err"
+sticky_packs_code=$?
+set -e
+[ "$sticky_packs_code" -eq 0 ] \
+    || { cat "$tmp/sticky-packs.err"; fail "sticky packs: expected exit 0 (source still adopted), got $sticky_packs_code"; }
+grep -q '"phone"' "$tmp/sticky-packs.json" \
+    || { cat "$tmp/sticky-packs.json"; fail "sticky packs: the source was not adopted"; }
+grep -q "HAPSIM-WARN sticky-listing-source dir=\"$sticky_packs/packs/0.1.0\" parent=\"$sticky_packs/packs\"" \
+    "$tmp/sticky-packs.err" \
+    || { cat "$tmp/sticky-packs.err"; fail "sticky packs: no sticky-listing-source warning for the enumerated version"; }
+grep -q '"reason": "sticky-listing-source"' "$tmp/sticky-packs.json" \
+    || { cat "$tmp/sticky-packs.json"; fail "sticky packs: --json warnings lacks sticky-listing-source"; }
+grep -q "\"parent\": \"$sticky_packs/packs\"" "$tmp/sticky-packs.json" \
+    || { cat "$tmp/sticky-packs.json"; fail "sticky packs: --json warning lacks the container parent"; }
+
+echo "== sticky 1777 <home> keeps <home>/profiles, warns, rc=0"
+sticky_prof=$tmp/sticky-profiles
+mkdir -p "$sticky_prof/profiles"
+cp "$profiles_src/phone.json" "$sticky_prof/profiles/phone.json"
+chmod 0755 "$sticky_prof/profiles"
+chmod 1777 "$sticky_prof"
+[ -n "$(find "$sticky_prof" -maxdepth 0 -perm -1000 2>/dev/null)" ] \
+    || fail "sticky profiles: fixture <home> lacks the sticky bit"
+set +e
+env -u HAPSIM_PROFILES HAPSIM_HOME="$sticky_prof" HOME="$tmp/home2" \
+    "$installed/bin/hapsim" profiles --names --json \
+    >"$tmp/sticky-profiles.json" 2>"$tmp/sticky-profiles.err"
+sticky_prof_code=$?
+set -e
+[ "$sticky_prof_code" -eq 0 ] \
+    || { cat "$tmp/sticky-profiles.err"; fail "sticky profiles: expected exit 0, got $sticky_prof_code"; }
+grep -q '"phone"' "$tmp/sticky-profiles.json" \
+    || { cat "$tmp/sticky-profiles.json"; fail "sticky profiles: <home>/profiles was not adopted"; }
+grep -q "HAPSIM-WARN sticky-listing-source dir=\"$sticky_prof/profiles\" parent=\"$sticky_prof\"" \
+    "$tmp/sticky-profiles.err" \
+    || { cat "$tmp/sticky-profiles.err"; fail "sticky profiles: no sticky-listing-source warning"; }
+grep -q '"reason": "sticky-listing-source"' "$tmp/sticky-profiles.json" \
+    || { cat "$tmp/sticky-profiles.json"; fail "sticky profiles: --json warnings lacks sticky-listing-source"; }
 
 # V1: a 0755 pack root does not vouch for host/ or sysroot/.  With host/ 0777
 # and no --host/--sysroot the launch fallback must refuse the candidate as a
