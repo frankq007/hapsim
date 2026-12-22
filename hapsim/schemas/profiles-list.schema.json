@@ -1,0 +1,49 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://hapsim.dev/schemas/profiles-list.schema.json",
+  "title": "hapsim profile list document",
+  "description": "`profiles --names --json` ({names}) and `profiles --json` ({profiles}). Both always carry a warnings array; a degraded source adds one entry there and one HAPSIM-WARN profile-source-unreadable line on stderr, while healthy sources still list.",
+  "type": "object",
+  "required": ["schemaVersion", "warnings"],
+  "additionalProperties": false,
+  "oneOf": [
+    { "required": ["names"] },
+    { "required": ["profiles"] }
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "names": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" }
+    },
+    "profiles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "deviceType", "width", "height", "densityDpi", "description"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string" },
+          "deviceType": { "type": "string" },
+          "width": { "type": "integer", "minimum": 1 },
+          "height": { "type": "integer", "minimum": 1 },
+          "densityDpi": { "type": "integer", "minimum": 1 },
+          "description": { "type": "string" }
+        }
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["dir", "file", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "dir": { "type": "string" },
+          "file": { "type": ["string", "null"] },
+          "reason": { "type": "string" }
+        }
+      }
+    }
+  }
+}

@@ -73,6 +73,13 @@ done
 "$cli" profiles --names --json >"$tmp/names.json"
 grep -q '"schemaVersion": 1' "$tmp/names.json" || fail "profiles --names --json has no schemaVersion"
 grep -q '"names"' "$tmp/names.json" || fail "profiles --names --json is not a names document"
+grep -q '"warnings": \[' "$tmp/names.json" || fail "profiles --names --json has no warnings array"
+
+echo "== version / completion"
+"$cli" version | grep -q '^hapsim [0-9][^ ]* (P1-P3)$' || fail "version did not print a version line"
+completion=$("$cli" completion bash) || fail "completion bash failed"
+[ -n "$completion" ] || fail "completion bash printed nothing"
+printf '%s\n' "$completion" | grep -q 'complete' || fail "completion bash has no completion body"
 
 echo "== dry run"
 # shellcheck disable=SC2086
@@ -581,6 +588,13 @@ expect_exit_2 "$cli" run com.example.app --dry-run --profile nope $common
 expect_exit_2 "$cli" run com.example.app --dry-run --instance ../escape \
     --data-root "$data" --host "$host" --sysroot "$sysroot"
 expect_exit_2 "$cli" run com.example.app --dry-run --renderer vulkan
+set +e
+"$cli" run com.example.app --dry-run --audio host >"$tmp/audio.txt" 2>&1
+audio_code=$?
+set -e
+[ "$audio_code" -eq 2 ] || fail "--audio host: expected exit 2, got $audio_code"
+grep -q 'HAPSIM-UNIMPL audio-host' "$tmp/audio.txt" \
+    || fail "--audio host did not print HAPSIM-UNIMPL audio-host"
 expect_exit_2 "$cli" frobnicate
 # shellcheck disable=SC2086
 expect_exit_2 "$cli" run com.example.app --instance no-engine $common --engine "$tmp/missing-engine"

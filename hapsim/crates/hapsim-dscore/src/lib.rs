@@ -138,19 +138,30 @@ pub fn exe_ancestors(limit: usize) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Development-checkout marker: `Cargo.toml` plus `config/profiles`.  A
+/// directory without both is never trusted as a profile source, so a planted
+/// `config/profiles` next to a copied binary cannot hijack the search path.
+pub fn is_dev_tree(dir: &Path) -> bool {
+    dir.join("Cargo.toml").is_file() && dir.join("config/profiles").is_dir()
+}
+
+/// Installed-pack marker: both `host/` and `sysroot/`.  Same trust rule as
+/// [`is_dev_tree`]: an unmarked ancestor is not a profile source.
+pub fn is_pack_root(dir: &Path) -> bool {
+    dir.join("host").is_dir() && dir.join("sysroot").is_dir()
+}
+
 /// Repository root during development, located at run time by walking up from
-/// the executable until a directory carries both `Cargo.toml` and
-/// `config/profiles` (the checkout markers).  Returns `None` for installed
-/// binaries.  Never uses the compile-time manifest directory.
+/// the executable until a directory carries the checkout markers (see
+/// [`is_dev_tree`]).  Returns `None` for installed binaries.  Never uses the
+/// compile-time manifest directory.
 pub fn dev_repo_root() -> Option<PathBuf> {
-    exe_ancestors(8)
-        .into_iter()
-        .find(|dir| dir.join("Cargo.toml").is_file() && dir.join("config/profiles").is_dir())
+    exe_ancestors(8).into_iter().find(|dir| is_dev_tree(dir))
 }
 
 /// Installed pack root (`~/.hapsim/packs/<version>/hapsim`), derived from the
 /// executable layout: `<pack>/bin/hapsim` or `<pack>/lib/hapsim/tools/hapsim`.
-/// `None` when the executable does not live in a pack tree.
+/// `None` when the executable does not live in a marked pack tree.
 pub fn installed_pack_root() -> Option<PathBuf> {
     let Ok(exe) = env::current_exe() else {
         return None;
@@ -168,9 +179,7 @@ pub fn installed_pack_root() -> Option<PathBuf> {
             candidates.push(pack.to_path_buf());
         }
     }
-    candidates
-        .into_iter()
-        .find(|pack| pack.join("host").is_dir() || pack.join("sysroot").is_dir())
+    candidates.into_iter().find(|pack| is_pack_root(pack))
 }
 
 pub fn read_to_string(path: &Path) -> Result<String> {

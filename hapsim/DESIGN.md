@@ -203,6 +203,12 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
 - 镜像与宿主 so：`tools/image/extract_sysroot.py manifest` 能生成 SHA-256
   闭包清单，`verify-runtime.sh` 用清单校验；但 hapsim 的安装/启动路径
   **当前不校验** sysroot、host 或 so 的 SHA/来源。见 §15。
+- profile 来源：只把两类目录当来源——显式 `HAPSIM_PROFILES`、
+  `HAPSIM_HOME` 下的 packs/profiles，以及**带标记**的可执行文件祖先
+  （开发树 `Cargo.toml`+`config/profiles`，或 pack `host/`+`sysroot/`）。
+  无标记祖先里植入的 `config/profiles` 会被跳过并告警（§9.1），所以复制
+  二进制到临时目录不能劫持 profile。profile 内容本身没有签名/来源摘要，
+  因此仍不应把 profile 当作可信输入。
 
 ### Step 2 — 安装/暂存
 
@@ -679,8 +685,12 @@ CLI 设计要点：
 - profiles 的位置在**运行期**解析，不使用编译期仓库路径
   （`env!("CARGO_MANIFEST_DIR")` 不参与）。顺序见 §9.1；安装布局
   `<HAPSIM_HOME>/packs/<version>/hapsim` 与开发树的 `config/profiles`
-  都能工作。数据缺失/不可读时 `profiles` 以非零退出并给出
-  `profiles-missing`/`profiles-unreadable` 错误，**绝不**返回空列表 + rc 0。
+  都能工作。祖先目录必须带开发树/pack 标记才参与搜索（§9.1），否则发
+  `HAPSIM-WARN profile-source-skipped`。单个坏文件降级为
+  `HAPSIM-WARN profile-source-unreadable` + `--json` 的 `warnings`，健康
+  来源照常列出；请求的 profile 本身坏了仍是硬错误。一个可读 profile 都
+  没有时 `profiles` 以非零退出并给出 `profiles-missing`/
+  `profiles-unreadable`，**绝不**返回空列表 + rc 0。
 
 ### 7.2 C++ engine
 
@@ -1522,7 +1532,10 @@ hapsim version
 `--desktop-notifications`、`--no-webview`、`--verify-signature`）尚未实现，
 CLI 会以 unknown option 或 `HAPSIM-UNIMPL` 拒绝（exit 2）；其中
 `--verify-signature` 有专门的 `HAPSIM-UNIMPL hap-signature` 行，不是
-unknown option，也绝不是 no-op。
+unknown option，也绝不是 no-op。多个 UNIMPL 选项同时出现时**只报告第一
+个**，顺序固定为 `--hap` → `--renderer gpu` → `--audio host` →
+`--verify-signature`（`parse_run` 的检查顺序）；修正第一个后重跑才会看到
+下一个。
 
 `--config-only` / `--dry-run` 落在**存活实例**上时是“只打印”模式：绝不
 覆盖该实例的 `launcher.conf`，人类可读输出注明 `instance is running`（确切形状见 §7.13）。
@@ -1593,27 +1606,60 @@ Want 参数（`--` 之后）：
 `--profile NAME` 共用的目录列表，去重且保序：
 
 1. `HAPSIM_PROFILES`（路径列表，最高优先级）；
-2. 运行中二进制的祖先目录（由近及远，最多 8 层）：
-   `<dir>/config/profiles`、`<dir>/lib/hapsim/config/profiles`。这覆盖开发树
+2. 运行中二进制的**带标记**祖先目录（由近及远，最多 8 层）：
+   `<dir>/config/profiles`、`<dir>/lib/hapsim/config/profiles`。只有带
+   开发树标记（`Cargo.toml` + `config/profiles`）或 pack 标记
+   （`host/` + `sysroot/`）的祖先才被接受，这覆盖开发树
    （`target/debug/hapsim` 向上找到 `config/profiles`）和安装树
-   （`<pack>/bin/hapsim` 或 `<pack>/lib/hapsim/tools/hapsim`）；
+   （`<pack>/bin/hapsim` 或 `<pack>/lib/hapsim/tools/hapsim`）。无标记
+   祖先即使存在 `config/profiles` 也不会参与搜索，并向 stderr 发
+   `HAPSIM-WARN profile-source-skipped dir=<path> reason=unmarked`（这条
+   WARN 只在候选目录真实存在时出现）；
 3. `HAPSIM_HOME/packs/*/hapsim`（逐版本排序）：先
    `lib/hapsim/config/profiles`，再 `config/profiles`；
 4. `HAPSIM_HOME/profiles`。
 
+标记校验保证把二进制复制到任意临时目录、再在旁边植入
+`config/profiles/phone.json` 不能劫持 profile 查找；显式
+`HAPSIM_PROFILES` 仍是最高优先级的**显式**来源，不受标记限制。
+
 不使用编译期仓库路径。安装布局 `~/.hapsim/packs/<version>/hapsim` 下
 `profiles --names`/`profiles --json` 必须返回真实 profile 列表。
 
-**错误语义**（二者都是 exit 2，`--json` 下为
+**坏来源降级**：列目录时，某个来源里的 `.json` 读取或解析失败**不**使
+整个列表失败；该来源被跳过并向 stderr 发
+`HAPSIM-WARN profile-source-unreadable dir=<path> file=<name> reason=<...>`，
+其它健康来源照常列出。`--json` 的列表文档因此带 `warnings` 数组（字段
+`dir`/`file`/`reason`，`file` 在目录级问题上为 `null`），`schemaVersion`
+仍为 1：
+
+```json
+{
+  "schemaVersion": 1,
+  "names": ["phone", "tablet"],
+  "warnings": [
+    {"dir": "/home/u/.hapsim/profiles", "file": "broken.json", "reason": "profile: ...: expected value"}
+  ]
+}
+```
+
+`profiles NAME` 与 `run --profile NAME` 仍按顺序取**第一个存在**的文件；
+若该文件坏了，命令以 `profile` code 失败，绝不静默回退到低优先级来源。
+“坏文件恰好是目标 profile”因此是硬错误，而不是降级。
+
+**错误语义**（exit 2，`--json` 下为
 `{schemaVersion,error:{code,message}}`）：
 
 | code | 含义 | 触发 |
 |---|---|---|
 | `profiles-missing` | 没有 profile 数据（数据不存在） | 所有候选目录都不存在，或存在但没有任何 profile JSON |
-| `profiles-unreadable` | 安装不完整/目录坏了/内容非法 | 目录无法读取、路径不是目录、某个 `.json` 无法读取或解析失败 |
+| `profiles-unreadable` | 安装不完整/目录坏了/内容非法 | 目录无法读取、路径不是目录；或所有来源都没有可读 profile（错误 message 指认第一个坏文件） |
+| `profile` | 请求的单个 profile 取不到或不可读 | 目标 `NAME` 在最高优先级位置存在但读取/解析失败，或所有来源都没有它 |
 
-两者都**不**允许退化成 `rc=0` + 空列表。`profiles NAME`（单个 profile）
-找不到时仍用 `profile` code，与 `run --profile` 一致。
+列出时**单个坏文件**不再是 `profiles-unreadable`：它降级为 warning。
+只有“一个可读 profile 都没有”才回到 `profiles-unreadable`；任何情况下都
+**不**允许退化成 `rc=0` + 空列表。`profiles NAME`（单个 profile）
+找不到时用 `profile` code，与 `run --profile` 一致。
 
 ### 9.2 bundle.json（实例包数据库）
 

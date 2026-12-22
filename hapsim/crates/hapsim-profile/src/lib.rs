@@ -6,11 +6,15 @@
 //! `param =` lines.
 //!
 //! Profiles are looked up by name in, in order, `$HAPSIM_PROFILES`, paths
-//! derived from the running executable (`<dir>/config/profiles` and
-//! `<dir>/lib/hapsim/config/profiles` for the executable's ancestors), the
-//! installed packs under `$HAPSIM_HOME/packs/*/hapsim`, and finally
+//! derived from the running executable's *marked* ancestors (`<dir>/config/
+//! profiles` and `<dir>/lib/hapsim/config/profiles`; see [`search_dirs`]),
+//! the installed packs under `$HAPSIM_HOME/packs/*/hapsim`, and finally
 //! `$HAPSIM_HOME/profiles`.  `--profile` also accepts a path to a JSON file.
-//! No compile-time repository path decides where profiles come from.
+//! An unmarked ancestor directory is never a source, even if it contains a
+//! `config/profiles` tree.  Listing degrades an unreadable file to a warning
+//! ([`ProfileWarning`]) while healthy sources still list; the specifically
+//! requested profile remains a hard error.  No compile-time repository path
+//! decides where profiles come from.
 
 pub mod json;
 
@@ -238,9 +242,7 @@ impl Profile {
 
     /// Load `--profile` given either a name or a JSON path.
     pub fn load(spec: &str) -> Result<Profile> {
-        let path = locate(spec)?;
-        let text = hapsim_dscore::read_to_string(&path)?;
-        Profile::parse(&text, &path.display().to_string())
+        load_path(&locate(spec)?)
     }
 
     pub fn to_json(&self) -> Json {
@@ -296,10 +298,14 @@ impl Profile {
 /// Directories searched for profiles, in order (DESIGN §7.1 / §9.1):
 ///
 /// 1. `$HAPSIM_PROFILES` (path-list, highest priority);
-/// 2. per ancestor of the running executable, nearest first:
+/// 2. per *trusted* ancestor of the running executable, nearest first:
 ///    `<ancestor>/config/profiles` and `<ancestor>/lib/hapsim/config/profiles`
 ///    (covers both a development checkout and `<pack>/bin/hapsim` /
-///    `<pack>/lib/hapsim/tools/hapsim`);
+///    `<pack>/lib/hapsim/tools/hapsim`).  An ancestor is trusted only when it
+///    carries the development markers (`Cargo.toml` + `config/profiles`) or
+///    the pack markers (`host/` + `sysroot/`); an existing but unmarked
+///    candidate directory is skipped and reported as
+///    `HAPSIM-WARN profile-source-skipped dir=<path> reason=unmarked`;
 /// 3. every `$HAPSIM_HOME/packs/*/hapsim`, trying `lib/hapsim/config/profiles`
 ///    then `config/profiles` (plus a bare `<pack>/config/profiles` when the
 ///    glob entry is itself the pack);
@@ -308,6 +314,20 @@ impl Profile {
 /// Duplicates are removed while preserving order.  All of this is resolved at
 /// run time; the compile-time manifest directory is never consulted.
 pub fn search_dirs() -> Vec<PathBuf> {
+    search_outcome().dirs
+}
+
+/// The resolved search path plus the unmarked ancestor directories that were
+/// refused.  Callers report the latter on stderr; the library never prints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchOutcome {
+    pub dirs: Vec<PathBuf>,
+    /// Existing candidate profile directories skipped because their ancestor
+    /// lacks a trust marker.
+    pub skipped: Vec<PathBuf>,
+}
+
+pub fn search_outcome() -> SearchOutcome {
     let mut dirs = Vec::new();
     if let Some(list) = env::var_os("HAPSIM_PROFILES") {
         for part in env::split_paths(&list) {
@@ -316,9 +336,15 @@ pub fn search_dirs() -> Vec<PathBuf> {
             }
         }
     }
-    for dir in hapsim_dscore::exe_ancestors(8) {
-        push_unique(&mut dirs, dir.join("config/profiles"));
-        push_unique(&mut dirs, dir.join("lib/hapsim/config/profiles"));
+    let (ancestor_dirs, ancestor_skipped) = ancestor_profile_dirs(&hapsim_dscore::exe_ancestors(8));
+    for dir in ancestor_dirs {
+        push_unique(&mut dirs, dir);
+    }
+    let mut skipped: Vec<PathBuf> = Vec::new();
+    for dir in ancestor_skipped {
+        if !skipped.contains(&dir) {
+            skipped.push(dir);
+        }
     }
     if let Ok(root) = hapsim_dscore::data_root() {
         let packs = root.join("packs");
@@ -339,7 +365,41 @@ pub fn search_dirs() -> Vec<PathBuf> {
         }
         push_unique(&mut dirs, root.join("profiles"));
     }
-    dirs
+    SearchOutcome { dirs, skipped }
+}
+
+/// Split executable ancestors into trusted profile directories and refused
+/// (existing but unmarked) candidates.  Split out so the trust rule is
+/// unit-testable without controlling the test binary's own location.
+fn ancestor_profile_dirs(ancestors: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut dirs = Vec::new();
+    let mut skipped = Vec::new();
+    for ancestor in ancestors {
+        if hapsim_dscore::is_dev_tree(ancestor) || hapsim_dscore::is_pack_root(ancestor) {
+            for candidate in [
+                ancestor.join("config/profiles"),
+                ancestor.join("lib/hapsim/config/profiles"),
+            ] {
+                if !dirs.contains(&candidate) {
+                    dirs.push(candidate);
+                }
+            }
+        } else {
+            for candidate in [
+                ancestor.join("config/profiles"),
+                ancestor.join("lib/hapsim/config/profiles"),
+            ] {
+                if candidate.is_dir() {
+                    skipped.push(candidate);
+                }
+            }
+        }
+    }
+    // A candidate inside an unmarked ancestor can still be accepted through a
+    // marked ancestor above it (e.g. `<pack>/lib/hapsim/config/profiles` seen
+    // from `<pack>/lib/hapsim`); only truly unused candidates are reported.
+    skipped.retain(|candidate| !dirs.contains(candidate));
+    (dirs, skipped)
 }
 
 fn push_unique(dirs: &mut Vec<PathBuf>, dir: PathBuf) {
@@ -348,13 +408,19 @@ fn push_unique(dirs: &mut Vec<PathBuf>, dir: PathBuf) {
     }
 }
 
+/// True when a `--profile` argument is a path rather than a profile name.
+/// Path specs never search [`search_dirs`], so they also never warn about
+/// skipped sources.
+pub fn spec_is_path(spec: &str) -> bool {
+    spec.contains('/') || spec.ends_with(".json")
+}
+
 /// Resolve a profile name or path.
 pub fn locate(spec: &str) -> Result<PathBuf> {
     if spec.is_empty() {
         return Err(Error::usage("--profile needs a name or a JSON path"));
     }
-    let looks_like_path = spec.contains('/') || spec.ends_with(".json");
-    let candidates: Vec<PathBuf> = if looks_like_path {
+    let candidates: Vec<PathBuf> = if spec_is_path(spec) {
         vec![PathBuf::from(spec), PathBuf::from(format!("{spec}.json"))]
     } else {
         search_dirs()
@@ -377,19 +443,72 @@ pub fn locate(spec: &str) -> Result<PathBuf> {
     )))
 }
 
+/// A profile source that could not be used while listing.  Reported as
+/// `HAPSIM-WARN profile-source-unreadable` on stderr and in the `--json`
+/// `warnings` array; it never aborts a listing by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileWarning {
+    /// Directory the unreadable file came from.
+    pub dir: String,
+    /// File name, or `None` for a directory-level problem.
+    pub file: Option<String>,
+    pub reason: String,
+}
+
+/// A healthy profile found while listing, with the exact file it came from.
+/// The file is kept so `profiles` does not re-resolve the name and land on a
+/// higher-priority file that listing already reported as unreadable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedProfile {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// Result of a listing: the healthy names plus every degraded source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileListing {
+    /// Sorted, de-duplicated names (same order as `profiles`).
+    pub names: Vec<String>,
+    /// One entry per listed name, in the same order as `names`.
+    pub profiles: Vec<ListedProfile>,
+    pub warnings: Vec<ProfileWarning>,
+}
+
+/// Load a profile from an exact path.  Unlike [`locate`] this never searches,
+/// so a listing can load the healthy file it already validated.
+pub fn load_path(path: &std::path::Path) -> Result<Profile> {
+    let text = hapsim_dscore::read_to_string(path)?;
+    Profile::parse(&text, &path.display().to_string())
+}
+
 /// Profile names available on disk, sorted and de-duplicated.
 ///
 /// Missing data is an error, never an empty list: a bare `profiles` (or
 /// `profiles --names`) exiting 0 with no output would look like a healthy
-/// installation that simply has no profiles.
+/// installation that simply has no profiles.  An unreadable file in one
+/// source degrades to a warning while healthy sources still list.
 pub fn list_names() -> Result<Vec<String>> {
-    collect_names(&search_dirs())
+    Ok(list_names_report()?.names)
 }
 
-/// `list_names` over an explicit search path, separated out so the error
-/// semantics can be unit-tested without mutating process-wide env vars.
-fn collect_names(dirs: &[PathBuf]) -> Result<Vec<String>> {
+/// Like [`list_names`], but also returns the warnings for degraded sources.
+pub fn list_names_report() -> Result<ProfileListing> {
+    collect_names_report(&search_dirs())
+}
+
+/// Existing ancestor profile directories refused because their ancestor is
+/// not a marked development tree or pack.  Callers print one
+/// `HAPSIM-WARN profile-source-skipped` line per entry.
+pub fn skipped_sources() -> Vec<PathBuf> {
+    search_outcome().skipped
+}
+
+/// `list_names_report` over an explicit search path, separated out so the
+/// error semantics can be unit-tested without mutating process-wide env vars.
+fn collect_names_report(dirs: &[PathBuf]) -> Result<ProfileListing> {
+    let mut listed: Vec<ListedProfile> = Vec::new();
     let mut names: Vec<String> = Vec::new();
+    let mut warnings: Vec<ProfileWarning> = Vec::new();
     let mut searched: Vec<String> = Vec::new();
     let mut found_dir = false;
     for dir in dirs {
@@ -410,13 +529,11 @@ fn collect_names(dirs: &[PathBuf]) -> Result<Vec<String>> {
                 )))
             }
         }
-        let entries = std::fs::read_dir(dir).map_err(|err| {
-            Error::profiles_unreadable(format!("{}: {err}", dir.display()))
-        })?;
+        let entries = std::fs::read_dir(dir)
+            .map_err(|err| Error::profiles_unreadable(format!("{}: {err}", dir.display())))?;
         for entry in entries {
-            let entry = entry.map_err(|err| {
-                Error::profiles_unreadable(format!("{}: {err}", dir.display()))
-            })?;
+            let entry = entry
+                .map_err(|err| Error::profiles_unreadable(format!("{}: {err}", dir.display())))?;
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
@@ -427,16 +544,35 @@ fn collect_names(dirs: &[PathBuf]) -> Result<Vec<String>> {
                     path.display()
                 )));
             };
-            // Validate every profile while listing: a corrupt file in an
-            // otherwise healthy directory must surface, not be skipped.
-            let text = hapsim_dscore::read_to_string(&path)
-                .map_err(|err| Error::profiles_unreadable(err.to_string()))?;
-            Profile::parse(&text, &path.display().to_string()).map_err(|err| match err {
-                Error::Profile(msg) => Error::profiles_unreadable(msg),
-                other => Error::profiles_unreadable(other.to_string()),
-            })?;
-            if !names.iter().any(|n| n == stem) {
-                names.push(stem.to_string());
+            // Degrade a bad file to a warning and keep listing healthy
+            // sources (DESIGN §9.1).  The requested profile is still loaded
+            // through `locate`, so a bad file that *is* the requested profile
+            // remains a hard error rather than a silent fallback.
+            let parsed = hapsim_dscore::read_to_string(&path)
+                .and_then(|text| Profile::parse(&text, &path.display().to_string()));
+            match parsed {
+                Ok(_) => {
+                    if !names.iter().any(|n| n == stem) {
+                        names.push(stem.to_string());
+                        listed.push(ListedProfile {
+                            name: stem.to_string(),
+                            path: path.clone(),
+                        });
+                    }
+                }
+                Err(err) => warnings.push(ProfileWarning {
+                    dir: dir.display().to_string(),
+                    file: Some(
+                        path.file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned(),
+                    ),
+                    reason: match err {
+                        Error::Profile(msg) => msg,
+                        other => other.to_string(),
+                    },
+                }),
             }
         }
     }
@@ -446,6 +582,14 @@ fn collect_names(dirs: &[PathBuf]) -> Result<Vec<String>> {
         } else {
             searched.join(", ")
         };
+        if let Some(first) = warnings.first() {
+            return Err(Error::profiles_unreadable(format!(
+                "no readable device profiles: {}: {}: {} (searched: {where_})",
+                first.dir,
+                first.file.as_deref().unwrap_or("<source>"),
+                first.reason
+            )));
+        }
         let why = if found_dir {
             "the profile directory exists but contains no profile JSON"
         } else {
@@ -457,7 +601,13 @@ fn collect_names(dirs: &[PathBuf]) -> Result<Vec<String>> {
         )));
     }
     names.sort();
-    Ok(names)
+    listed.sort_by(|a, b| a.name.cmp(&b.name));
+    warnings.sort_by(|a, b| (&a.dir, &a.file, &a.reason).cmp(&(&b.dir, &b.file, &b.reason)));
+    Ok(ProfileListing {
+        names,
+        profiles: listed,
+        warnings,
+    })
 }
 
 impl Default for Profile {
@@ -523,8 +673,8 @@ fn opt_u32(root: &Json, field: &str) -> Option<u32> {
 /// style smoke coverage in the integration test.
 pub fn load_all() -> Result<Vec<Profile>> {
     let mut out = Vec::new();
-    for name in list_names()? {
-        out.push(Profile::load(&name)?);
+    for listed in list_names_report()?.profiles {
+        out.push(load_path(&listed.path)?);
     }
     Ok(out)
 }
@@ -548,6 +698,10 @@ mod tests {
     }
 
     const VALID: &str = r#"{"name":"x","deviceType":"phone","width":100,"height":100,"densityDpi":420}"#;
+
+    fn collect_names(dirs: &[PathBuf]) -> Result<Vec<String>> {
+        Ok(collect_names_report(dirs)?.names)
+    }
 
     #[test]
     fn loads_packaged_profiles() {
@@ -585,10 +739,75 @@ mod tests {
     fn invalid_profile_is_unreadable_not_skipped() {
         let dir = temp_dir("invalid");
         std::fs::write(dir.join("broken.json"), "{").unwrap();
+        // Nothing healthy anywhere: still an error, never a green empty list.
         let err = collect_names(&[dir.clone()]).expect_err("invalid profile must not be skipped");
         assert_eq!(err.code(), "profiles-unreadable", "{err}");
         assert!(err.to_string().contains("broken.json"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_file_degrades_to_a_warning() {
+        let healthy = temp_dir("degrade-healthy");
+        let broken = temp_dir("degrade-broken");
+        std::fs::write(healthy.join("x.json"), VALID).unwrap();
+        std::fs::write(broken.join("broken.json"), "{").unwrap();
+        let report = collect_names_report(&[healthy.clone(), broken.clone()])
+            .expect("a bad lower-priority source must not fail the listing");
+        assert_eq!(report.names, vec!["x".to_string()]);
+        assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+        assert_eq!(report.warnings[0].dir, broken.display().to_string());
+        assert_eq!(report.warnings[0].file.as_deref(), Some("broken.json"));
+        let _ = std::fs::remove_dir_all(&healthy);
+        let _ = std::fs::remove_dir_all(&broken);
+    }
+
+    #[test]
+    fn unmarked_ancestors_are_skipped_not_searched() {
+        let root = temp_dir("ancestor");
+        // Planted `config/profiles` without the checkout or pack markers is
+        // exactly the hijack shape: it must be refused and reported.
+        let unmarked = root.join("unmarked");
+        std::fs::create_dir_all(unmarked.join("config/profiles")).unwrap();
+        let (dirs, skipped) = ancestor_profile_dirs(&[unmarked.clone()]);
+        assert!(dirs.is_empty(), "{dirs:?}");
+        assert_eq!(skipped, vec![unmarked.join("config/profiles")]);
+
+        // A development checkout is accepted.
+        let dev = root.join("dev");
+        std::fs::create_dir_all(dev.join("config/profiles")).unwrap();
+        std::fs::write(dev.join("Cargo.toml"), "[workspace]").unwrap();
+        let (dirs, skipped) = ancestor_profile_dirs(&[dev.clone()]);
+        assert_eq!(
+            dirs,
+            vec![
+                dev.join("config/profiles"),
+                dev.join("lib/hapsim/config/profiles")
+            ]
+        );
+        assert!(skipped.is_empty(), "{skipped:?}");
+
+        // An installed pack is accepted when both pack markers exist.
+        let pack = root.join("pack");
+        std::fs::create_dir_all(pack.join("host")).unwrap();
+        std::fs::create_dir_all(pack.join("sysroot")).unwrap();
+        std::fs::create_dir_all(pack.join("lib/hapsim/config/profiles")).unwrap();
+        let (dirs, skipped) = ancestor_profile_dirs(&[pack.clone()]);
+        assert!(
+            dirs.contains(&pack.join("lib/hapsim/config/profiles")),
+            "{dirs:?}"
+        );
+        assert!(skipped.is_empty(), "{skipped:?}");
+
+        // One marker is not enough (host/ without sysroot/).
+        let half = root.join("half");
+        std::fs::create_dir_all(half.join("host")).unwrap();
+        std::fs::create_dir_all(half.join("config/profiles")).unwrap();
+        let (dirs, skipped) = ancestor_profile_dirs(&[half.clone()]);
+        assert!(dirs.is_empty(), "{dirs:?}");
+        assert_eq!(skipped, vec![half.join("config/profiles")]);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

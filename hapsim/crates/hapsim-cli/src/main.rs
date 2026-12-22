@@ -10,7 +10,7 @@ use hapsim_dscore::{Error, Result};
 use hapsim_launch::LaunchPaths;
 use hapsim_plan::{AudioBackend, Options, Plan, Renderer};
 use hapsim_profile::json::{self, Json};
-use hapsim_profile::Profile;
+use hapsim_profile::{Profile, ProfileWarning};
 
 const NOTE: &str = "P1-P3: plan + launcher.conf + engine exec + ArkVM bootstrap (53 fake SAs)";
 
@@ -152,6 +152,62 @@ fn schema_collection(field: &str, items: Vec<Json>) -> Json {
     Json::Obj(root)
 }
 
+/// DESIGN §9.1: listing documents always carry `warnings` (an array, possibly
+/// empty) so a degraded source is visible without changing `schemaVersion`.
+fn with_warnings(document: Json, warnings: &[ProfileWarning]) -> Json {
+    let mut root = match document {
+        Json::Obj(map) => map,
+        other => {
+            let mut map = std::collections::BTreeMap::new();
+            map.insert("value".to_string(), other);
+            map
+        }
+    };
+    let items = warnings
+        .iter()
+        .map(|warning| {
+            let mut obj = std::collections::BTreeMap::new();
+            obj.insert("dir".to_string(), Json::Str(warning.dir.clone()));
+            obj.insert(
+                "file".to_string(),
+                match &warning.file {
+                    Some(file) => Json::Str(file.clone()),
+                    None => Json::Null,
+                },
+            );
+            obj.insert("reason".to_string(), Json::Str(warning.reason.clone()));
+            Json::Obj(obj)
+        })
+        .collect();
+    root.insert("warnings".to_string(), Json::Arr(items));
+    Json::Obj(root)
+}
+
+/// `HAPSIM-WARN profile-source-skipped` for every existing but unmarked
+/// ancestor profile directory (stderr only, never stdout).
+fn warn_skipped_profile_sources() {
+    for dir in hapsim_profile::skipped_sources() {
+        eprintln!(
+            "HAPSIM-WARN profile-source-skipped dir={} reason=unmarked",
+            dir.display()
+        );
+    }
+}
+
+/// A source whose files could not be read degrades to a warning; the healthy
+/// sources still list.  No WARN on stdout, so the `HAPSIM-*` contract lines
+/// stay clean.
+fn warn_unreadable_profile_sources(warnings: &[ProfileWarning]) {
+    for warning in warnings {
+        eprintln!(
+            "HAPSIM-WARN profile-source-unreadable dir={} file={} reason={}",
+            warning.dir,
+            warning.file.as_deref().unwrap_or("-"),
+            warning.reason
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // profiles
 
@@ -176,6 +232,9 @@ fn profiles_cmd(args: &[String]) -> Result<u8> {
     }
 
     if let Some(name) = wanted {
+        if !hapsim_profile::spec_is_path(&name) {
+            warn_skipped_profile_sources();
+        }
         let profile = Profile::load(&name)?;
         println!(
             "{}",
@@ -184,22 +243,28 @@ fn profiles_cmd(args: &[String]) -> Result<u8> {
         return Ok(0);
     }
 
-    let names = hapsim_profile::list_names()?;
+    warn_skipped_profile_sources();
+    let listing = hapsim_profile::list_names_report()?;
+    warn_unreadable_profile_sources(&listing.warnings);
     if names_only {
         if as_json {
-            let items = names.into_iter().map(Json::Str).collect();
-            println!("{}", json::to_string(&schema_collection("names", items)));
+            let items = listing.names.into_iter().map(Json::Str).collect();
+            let document = with_warnings(schema_collection("names", items), &listing.warnings);
+            println!("{}", json::to_string(&document));
         } else {
-            for name in names {
+            for name in listing.names {
                 println!("{name}");
             }
         }
         return Ok(0);
     }
 
-    let profiles: Vec<Profile> = names
+    // Load the exact files listing validated: re-resolving each name could
+    // pick a higher-priority file that listing just reported unreadable.
+    let profiles: Vec<Profile> = listing
+        .profiles
         .iter()
-        .map(|name| Profile::load(name))
+        .map(|listed| hapsim_profile::load_path(&listed.path))
         .collect::<Result<_>>()?;
     if as_json {
         let items = profiles
@@ -215,10 +280,8 @@ fn profiles_cmd(args: &[String]) -> Result<u8> {
                 Json::Obj(obj)
             })
             .collect();
-        println!(
-            "{}",
-            json::to_string(&schema_collection("profiles", items))
-        );
+        let document = with_warnings(schema_collection("profiles", items), &listing.warnings);
+        println!("{}", json::to_string(&document));
         return Ok(0);
     }
 
@@ -606,6 +669,9 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
 
 fn run_cmd(args: &[String]) -> Result<u8> {
     let parsed = parse_run(args)?;
+    if !hapsim_profile::spec_is_path(&parsed.profile) {
+        warn_skipped_profile_sources();
+    }
     let profile = Profile::load(&parsed.profile)?;
     let data_root = match parsed.data_root {
         Some(root) => root,

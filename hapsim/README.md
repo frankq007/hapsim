@@ -56,6 +56,7 @@ tools/                                  tools/
 | [spikes/p06/](spikes/p06/) | P0.6：`libruntime.z.so` / ArkUI 的 dlopen、同 SONAME shim 注入，以及镜像 ArkUI/Rosen + CPU Skia 的离屏首帧（`out/first-frame.png`） |
 | [config/profiles/](config/profiles/) | 8 个设备 profile（phone、phone-small、foldable、tablet、2in1、tv、wear、car） |
 | [schemas/profile.schema.json](schemas/profile.schema.json) | 设备 profile schema |
+| [schemas/profiles-list.schema.json](schemas/profiles-list.schema.json) | `profiles [--names] --json` 列表文档 schema（含 `warnings`） |
 | [schemas/capabilities.schema.json](schemas/capabilities.schema.json) | 能力边界报告 schema |
 | [schemas/ui-tree.schema.json](schemas/ui-tree.schema.json) | ArkUI 树（dump-views）schema |
 | [schemas/bundle.schema.json](schemas/bundle.schema.json) | 实例包数据库 schema |
@@ -70,8 +71,8 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 70 个：60 单元 + 10 CLI 黑盒契约）+ `p1.sh` |
-| `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/损坏） |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 72 个：62 单元 + 10 CLI 黑盒契约）+ `p1.sh` |
+| `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
 | OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并执行 bootstrap | 已实现（依赖本地镜像 sysroot） | `p3.sh` |
 | SA 注册表：53 项 = 2 个手写 + 51 个空壳 | 已实现；手写 SA 是 semantic/registry-local，非 wire-compatible | `p3.sh`（`sas=53` / `count=53` / `HAPSIM-SA-HANDWRITTEN-OK` / `HAPSIM-SA-CAPS`）+ `arkts/bootstrap/selftest.js` |
@@ -105,7 +106,7 @@ conf；config-only/dry-run 走 print-only）；`p1.sh` 的 held-lock 用例
 
 ```bash
 tests/integration/run-all.sh       # cargo test + engine/boot selftest + P1/P2 + P3
-cargo test                         # workspace 测试（70 个）
+cargo test                         # workspace 测试（72 个）
 native/engine/selftest.sh          # 配置/实例/param/锁
 node arkts/bootstrap/selftest.js   # SA 表/占位 id/消息净化（run-all 已包含）
 tests/integration/p1.sh            # P1/P2 验收
@@ -123,19 +124,28 @@ cargo run -q -p hapsim-cli -- profiles tablet
 ```
 
 profile 目录在**运行期**解析（不依赖编译期仓库路径），顺序是：
-`$HAPSIM_PROFILES` → 可执行文件祖先目录下的 `config/profiles` 与
-`lib/hapsim/config/profiles`（覆盖 `target/debug/hapsim` 开发树与
+`$HAPSIM_PROFILES` → 可执行文件**带标记**的祖先目录下的 `config/profiles`
+与 `lib/hapsim/config/profiles`（覆盖 `target/debug/hapsim` 开发树与
 `<pack>/bin/hapsim` / `<pack>/lib/hapsim/tools/hapsim` 安装树）→
 `$HAPSIM_HOME/packs/*/hapsim/lib/hapsim/config/profiles`（及
-`config/profiles`）→ `$HAPSIM_HOME/profiles`。安装布局
-`~/.hapsim/packs/<version>/hapsim` 下 `profiles --names` / `profiles --json`
-正常返回。
+`config/profiles`）→ `$HAPSIM_HOME/profiles`。祖先只有在带开发树标记
+（`Cargo.toml` + `config/profiles`）或 pack 标记（`host/` + `sysroot/`）
+时才参与搜索；否则即使它下面有 `config/profiles` 也会被跳过，并在 stderr
+打印 `HAPSIM-WARN profile-source-skipped dir=<path> reason=unmarked`。
+安装布局 `~/.hapsim/packs/<version>/hapsim` 下 `profiles --names` /
+`profiles --json` 正常返回。
 
-profile 数据缺失或不可读时**不会** `rc=0` 返回空列表：`profiles-missing`
-表示没有任何 profile 数据，`profiles-unreadable` 表示目录不可读、路径不是
-目录，或某个 `.json` 无法读取/解析；两者都 exit 2，`--json` 下给
-`{"schemaVersion":1,"error":{"code":"...","message":"..."}}`。单个
-`profiles NAME` 找不到时仍是 `profile` code。
+列目录时单个来源里的坏文件**降级**为
+`HAPSIM-WARN profile-source-unreadable dir=<path> file=<name> reason=<...>`
+（stderr），健康来源照常列出；`--json` 列表因此带
+`{"warnings":[{"dir","file","reason"}]}`，`schemaVersion` 仍为 1。一个可读
+profile 都没有时仍不会 `rc=0` 返回空列表：`profiles-missing` 表示没有
+任何 profile 数据，`profiles-unreadable` 表示目录不可读、路径不是目录，
+或所有来源都没有可读的 `.json`；两者都 exit 2，`--json` 下给
+`{"schemaVersion":1,"error":{"code":"...","message":"..."}}`。
+`profiles NAME` / `run --profile NAME` 取第一个存在的文件，**该文件坏了
+就是硬错误**（`profile` code），不会静默回退到低优先级来源；单个
+`profiles NAME` 找不到时也是 `profile` code。
 
 `--profile` 默认 `phone`，也可传 JSON 路径；`--host`/`--sysroot` 缺省为
 仓库下的 `host/`、`sysroot/`（或 `$HAPSIM_HOST`、`$HAPSIM_SYSROOT`）。
@@ -184,6 +194,9 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
 - `--verify-signature` → `HAPSIM-UNIMPL hap-signature`。HAP 签名至今
   **完全不校验**，所以该 flag 显式拒绝（exit 2，`--json` 下错误 code 为
   `unsupported`），绝不静默接受成 no-op；与其它合法选项组合也一样拒绝；
+- 多个 UNIMPL 选项同时出现时只报第一个，顺序固定为 `--hap` →
+  `--renderer gpu` → `--audio host` → `--verify-signature`；修正第一个后
+  重跑才会看到下一个；
 - 不存在 UI 看门狗/ANR 选项：hapsim 是 OpenHarmony 运行时，不继承
   Android 的 ANR 语义。
 
@@ -206,6 +219,11 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
   闭包清单，`spikes/p0/verify-runtime.sh` 用清单校验，但两者都是开发/
   打包工具，不会在 `hapsim run` 前自动运行。分发时的 pack SHA-256 校验
   仍属 §11.2 计划。
+- **profile 来源**：只有显式 `HAPSIM_PROFILES`、`HAPSIM_HOME` 下的
+  packs/profiles，以及带标记的可执行文件祖先（开发树 `Cargo.toml` +
+  `config/profiles`，或 pack `host/` + `sysroot/`）被当作来源；无标记
+  祖先里植入的 `config/profiles` 会被跳过并告警。profile 内容本身没有
+  签名/来源摘要，仍不应视为可信输入。
 - `capabilities` 命令尚未实现（P8+）；实现时必须如实列出以上未校验项，
   而不是把“没有字段”当成“已校验”。
 
@@ -224,7 +242,9 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
 - `profiles --json` 是 `{schemaVersion, profiles: [...]}`，
   `profiles --names --json` 是 `{schemaVersion, names: [...]}`，
   `instances --json` 是 `{schemaVersion, instances: [...]}`，都是对象，
-  不是裸数组。
+  不是裸数组。两个 profile 列表文档还总带 `warnings` 数组（可能为空）：
+  `{"dir": "...", "file": "broken.json"|null, "reason": "..."}`，对应
+  stderr 的 `HAPSIM-WARN profile-source-unreadable`；`schemaVersion` 不变。
 - `run --json` 的文档在计划字段之外还有 `mode`、`exitCode`、
   `instanceRunning`、`launcherConfWritten`、`launcherConf`、`runtime`、
   `appStarted`、`bootstrapOnly`、`failureReason`、`engine`、`engineArgs`；
