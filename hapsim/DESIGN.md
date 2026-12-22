@@ -1191,6 +1191,58 @@ launch 不加前置，引擎按调用方/镜像的原顺序启动，行为与 P3
 P5 只做 samgr/ipc（以及 AbilityRuntime 初始化所需的符号子集）；param/
 hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
 
+**P5-A spike 结果（2026-12-23，代码在 `native/shims/`）：**
+
+- **落地**：两库同 SONAME shim 放在 `native/shims/`，构建产物按
+  `out/<arch>/` 布局；`hapsim-launch` 解析
+  `${H}/lib64/hapsim/shims/<arch>/`（`<arch>` 取 engine ELF 的
+  `e_machine`，当前 `x86_64`），存在时前置到子进程 `LD_LIBRARY_PATH`，
+  否则/`HAPSIM_SHIM_MODE=off` 时不注入并移除 `HAPSIM_SHIM_*`。engine 只读
+  环境，在 dlopen 前打印 §7.3.2 约定的 `HAPSIM-LDPATH ... match=<0|1>`。
+- **符号面**：对 `.work/sysroot-p06` 的闭包做
+  `nm -D --defined-only`（真实库导出）与 `nm -D --undefined-only`（闭包
+  导入）求交，去掉版本后缀后得到 **8 个** `libsamgr_proxy` 符号与
+  **104 个** `libipc_single` 符号；两库真实导出分别有 183 / 701 个，其余
+  不在闭包里，spike **不提供**。两个真实库都用 `1.0` 版本，shim 用同名
+  版本脚本导出，避免版本化导入匹配失败。
+- **覆盖**：25 个入口手写（`SystemAbilityManagerClient::GetInstance`/
+  `GetSystemAbilityManager`、`ServiceRegistry::GetInstance`、
+  `IPCSkeleton` 的 identity/pid/token 入口、`StatusChangeStub` 等），1 个
+  转发（`IPCPayloadStatistics::GetTotalCount` 走绝对路径真实库），85 个
+  通用 trap（记录后返回 0），1 个 VTT 数据符号按 160 字节零填充。完整表在
+  `native/shims/surface/*_coverage.md`。
+- **证据**：真实镜像下 `p3.sh` 的 bootstrap 在 shim 注入后仍
+  `HAPSIM-BOOTSTRAP-OK`（exit 0），`LD_BIND_NOW=1` 也无缺符号；探针
+  `p5_probe` 加载 `libruntime.z.so` 并调用
+  `BundleMgrHelper::PreConnect()`，命中 `GetInstance` /
+  `GetSystemAbilityManager` 各 1 次、`BrokerRegistration::Register` 44 次
+  （libruntime 静态初始化），`HAPSIM-SHIM-HIT` 与每实例
+  `hapsim-shim.log` 一致。空 shim 时 P0.6 的缺符号/SIGSEGV 不再出现。
+- **未达成的验收项**：§7.3.2 验收 2 的 `--trace-sa` `saId=401`
+  `SendRequest` 记录属于 **P5-B**：当前 `GetSystemAbilityManager` 返回
+  NULL，framework 走“服务不可用”分支，没有任何请求到达手写 SA 注册表；
+  MessageParcel/IPC wire 语义、SA 分发、AbilityHost 都未实现。
+- **行为边界**：shim 只拦截不实现。未拦截的真实导出缺失会在加载期报缺
+  符号；通用 trap 返回 0 只保证“调用不崩”，不保证返回值符合调用方语义。
+  全局 `LD_LIBRARY_PATH` 会影响 engine 进程内的每次 `dlopen`，只是当前
+  只有这两个 SONAME 命中 shim；shim 与真实库不是 ABI/wire 兼容实现。
+- **可回退**：`HAPSIM_SHIM_MODE=off` 时 launch 不注入、移除三个
+  `HAPSIM_SHIM_*` 变量，engine 不打印 `HAPSIM-LDPATH`；conf 逐字节不变，
+  加载与输出与 P5 之前一致。未知取值按配置错误 exit 2，不静默降级。
+- **防自递归**：真实库按 `LD_LIBRARY_PATH` 顺序、跳过
+  `HAPSIM_SHIM_DIR` 与自身文件（`dladdr` + `realpath`）取第一个存在的
+  文件，绝对路径 `dlopen(RTLD_LAZY | RTLD_LOCAL)`；不使用裸 SONAME、
+  `RTLD_GLOBAL` 或 `dlmopen`。`resolve_probe` 断言
+  `same_handle=0 same_symbol=0`（有/无 `HAPSIM_SHIM_DIR` 两种）。
+- **实例隔离**：shim 目录按实例所用 pack 层 + ABI 解析，只写入本次
+  spawn 的 envp；日志写 `<instance>/hapsim-shim.log`（0600），不写共享
+  全局位置。字段：
+  `HAPSIM-SHIM-HIT soname=... symbol=... caller=engine via=entry|stub|forward count=N`。
+- **测试**：`tests/integration/p5.sh` 覆盖前置顺序、P3 bootstrap、eager
+  binding、入口拦截、off 回退、防自递归；P1–P4 门禁（`cargo test`、
+  `p1.sh`、`p3.sh`、`p4.sh`、`run-all.sh`、engine selftest、bootstrap
+  selftest、离线空 `CARGO_HOME` 构建）保持全绿。
+
 ### 7.4 ArkTS 伪框架（hapsim-bootstrap.abc）
 
 模块划分：
@@ -2429,7 +2481,7 @@ warning（目录级 `file=null`）。只有“一个可读 profile 都没有”�
 | P3 | Bootstrap + SamgrHost + SA 注册表 | 53 个注册项（2 个手写 SA + 51 个空壳）注册并逐个查询通过，bootstrap 在镜像 ArkVM 上由 engine 执行 ✅；手写 SA 是 semantic/registry-local，native samgr/ipc 同 SONAME shim（拦截 framework 调用）留到 P5 |
 | P4-A | HAP 预检：`zip` crate（central directory + DEFLATE）+ `module.json`/`config.json` 元数据校验 | ✅ 2026-12-22：`hapsim <hap>` 与 `run --hap` 只预检；ZIP64/多盘/加密/未知压缩/路径逃逸/符号链接/zip-bomb 全部 fail-closed；`validate_metadata` 已接线；不安装、不写 data root、不 exec。`cargo test` + `p4.sh` 覆盖（详见 §5 Step 1 与下方 P4 前置验收） |
 | P4-B | BundleDb + 安装 + AppRunner + Bootstrap 入口改 `main(args)` | **第 1 轮 ✅ 2026-12-22**：真实 `run --hap` 原子安装到 `data/bundles/<bundle>/<version>/`（`bundle.json`/`base.hap`，0600/0700），同版本幂等、版本共存、`install-locked`/`install-io`/`install-atomic`/版本拒绝正确且零写，`--dry-run`/`--config-only` 只预检；`cargo test` + `p4.sh` 覆盖。**第 2 轮 ✅ 2026-12-22**：engine 经 `native/runtime-shim` 按 `main_module`/`main_function` 调用 `com.hapsim.Bootstrap.main(args)`；argv 契约（含无 want 的尾部 `--`）、entry-missing/exit 2/bootstrapOnly=false、bootstrap-failed/exit 1、成功事件（方案 A）、host stub 诚实；`selftest.sh` 的 fake ArkVM 逐元素断言。**仍待**：started 事件 owner 裁决 B/C、AppRunner、卸载/列表/去重 |
-| P5 | AbilityHost + 入口解析（镜像运行时；`libruntime.z.so`/`libappkit_native.z.so`/`libabilityms.z.so`，samgr/ipc native shim 先行） | UIAbility onCreate/onForeground 被调用 |
+| P5 | AbilityHost + 入口解析（镜像运行时；`libruntime.z.so`/`libappkit_native.z.so`/`libabilityms.z.so`，samgr/ipc native shim 先行） | UIAbility onCreate/onForeground 被调用。**P5-A 2026-12-23**：samgr/ipc 同 SONAME shim + launch 注入 + 拦截/回退/防自递归已验证（`p5.sh`）；MessageParcel/SA 分发/AbilityHost 未做 |
 | P6 | ArkUI（`libace_compatible.z.so`）+ 离屏 surface + 首帧 | 最小页面渲染，`window-first-frame` 事件 |
 | P7 | 控制面 + dump-views + screenshot | JSON 树/PNG 可用；UI 线程一致 |
 | P8 | 输入 + IME | tap/key/text 能改变 UI 状态 |
@@ -2505,7 +2557,9 @@ warning（目录级 `file=null`）。只有“一个可读 profile 都没有”�
 
 | 风险 | 影响 | 对策 |
 |---|---|---|
-| samgr/ipc 在 native 层被直接调用 | 纯 ArkTS 伪 SA 拦不住，P3/P5 失败 | 先做同 SONAME ELF shim（`libsamgr_proxy.z.so`/`libipc_single.z.so`），由 launch 在 exec 前把 shim 目录以 `LD_LIBRARY_PATH` 前置注入（§7.3.2、§18.1 第 10 项） |
+| samgr/ipc 在 native 层被直接调用 | 纯 ArkTS 伪 SA 拦不住，P3/P5 失败 | 先做同 SONAME ELF shim（`libsamgr_proxy.z.so`/`libipc_single.z.so`），由 launch 在 exec 前把 shim 目录以 `LD_LIBRARY_PATH` 前置注入（§7.3.2、§18.1 第 10 项）。**P5-A 已完成 spike**：两库同换、112 符号面、拦截日志、off 回退与防自递归已验证；MessageParcel/SA 分发仍为 P5-B |
+| shim 只拦截不实现 / ABI 近似 | framework 看到受控失败而非真实服务；未覆盖导出在加载期缺符号 | 入口返回 `NULL`/`0`/`-1`，85 个导出是返回 0 的 trap；未提供的真实导出（samgr 175、ipc 597）不假装存在；P5-B 按调用路径逐步实现并扩大符号面 |
+| 全局 `LD_LIBRARY_PATH` 影响进程内所有 dlopen | 同名 SONAME 被 shim 抢先；将来若有其它库复用这两个 SONAME 也会被拦 | 注入只加前缀、不重排镜像顺序；shim 目录只含这两个 SONAME；按实例解析、不写全局配置；用 `HAPSIM-LDPATH`/`HAPSIM-SHIM-HIT` 审计实际命中 |
 | ArkUI/AbilityRuntime 初始化未验证 | 首帧延期 | P0.6 已打通 `libace_compatible.z.so` dlopen + `RSRecordCmdUtils` 离屏 CPU 首帧；剩余风险是声明式页面的 `RunPage/FlushBuild/FlushLayout` 依赖 `UIContent`/窗口/伪 SA，留到 P1/P6 验证 |
 | 镜像 GLES 绑定模拟器设备 | GPU 渲染不可用 | `libdgles.z.so` 依赖 `/dev/teleport_express`；headless/WSL2 走 CPU Skia 录制回放，GPU/窗口仅作可选后端 |
 | abc/API 版本强绑定 | HAP 不能跨 SDK | `DIST` 固定 SDK；预检拒绝不匹配；bootstrap 与 sysroot 同版发布 |
@@ -2738,6 +2792,15 @@ com.hapsim.fixture/
     搜索语义，与镜像顺序模型冲突）；ELF 重链 / 改 RUNPATH（要改二进制、
     随镜像版本失效、没有干净的回退路径）。二者已被否决，文档不再保留
     「或 `LD_PRELOAD`」这类备选措辞。
+    **P5-A 实施记录（2026-12-23，不改变本裁决）**：注入由
+    `hapsim-launch` 在 `run_engine` 中完成，shim 目录取
+    `${H}/lib64/hapsim/shims/<arch>`，`<arch>` 由 engine ELF 的
+    `e_machine` 决定；调用方已有 `LD_LIBRARY_PATH` 时只前置、不重排，
+    否则用 §2.1 的 18 项展开作基底。开关名为 `HAPSIM_SHIM_MODE`
+    （`prepend` 默认 / `off`），不是 `--no-shim`；`off` 时 launch 移除
+    `HAPSIM_SHIM_MODE`/`HAPSIM_SHIM_DIR`/`HAPSIM_SHIM_LOG`，engine 不打印
+    `HAPSIM-LDPATH`，与 P3 行为逐字节一致（conf 不含任何 shim 信息）。
+    未知取值按配置错误 exit 2。详细结论见 §7.3.2 的 P5-A 段。
 11. **bootstrap 入口 = `com.hapsim.Bootstrap.main(args)`**（owner 2026-12-22
     裁决，P4 目标；**P4-B 第 2 轮已落地**）：engine 按 conf 的
     `main_module`/`main_function`

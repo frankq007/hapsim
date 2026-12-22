@@ -244,6 +244,15 @@ ArkUI 构造器崩溃的根因不是 shim 顺序，而是
 符号面可枚举（`libruntime.z.so` 共 465 个未定义符号），留给 P5
 （P3 的 bootstrap 只在 ArkTS 侧注册 SA，不经过这些 native shim）。
 
+**P5-A 已补齐（2026-12-23）**：`native/shims/` 按闭包导入面实现两个同
+SONAME shim（8 + 104 个符号，两库同换），上面两个失败模式都不再出现：
+`libruntime.z.so` 可加载，`BundleMgrHelper::PreConnect()` 调用
+`SystemAbilityManagerClient::GetInstance()` /
+`GetSystemAbilityManager()` 时命中 shim（`HAPSIM-SHIM-HIT`），
+`LD_BIND_NOW=1` 也无缺符号；`GetSystemAbilityManager` 返回 NULL，所以
+framework 走“服务不可用”分支，并未真正连到 SA。细节与限制见
+DESIGN §7.3.2 的 P5-A 段与 `native/shims/README.md`。
+
 **GPU 边界**：镜像的 `libdgles.z.so` 是模拟器专用 GLES，依赖
 `/dev/teleport_express`、`/dev/express_sync`；普通 WSL2 没有这些设备，
 所以 RenderService/EGL/GPU 路线在本环境不可行。CPU 录制 + Skia 回放
