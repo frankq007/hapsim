@@ -982,6 +982,73 @@ if [ -e "$fwr_base/data" ]; then
     fail "FWR: refusal created the data root (check must precede every write)"
 fi
 
+# 0775 exercises the group-write bit alone: the criterion is `mode & 0022`
+# (group *or* other), not `S_IWOTH`.  Narrowing it to `& 0002` keeps the 0777
+# case green (other-write still set) but must turn this one red, which is why
+# 0775 is black-boxed separately from 0777.  Same fixture and assertions as
+# above; only the mode differs.
+echo "== FWR fallback engine file mode: 0775 refused before exec"
+chmod 0775 "$fwr_engine"
+rm -f "$fwr_marker"
+[ -n "$(find "$fwr_engine" -maxdepth 0 -perm -0020 2>/dev/null)" ] \
+    || fail "FWR 0775: fixture engine is not group-writable"
+[ -z "$(find "$fwr_engine" -maxdepth 0 -perm -0002 2>/dev/null)" ] \
+    || fail "FWR 0775: fixture engine is unexpectedly other-writable"
+set +e
+env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT -u HAPSIM_ENGINE \
+    HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
+    "$fwr_pack/bin/hapsim" run com.example.app --headless --timeout 1 \
+    --instance fwr-gw --data-root "$fwr_base/data-gw" --profile phone \
+    >"$tmp/fwr-gw.out" 2>"$tmp/fwr-gw.err"
+fwr_gw_code=$?
+set -e
+[ "$fwr_gw_code" -eq 2 ] \
+    || { cat "$tmp/fwr-gw.out" "$tmp/fwr-gw.err"; fail "FWR 0775: expected exit 2, got $fwr_gw_code"; }
+if [ -e "$fwr_marker" ]; then
+    fail "FWR 0775: a group-writable engine was executed"
+fi
+grep -q "engine target $fwr_engine cannot be executed: mode 0775" "$tmp/fwr-gw.err" \
+    || { cat "$tmp/fwr-gw.err"; fail "FWR 0775: no mode evidence for the refused engine"; }
+grep -q 'reason=world-writable-file' "$tmp/fwr-gw.err" \
+    || { cat "$tmp/fwr-gw.err"; fail "FWR 0775: no world-writable-file reason"; }
+if [ -e "$fwr_base/data-gw" ]; then
+    ls -laR "$fwr_base/data-gw"
+    fail "FWR 0775: refusal created the data root (check must precede every write)"
+fi
+# 0757 is the complement of 0775: other-write set, group-write clear.  The
+# 0775 case pins the group bit; this one pins the other bit so neither half of
+# `& 0022` can be dropped unnoticed.  Same fixture and assertions, only mode.
+echo "== FWR fallback engine file mode: 0757 refused before exec"
+chmod 0757 "$fwr_engine"
+rm -f "$fwr_marker"
+[ -n "$(find "$fwr_engine" -maxdepth 0 -perm -0002 2>/dev/null)" ] \
+    || fail "FWR 0757: fixture engine is not other-writable"
+[ -z "$(find "$fwr_engine" -maxdepth 0 -perm -0020 2>/dev/null)" ] \
+    || fail "FWR 0757: fixture engine is unexpectedly group-writable"
+set +e
+env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT -u HAPSIM_ENGINE \
+    HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
+    "$fwr_pack/bin/hapsim" run com.example.app --headless --timeout 1 \
+    --instance fwr-ow --data-root "$fwr_base/data-ow" --profile phone \
+    >"$tmp/fwr-ow.out" 2>"$tmp/fwr-ow.err"
+fwr_ow_code=$?
+set -e
+[ "$fwr_ow_code" -eq 2 ] \
+    || { cat "$tmp/fwr-ow.out" "$tmp/fwr-ow.err"; fail "FWR 0757: expected exit 2, got $fwr_ow_code"; }
+if [ -e "$fwr_marker" ]; then
+    fail "FWR 0757: an other-writable engine was executed"
+fi
+grep -q "engine target $fwr_engine cannot be executed: mode 0757" "$tmp/fwr-ow.err" \
+    || { cat "$tmp/fwr-ow.err"; fail "FWR 0757: no mode evidence for the refused engine"; }
+grep -q 'reason=world-writable-file' "$tmp/fwr-ow.err" \
+    || { cat "$tmp/fwr-ow.err"; fail "FWR 0757: no world-writable-file reason"; }
+if [ -e "$fwr_base/data-ow" ]; then
+    ls -laR "$fwr_base/data-ow"
+    fail "FWR 0757: refusal created the data root (check must precede every write)"
+fi
+# Restore the shared fixture mode the config-only case below describes.
+chmod 0777 "$fwr_engine"
+
 echo "== FWR config-only ignores the engine file mode (never execs)"
 env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT -u HAPSIM_ENGINE \
     HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \

@@ -317,7 +317,9 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
   拒绝（`engine-not-regular`），mode 含组/他人写位（`mode & 0022`，不
   区分 owner）拒绝（`world-writable-file`），exit 2 且不 spawn；拒绝时
   data root/`run/`/实例目录/`launcher.conf` 都不创建，stderr 给出路径与
-  mode 证据。`--config-only`/`--dry-run` 不 exec，不受影响。不查属主，
+  mode 证据。检查只针对**已存在**的回退目标：目标缺失不产生新 reason，
+  仍落到既有的 `engine not found` 配置错误（与 DESIGN §18.1 第 17 项
+  一致）。`--config-only`/`--dry-run` 不 exec，不受影响。不查属主，
   不遍历依赖库或 sysroot，父目录判据仍由上面的目录检查负责。显式
   `--engine`/`$HAPSIM_ENGINE` 按用户意图豁免（与
   `--host`/`--sysroot`/`HAPSIM_PROFILES` 同谱系）。
