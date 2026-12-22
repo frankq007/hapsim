@@ -312,10 +312,18 @@ impl Profile {
 ///    `reason="uid-unknown"` instead of being trusted (fail closed);
 /// 3. every `$HAPSIM_HOME/packs/*/hapsim`, trying `lib/hapsim/config/profiles`
 ///    then `config/profiles` (plus a bare `<pack>/config/profiles` when the
-///    glob entry is itself the pack).  A world-writable glob entry, pack
-///    directory or candidate directory is refused with
-///    `reason="world-writable"`;
+///    glob entry is itself the pack), **highest version first** (O1: numeric
+///    dot components, e.g. `0.10.0` > `0.9.0`; non-versions last; equal
+///    versions by name).  A world-writable glob entry, pack directory or
+///    candidate directory is refused with `reason="world-writable"`;
 /// 4. `$HAPSIM_HOME/profiles`, likewise refused when world-writable.
+///    All implicit sources are checked by [`hapsim_dscore::source_problem`],
+///    which also walks the ancestor chain to the filesystem root: a
+///    world-writable **non-sticky** ancestor refuses the source with
+///    `reason="world-writable-ancestor"`, while sticky ancestors (`/tmp`,
+///    `/var/tmp`, `/dev/shm`) are accepted because sticky prevents
+///    non-owners from renaming or unlinking our entries.  A source's own
+///    directories never get the sticky exemption.
 ///    These two implicit sources are not named by the user; `HAPSIM_PROFILES`
 ///    (1) is explicit and stays trusted, matching `--host`/`--sysroot`.
 ///
@@ -330,7 +338,8 @@ pub fn search_dirs() -> Vec<PathBuf> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkippedSource {
     pub dir: PathBuf,
-    /// Stable reason token: `unmarked`, `world-writable` or `uid-unknown`.
+    /// One token from `hapsim_dscore::reason`: `unmarked`, `world-writable`,
+    /// `world-writable-ancestor` or `uid-unknown`.
     pub reason: &'static str,
 }
 
@@ -379,7 +388,8 @@ pub fn search_outcome() -> SearchOutcome {
 
 /// Profile directories contributed by the implicit `HAPSIM_HOME` sources
 /// (`<home>/packs/*` and `<home>/profiles`), plus the ones refused because a
-/// directory on the way to them is world-writable (V4).
+/// directory on the way to them is world-writable or has a world-writable
+/// non-sticky ancestor (V4/W-B/W-D).
 ///
 /// These sources are *implicit*: unlike `HAPSIM_PROFILES` (explicit, trusted
 /// like `--host`/`--sysroot`), nobody named them on the command line, so a
@@ -393,50 +403,116 @@ fn home_profile_dirs(root: &Path) -> (Vec<PathBuf>, Vec<SkippedSource>) {
     let packs = root.join("packs");
     if let Ok(entries) = std::fs::read_dir(&packs) {
         let mut pack_dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-        // Deterministic order: several installed versions must not depend
-        // on readdir order.
-        pack_dirs.sort();
+        // Highest version first (O1), so `locate` picks the newest installed
+        // pack; the rule is deterministic even for non-version names.
+        pack_dirs.sort_by(|a, b| {
+            pack_version_priority(dir_name(b), dir_name(a))
+        });
         for entry in pack_dirs {
             let pack = if entry.join("hapsim").is_dir() {
                 entry.join("hapsim")
             } else {
                 entry.clone()
             };
-            // The glob entry (`packs/*`) and the pack directory it resolves
-            // to are both implicit ancestors of the profile source.
-            let ancestor_reason = hapsim_dscore::untrusted_source(&entry)
-                .or_else(|| hapsim_dscore::untrusted_source(&pack));
+            // The glob entry (`packs/*`), the pack directory it resolves to
+            // and the candidate profile directory are all part of the same
+            // implicit source: their own mode bits are checked without a
+            // sticky exemption, and the chain above `packs/*` is checked too
+            // (W-B/W-D).
+            let mut own: Vec<&Path> = vec![entry.as_path()];
+            if pack != entry {
+                own.push(pack.as_path());
+            }
             for source in [
                 pack.join("lib/hapsim/config/profiles"),
                 pack.join("config/profiles"),
             ] {
-                let (reason, candidate) = match ancestor_reason {
-                    Some(reason) => (Some(reason.reason()), source),
-                    None => match hapsim_dscore::untrusted_source(&source) {
-                        Some(reason) => (Some(reason.reason()), source),
-                        None => (None, source),
-                    },
-                };
-                if let Some(reason) = reason {
-                    if candidate.is_dir() {
-                        push_skipped(&mut skipped, candidate, reason);
+                let mut checked = own.clone();
+                checked.push(source.as_path());
+                match hapsim_dscore::source_problem(&checked, hapsim_dscore::SourceMarker::None) {
+                    Some(refusal) => {
+                        if source.is_dir() {
+                            push_skipped(&mut skipped, source, refusal.problem.reason());
+                        }
                     }
-                    continue;
+                    None => push_unique(&mut dirs, source),
                 }
-                push_unique(&mut dirs, candidate);
             }
         }
     }
     let home_profiles = root.join("profiles");
-    match hapsim_dscore::untrusted_source(&home_profiles) {
-        Some(reason) => {
+    match hapsim_dscore::source_problem(
+        &[home_profiles.as_path()],
+        hapsim_dscore::SourceMarker::None,
+    ) {
+        Some(refusal) => {
             if home_profiles.is_dir() {
-                push_skipped(&mut skipped, home_profiles, reason.reason());
+                push_skipped(&mut skipped, home_profiles, refusal.problem.reason());
             }
         }
         None => push_unique(&mut dirs, home_profiles),
     }
     (dirs, skipped)
+}
+
+fn dir_name(path: &Path) -> &str {
+    path.file_name().and_then(|n| n.to_str()).unwrap_or("")
+}
+
+/// Numeric part of a pack directory name: one or more dot-separated digit
+/// groups (`0.1.0`, `0.10.0`), optionally followed by a suffix (`0.1.0-rc1`).
+/// A name that does not start with a digit (`latest`, `v1.2`) is not a
+/// version.
+fn pack_version_key(name: &str) -> Option<Vec<u64>> {
+    let mut numbers = Vec::new();
+    let mut rest = name;
+    loop {
+        let digits = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        if digits == 0 {
+            return None;
+        }
+        numbers.push(rest[..digits].parse().ok()?);
+        rest = &rest[digits..];
+        if rest.is_empty() {
+            return Some(numbers);
+        }
+        match rest.strip_prefix('.') {
+            Some(after) if !after.is_empty() => rest = after,
+            // A non-dot tail is a suffix (or a malformed remainder such as
+            // `1.x`); the numeric prefix still orders the version.
+            _ => return Some(numbers),
+        }
+    }
+}
+
+fn cmp_version_numbers(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
+    for i in 0..a.len().max(b.len()) {
+        let ai = a.get(i).copied().unwrap_or(0);
+        let bi = b.get(i).copied().unwrap_or(0);
+        match ai.cmp(&bi) {
+            std::cmp::Ordering::Equal => continue,
+            other => return other,
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+/// Priority of a pack directory name: greater means higher priority.
+///
+/// Parsable versions beat non-versions; versions compare by their numeric
+/// components (so `0.10.0` > `0.9.0`); equal numeric versions and two
+/// non-versions fall back to a lexicographic name comparison with the
+/// smaller name first, which keeps the order stable across runs.
+fn pack_version_priority(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (pack_version_key(a), pack_version_key(b)) {
+        (Some(av), Some(bv)) => cmp_version_numbers(&av, &bv).then_with(|| b.cmp(a)),
+        (Some(_), None) => Ordering::Greater,
+        (None, Some(_)) => Ordering::Less,
+        (None, None) => b.cmp(a),
+    }
 }
 
 fn push_skipped(skipped: &mut Vec<SkippedSource>, dir: PathBuf, reason: &'static str) {
@@ -459,8 +535,11 @@ fn ancestor_profile_dirs(ancestors: &[PathBuf]) -> (Vec<PathBuf>, Vec<SkippedSou
     let mut dirs = Vec::new();
     let mut skipped = Vec::new();
     for ancestor in ancestors {
-        let untrusted = hapsim_dscore::untrusted_source(ancestor);
-        if let Some(reason) = untrusted {
+        let refusal = hapsim_dscore::source_problem(
+            &[ancestor.as_path()],
+            hapsim_dscore::SourceMarker::None,
+        );
+        if let Some(refusal) = refusal {
             for candidate in [
                 ancestor.join("config/profiles"),
                 ancestor.join("lib/hapsim/config/profiles"),
@@ -468,7 +547,7 @@ fn ancestor_profile_dirs(ancestors: &[PathBuf]) -> (Vec<PathBuf>, Vec<SkippedSou
                 if candidate.is_dir() {
                     skipped.push(SkippedSource {
                         dir: candidate,
-                        reason: reason.reason(),
+                        reason: refusal.problem.reason(),
                     });
                 }
             }
@@ -490,6 +569,20 @@ fn ancestor_profile_dirs(ancestors: &[PathBuf]) -> (Vec<PathBuf>, Vec<SkippedSou
                 ancestor.join("config/profiles"),
                 ancestor.join("lib/hapsim/config/profiles"),
             ] {
+                // A marked ancestor does not vouch for the candidate
+                // directory itself: check it (and its chain) as a source too.
+                if let Some(refusal) = hapsim_dscore::source_problem(
+                    &[candidate.as_path()],
+                    hapsim_dscore::SourceMarker::None,
+                ) {
+                    if candidate.is_dir() {
+                        skipped.push(SkippedSource {
+                            dir: candidate,
+                            reason: refusal.problem.reason(),
+                        });
+                    }
+                    continue;
+                }
                 if !dirs.contains(&candidate) {
                     dirs.push(candidate);
                 }
@@ -818,15 +911,45 @@ mod tests {
 
     static NEXT_TMP: AtomicU32 = AtomicU32::new(0);
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "hapsim-profile-{tag}-{}-{}",
-            std::process::id(),
-            NEXT_TMP.fetch_add(1, Ordering::SeqCst)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    /// Self-cleaning fixture directory: removes itself on drop, including
+    /// when an assertion panics, so test and mutation runs leave no
+    /// `hapsim-profile-*` residue in `/tmp`.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> TempDir {
+            let dir = std::env::temp_dir().join(format!(
+                "hapsim-profile-{tag}-{}-{}",
+                std::process::id(),
+                NEXT_TMP.fetch_add(1, Ordering::SeqCst)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            TempDir(dir)
+        }
+    }
+
+    impl std::ops::Deref for TempDir {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl AsRef<Path> for TempDir {
+        fn as_ref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_dir(tag: &str) -> TempDir {
+        TempDir::new(tag)
     }
 
     const VALID: &str = r#"{"name":"x","deviceType":"phone","width":100,"height":100,"densityDpi":420}"#;
@@ -862,7 +985,7 @@ mod tests {
     #[test]
     fn empty_directory_is_profiles_missing_not_empty() {
         let dir = temp_dir("empty");
-        let err = collect_names(&[dir.clone()]).expect_err("empty data must not list as empty");
+        let err = collect_names(&[dir.to_path_buf()]).expect_err("empty data must not list as empty");
         assert_eq!(err.code(), "profiles-missing", "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -872,7 +995,7 @@ mod tests {
         let dir = temp_dir("invalid");
         std::fs::write(dir.join("broken.json"), "{").unwrap();
         // Nothing healthy anywhere: still an error, never a green empty list.
-        let err = collect_names(&[dir.clone()]).expect_err("invalid profile must not be skipped");
+        let err = collect_names(&[dir.to_path_buf()]).expect_err("invalid profile must not be skipped");
         assert_eq!(err.code(), "profiles-unreadable", "{err}");
         assert!(err.to_string().contains("broken.json"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -884,7 +1007,7 @@ mod tests {
         let broken = temp_dir("degrade-broken");
         std::fs::write(healthy.join("x.json"), VALID).unwrap();
         std::fs::write(broken.join("broken.json"), "{").unwrap();
-        let report = collect_names_report(&[healthy.clone(), broken.clone()])
+        let report = collect_names_report(&[healthy.to_path_buf(), broken.to_path_buf()])
             .expect("a bad lower-priority source must not fail the listing");
         assert_eq!(report.names, vec!["x".to_string()]);
         assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
@@ -917,7 +1040,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&bad);
             return;
         }
-        let report = collect_names_report(&[healthy.clone(), bad.clone()])
+        let report = collect_names_report(&[healthy.to_path_buf(), bad.to_path_buf()])
             .expect("an unreadable directory must not fail the whole listing");
         assert_eq!(report.names, vec!["x".to_string()]);
         assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
@@ -942,7 +1065,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&bad);
             return;
         }
-        let err = collect_names(&[bad.clone()]).expect_err("no readable source must fail");
+        let err = collect_names(&[bad.to_path_buf()]).expect_err("no readable source must fail");
         assert_eq!(err.code(), "profiles-unreadable", "{err}");
         assert!(err.to_string().contains(&bad.display().to_string()), "{err}");
         chmod_dir(&bad, 0o755);
@@ -953,9 +1076,10 @@ mod tests {
     fn non_directory_source_degrades_to_a_warning() {
         let healthy = temp_dir("nondir-healthy");
         std::fs::write(healthy.join("x.json"), VALID).unwrap();
-        let bogus = temp_dir("nondir-bogus").join("not-a-dir.json");
+        let bogus_parent = temp_dir("nondir-bogus");
+        let bogus = bogus_parent.join("not-a-dir.json");
         std::fs::write(&bogus, VALID).unwrap();
-        let report = collect_names_report(&[healthy.clone(), bogus.clone()])
+        let report = collect_names_report(&[healthy.to_path_buf(), bogus.clone()])
             .expect("a non-directory source must not fail the listing");
         assert_eq!(report.names, vec!["x".to_string()]);
         assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
@@ -976,7 +1100,7 @@ mod tests {
         std::fs::write(dir.join("x.json"), VALID).unwrap();
         let name = std::ffi::OsStr::from_bytes(b"bad-\xff.json");
         std::fs::write(dir.join(name), VALID).unwrap();
-        let report = collect_names_report(&[dir.clone()])
+        let report = collect_names_report(&[dir.to_path_buf()])
             .expect("a non-UTF-8 file name must not fail the listing");
         assert_eq!(report.names, vec!["x".to_string()]);
         assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
@@ -1049,6 +1173,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A marked ancestor does not vouch for the candidate directory itself:
+    /// a 0777 `<ancestor>/config/profiles` is refused even when the ancestor
+    /// is 0755 and marked.
+    #[test]
+    fn world_writable_candidate_under_a_marked_ancestor_is_refused() {
+        let root = temp_dir("ww-candidate");
+        let dev = root.join("dev");
+        std::fs::create_dir_all(dev.join("config/profiles")).unwrap();
+        std::fs::write(dev.join("Cargo.toml"), "[workspace]").unwrap();
+        chmod_dir(&dev.join("config/profiles"), 0o777);
+        let (dirs, skipped) = ancestor_profile_dirs(&[dev.clone()]);
+        let candidate = dev.join("config/profiles");
+        assert!(!dirs.contains(&candidate), "{dirs:?}");
+        assert!(
+            skipped
+                .iter()
+                .any(|s| s.dir == candidate && s.reason == "world-writable"),
+            "{skipped:?}"
+        );
+    }
+
     /// V4: the implicit `HAPSIM_HOME` sources are checked for world-writable
     /// directories; the explicit `HAPSIM_PROFILES` path is not routed through
     /// this helper at all, so it stays trusted.
@@ -1096,6 +1241,122 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    fn install_version(home: &Path, version: &str) -> PathBuf {
+        let source = home
+            .join("packs")
+            .join(version)
+            .join("hapsim/lib/hapsim/config/profiles");
+        std::fs::create_dir_all(&source).unwrap();
+        source
+    }
+
+    /// O1: the highest parsable version wins; `0.10.0` beats `0.9.0`; a
+    /// non-version name sorts after every version and ties are stable.
+    #[test]
+    fn pack_versions_sort_highest_first() {
+        let root = temp_dir("version-order");
+        install_version(&root, "0.1.0");
+        install_version(&root, "0.2.0");
+        let (dirs, _) = home_profile_dirs(&root);
+        assert!(
+            dirs[0].starts_with(root.join("packs/0.2.0")),
+            "0.2.0 must win over 0.1.0: {dirs:?}"
+        );
+
+        let root = temp_dir("version-numeric");
+        install_version(&root, "0.9.0");
+        install_version(&root, "0.10.0");
+        let (dirs, _) = home_profile_dirs(&root);
+        assert!(
+            dirs[0].starts_with(root.join("packs/0.10.0")),
+            "0.10.0 must win over 0.9.0 (numeric, not lexical): {dirs:?}"
+        );
+
+        let root = temp_dir("version-latest");
+        install_version(&root, "latest");
+        install_version(&root, "0.1.0");
+        let (dirs, _) = home_profile_dirs(&root);
+        assert!(
+            dirs[0].starts_with(root.join("packs/0.1.0")),
+            "a parsable version must beat 'latest': {dirs:?}"
+        );
+
+        // Equal numeric versions: the smaller name comes first, stably.
+        let root = temp_dir("version-tie");
+        install_version(&root, "0.1.0");
+        install_version(&root, "0.1.0-rc1");
+        let (first, _) = home_profile_dirs(&root);
+        let (second, _) = home_profile_dirs(&root);
+        assert!(first[0].starts_with(root.join("packs/0.1.0/")), "{first:?}");
+        assert_eq!(first, second, "version ordering must be stable");
+    }
+
+    /// W-C: both the resolved pack directory (`<packs>/<ver>/hapsim`) and
+    /// the candidate profile directory itself are checked independently of
+    /// the glob entry.  This pins mutations that drop either check.
+    #[test]
+    fn world_writable_installed_pack_dir_and_candidate_are_refused() {
+        let home = temp_dir("ww-packdir");
+        let source = install_version(&home, "0.1.0");
+        let pack = home.join("packs/0.1.0/hapsim");
+        // Glob entry `packs/0.1.0` stays 0755; only the pack dir is 0777.
+        chmod_dir(&pack, 0o777);
+        let (dirs, skipped) = home_profile_dirs(&home);
+        assert!(!dirs.contains(&source), "{dirs:?}");
+        assert!(
+            skipped
+                .iter()
+                .any(|s| s.dir == source && s.reason == "world-writable"),
+            "the pack directory itself must be checked: {skipped:?}"
+        );
+
+        chmod_dir(&pack, 0o755);
+        // Candidate profile directory itself 0777, every ancestor 0755.
+        chmod_dir(&source, 0o777);
+        let (dirs, skipped) = home_profile_dirs(&home);
+        assert!(!dirs.contains(&source), "{dirs:?}");
+        assert!(
+            skipped
+                .iter()
+                .any(|s| s.dir == source && s.reason == "world-writable"),
+            "the candidate directory itself must be checked: {skipped:?}"
+        );
+        chmod_dir(&source, 0o755);
+    }
+
+    /// W-B/W-D: `<home>/packs` and `<home>` are ancestors of the implicit
+    /// sources, so a plain 0777 one refuses the source; sticky is exempt (see
+    /// the dscore unit test).
+    #[test]
+    fn world_writable_home_ancestors_refuse_implicit_sources() {
+        let root = temp_dir("home-ancestors");
+        let home = root.join("home");
+        let source = install_version(&home, "0.1.0");
+        chmod_dir(&home.join("packs"), 0o777);
+        let (dirs, skipped) = home_profile_dirs(&home);
+        assert!(!dirs.contains(&source), "{dirs:?}");
+        assert!(
+            skipped
+                .iter()
+                .any(|s| s.dir == source && s.reason == "world-writable-ancestor"),
+            "{skipped:?}"
+        );
+
+        chmod_dir(&home.join("packs"), 0o755);
+        let profiles = home.join("profiles");
+        std::fs::create_dir_all(&profiles).unwrap();
+        chmod_dir(&home, 0o777);
+        let (dirs, skipped) = home_profile_dirs(&home);
+        assert!(!dirs.contains(&profiles), "{dirs:?}");
+        assert!(
+            skipped
+                .iter()
+                .any(|s| s.dir == profiles && s.reason == "world-writable-ancestor"),
+            "{skipped:?}"
+        );
+        chmod_dir(&home, 0o755);
+    }
+
     #[test]
     fn directory_path_that_is_a_file_is_unreadable() {
         let dir = temp_dir("file");
@@ -1111,9 +1372,9 @@ mod tests {
         let dir = temp_dir("valid");
         std::fs::write(dir.join("x.json"), VALID).unwrap();
         std::fs::write(dir.join("notes.txt"), "ignored").unwrap();
-        let names = collect_names(&[dir.clone()]).expect("valid profile lists");
+        let names = collect_names(&[dir.to_path_buf()]).expect("valid profile lists");
         assert_eq!(names, vec!["x".to_string()]);
-        let n = collect_names(&[dir.clone(), dir.clone()]).expect("duplicate dirs still list");
+        let n = collect_names(&[dir.to_path_buf(), dir.to_path_buf()]).expect("duplicate dirs still list");
         assert_eq!(n, vec!["x".to_string()], "duplicate directories must not duplicate names");
         let _ = std::fs::remove_dir_all(&dir);
     }

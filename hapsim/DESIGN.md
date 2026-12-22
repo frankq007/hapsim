@@ -209,9 +209,13 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
   无标记祖先里植入的 `config/profiles` 不会参与搜索；世界可写
   （`S_IWOTH`，**不区分 owner**）的祖先即使带标记也不接受；effective uid
   读不到时按 `uid-unknown` 拒绝（fail-closed，不用可执行文件 owner 顶替）。
-  `HAPSIM_HOME` 下的 packs/profiles 是隐式来源，其目录（`packs/*` 或
-  `profiles`）世界可写时同样拒绝并告警；显式 `HAPSIM_PROFILES` 按用户
-  意图信任（世界可写也照用，与 `--host`/`--sysroot` 同口径）。
+  `HAPSIM_HOME` 下的 packs/profiles 是隐式来源，其目录（`packs/*`、
+  `<version>/hapsim`、候选 `config/profiles` 或 `profiles`）世界可写时同样
+  拒绝并告警；不仅如此，每个来源的**祖先链**都逐级 stat 到文件系统根，
+  世界可写且**无 sticky** 的祖先同样拒绝（`world-writable-ancestor`），
+  而 `/tmp` 等世界可写**带 sticky** 的祖先放行（sticky 禁止非 owner
+  rename/unlink 他人条目）。显式 `HAPSIM_PROFILES` 按用户意图信任（世界
+  可写也照用，与 `--host`/`--sysroot` 同口径）。
   见 §9.1。但标记只用于排除误命中，**不**构成对同机低权限用户的防线：
   标记文件与 profile 数据同处一个目录，能写该目录的对手也能伪造标记。
   不要把可执行文件放在 `/tmp`、`/var/tmp`、`/dev/shm` 等世界可写目录下
@@ -607,13 +611,21 @@ join `host`、`sysroot` 和默认 engine `host/bin/hapsim_engine`（§6.1），
 因此 §6.2 安装无需任何环境变量即可启动。**回退同样执行信任检查**：pack
 根、嵌套层 `<pack>/lib/hapsim`，以及实际被 exec/绑定的 `<layer>/host`、
 `<layer>/sysroot`（含 `<layer>/host/bin`）世界可写（`S_IWOTH`，不区分
-owner），或开发树祖先世界可写、euid 不可得时，该候选被丢弃，绝不从中
-推导 `var.H`/`var.SYSROOT` 或执行其 `host/bin/hapsim_engine`；只检查到
-pack 根不够——`host/` 或 `sysroot/` 单独世界可写同样可让本地用户替换
-engine/镜像。只有回退真正被采用时才向 stderr 发
+owner）时该候选被丢弃；开发树（`Cargo.toml` + `config/profiles`）也按
+运行期 pack 对待，同样检查其 `host/`、`sysroot/`、`host/bin/`——标记只
+证明“这是开发树”，不能证明这些将被 exec/绑定的目录安全。**祖先链**也
+逐级 stat 到文件系统根：pack 根/开发树根之上任一级世界可写且**无
+sticky** 时整体丢弃该候选（`reason="world-writable-ancestor"`）；
+`/tmp`、`/var/tmp`、`/dev/shm` 这类世界可写**带 sticky** 的祖先放行
+（sticky 禁止非 owner 重命名/删除他人条目）。候选/来源目录自身世界可写
+则一律拒绝，**不**豁免 sticky。euid 不可得时同样 fail-closed。被拒候选
+绝不用于推导 `var.H`/`var.SYSROOT` 或执行其 `host/bin/hapsim_engine`；
+只检查到 pack 根不够——`host/` 或 `sysroot/` 单独世界可写同样可让本地
+用户替换 engine/镜像。只有回退真正被采用时才向 stderr 发
 `HAPSIM-WARN pack-source-skipped dir="<path>" reason="world-writable"`（或
-`reason="uid-unknown"`）；显式 `--host`/`--sysroot` 或对应环境变量指名的
-来源不受此检查影响，也不打印该行。
+`reason="world-writable-ancestor"`、`reason="uid-unknown"`）；显式
+`--host`/`--sysroot` 或对应环境变量指名的来源不受此检查影响，也不打印
+该行。
 所有候选都被拒时按既有错误失败：exit 2 +
 `cannot locate the host pack: pass --host or set HAPSIM_HOST`，绝不静默
 执行别人放好的二进制。只有一层标记（只有 `host/` 或只有 `sysroot/`）不算
@@ -719,8 +731,11 @@ CLI 设计要点：
   `<HAPSIM_HOME>/packs/<version>/hapsim` 与开发树的 `config/profiles`
   都能工作。祖先目录必须带开发树/pack 标记才参与搜索（§9.1），否则发
   `HAPSIM-WARN profile-source-skipped`；`HAPSIM_HOME` 下的 packs/profiles
-  为隐式来源，目录世界可写时同样拒绝并告警（显式 `HAPSIM_PROFILES` 不受
-  此限）。单个坏文件降级为
+  为隐式来源，目录世界可写时同样拒绝并告警，其祖先链中世界可写且无
+  sticky 的目录同样拒绝（`world-writable-ancestor`；sticky 祖先放行）。
+  显式 `HAPSIM_PROFILES` 不受此限。多个 pack 版本共存时**最高版本胜出**
+  （数字点分比较，`0.10.0` > `0.9.0`；不可解析的名字排最后；同版本按
+  字典序，小者在前）。单个坏文件降级为
   `HAPSIM-WARN profile-source-unreadable` + `--json` 的 `warnings`，健康
   来源照常列出；请求的 profile 本身坏了仍是硬错误。一个可读 profile 都
   没有时 `profiles` 以非零退出并给出 `profiles-missing`/
@@ -1438,9 +1453,9 @@ engine 行与 CLI 行两类。engine 行是：
 或回退扫描的 `HAPSIM-ENGINE-` 事件行）自相矛盾时打印
 `HAPSIM-WARN status-contradictory instance=<instance> (appStarted=true with bootstrapOnly=true; status normalized to runtime=unknown appStarted=false bootstrapOnly=false)`
 （`--json` 下同样只到 stderr，绝不进 JSON 文档）。来源类告警也各占一行、
-只到 stderr：`HAPSIM-WARN profile-source-skipped dir="<path>" reason="unmarked|world-writable|uid-unknown"`（候选 profile 目录被拒）、
+只到 stderr：`HAPSIM-WARN profile-source-skipped dir="<path>" reason="unmarked|world-writable|world-writable-ancestor|uid-unknown"`（候选 profile 目录被拒）、
 `HAPSIM-WARN profile-source-unreadable dir="<path>" file="<name>|-" reason="<why>"`（来源可读但内容/目录读取降级）、
-`HAPSIM-WARN pack-source-skipped dir="<path>" reason="world-writable|uid-unknown"`（launch 回退候选被拒，仅在回退真正被采用时出现）。
+`HAPSIM-WARN pack-source-skipped dir="<path>" reason="world-writable|world-writable-ancestor|uid-unknown"`（launch 回退候选被拒，仅在回退真正被采用时出现）。
 engine 自身在可选
 JSNApi 符号缺失时也只向 stderr 打印
 `HAPSIM-WARN bootstrap-symbol-missing symbol=<name> <consequence>`（每个
@@ -1657,12 +1672,27 @@ Want 参数（`--` 之后）：
    WARN 只在候选目录真实存在时出现）；祖先世界可写（`S_IWOTH`，**不区分
    owner**）时，先于标记判断直接跳过，`reason="world-writable"`，带标记也
    不接受；effective uid 读不到时同样先于标记判断跳过，
-   `reason="uid-unknown"`（fail-closed，不用可执行文件 owner 顶替）。该检查
-   仅在 unix 上有意义（非 unix 平台没有这些 mode 位）；
-3. `HAPSIM_HOME/packs/*/hapsim`（逐版本排序）：先
+   `reason="uid-unknown"`（fail-closed，不用可执行文件 owner 顶替；Linux
+   上 `/proc/self/status` 实际恒可读，该分支长期不可达，只有单测覆盖——
+   O4 记录，无额外代码）。除
+   祖先目录自身外，它到文件系统根的**整条祖先链**也逐级 stat：世界可写
+   且**无 sticky** 的祖先同样拒绝该来源
+   （`reason="world-writable-ancestor"`）；世界可写**带 sticky** 的祖先
+   （`/tmp`、`/var/tmp`、
+   `/dev/shm`）放行，因为 sticky 禁止非 owner rename/unlink 他人条目。
+   该检查仅在 unix 上有意义（非 unix 平台没有这些 mode 位）；
+3. `HAPSIM_HOME/packs/*/hapsim`（**最高版本优先**）：先
    `lib/hapsim/config/profiles`，再 `config/profiles`；`packs/*` 条目、
-   pack 目录或候选目录世界可写时拒绝该来源并告警；
-4. `HAPSIM_HOME/profiles`，同样在世界可写时拒绝并告警。
+   pack 目录 (`<version>/hapsim`) 或候选目录世界可写时拒绝该来源并告警，
+   祖先链（`<home>/packs`、`<home>` 及以上）按同一 sticky 规则检查。
+   `locate` 取第一个存在的文件，因此高版本 pack 优先于低版本。版本排序
+   规则：解析开头的数字点分段（允许后缀，如 `0.1.0-rc1` 按 `0.1.0` 比较），
+   逐段数值比较（`0.10.0` > `0.9.0`）；不可解析的名字（`latest`）排在所有
+   可解析版本之后；数值相同或两者都不可解析时按目录名字典序，小者在前。
+   例：`0.1.0` + `0.2.0` → `0.2.0`；`0.9.0` + `0.10.0` → `0.10.0`；
+   `latest` + `0.1.0` → `0.1.0`；
+4. `HAPSIM_HOME/profiles`，同样在世界可写时拒绝并告警，并检查
+   `HAPSIM_HOME` 及其祖先链（sticky 规则同上）。
    这两类是**隐式**来源（用户没有指名），而第 1 项 `HAPSIM_PROFILES` 是
    **显式**来源，按用户意图信任，世界可写也照用（与 `--host`/`--sysroot`
    同口径）。
@@ -1671,10 +1701,14 @@ Want 参数（`--` 之后）：
 植入 `config/profiles/phone.json` 不会生效。它不是安全边界——标记文件与
 profile 数据同处一个目录，能写该目录的对手同样能伪造标记，所以不要把它
 当成对同机低权限用户的防线。世界可写（不区分 owner）的祖先会被跳过并
-告警，euid 不可得时同样拒绝（`uid-unknown`）；不要把可执行文件放在
-`/tmp`、`/var/tmp`、`/dev/shm` 等世界可写目录下运行。标准安装（`$HOME`
-下、`mkdir` 默认 0755）不受此规则影响。显式
-`HAPSIM_PROFILES` 仍是最高优先级的**显式**来源，不受标记限制。
+告警，euid 不可得时同样拒绝（`uid-unknown`）。sticky 口径：世界可写
+**带 sticky** 的祖先（`/tmp`、`/var/tmp`、`/dev/shm`）放行，因为 sticky
+禁止非 owner rename/unlink 他人条目；世界可写**无 sticky** 的祖先一律
+拒绝（`world-writable-ancestor`）。但来源目录自身（pack 根、`host/`、
+候选 profile 目录等）世界可写仍一律拒绝，**不**豁免 sticky——把来源目录
+设为 0777 仍会被拒绝。标准安装（`$HOME` 下、`mkdir` 默认 0755）不受此
+规则影响。显式 `HAPSIM_PROFILES` 仍是最高优先级的**显式**来源，不受标记
+限制。
 
 不使用编译期仓库路径。安装布局 `~/.hapsim/packs/<version>/hapsim` 下
 `profiles --names`/`profiles --json` 必须返回真实 profile 列表。

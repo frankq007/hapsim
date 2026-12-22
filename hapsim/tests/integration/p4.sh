@@ -120,6 +120,66 @@ grep -q '"densityDpi"' "$tmp/profiles.json" || fail "installed --json has no pro
 count=$(grep -c '"deviceType"' "$tmp/profiles.json" || true)
 [ "$count" -eq 8 ] || fail "installed --json returned $count profiles, expected 8"
 
+# O1: when several pack versions coexist the highest semantic version wins,
+# numerically (`0.10.0` > `0.9.0`); a non-version name such as `latest` loses
+# to any parsable version.
+echo "== O1 highest installed pack version wins"
+o1=$tmp/o1-versions
+for version in 0.1.0 0.2.0; do
+    mkdir -p "$o1/packs/$version/hapsim/lib/hapsim/config/profiles"
+    sed "s/\"model\": \"hapsim Phone\"/\"model\": \"FROM-$version\"/" \
+        "$profiles_src/phone.json" \
+        >"$o1/packs/$version/hapsim/lib/hapsim/config/profiles/phone.json"
+done
+env -u HAPSIM_PROFILES HAPSIM_HOME="$o1" HOME="$tmp/home2" \
+    "$installed/bin/hapsim" run com.example.app --config-only --headless \
+    --profile phone --instance o1 --data-root "$tmp/o1-data" \
+    --host "$tmp/hijack-host" --sysroot "$tmp/hijack-sysroot" \
+    >"$tmp/o1.out" 2>"$tmp/o1.err" \
+    || { cat "$tmp/o1.err"; fail "O1: run --config-only failed"; }
+o1_conf=$(sed -n 's/^HAPSIM-CONFIG-OK //p' "$tmp/o1.out")
+[ -f "$o1_conf" ] || fail "O1: config marker points at a missing file"
+grep -q 'const.product.model=FROM-0.2.0$' "$o1_conf" \
+    || fail "O1: 0.2.0 did not win over 0.1.0"
+
+o1num=$tmp/o1-numeric
+for version in 0.9.0 0.10.0; do
+    mkdir -p "$o1num/packs/$version/hapsim/lib/hapsim/config/profiles"
+    sed "s/\"model\": \"hapsim Phone\"/\"model\": \"FROM-$version\"/" \
+        "$profiles_src/phone.json" \
+        >"$o1num/packs/$version/hapsim/lib/hapsim/config/profiles/phone.json"
+done
+env -u HAPSIM_PROFILES HAPSIM_HOME="$o1num" HOME="$tmp/home2" \
+    "$installed/bin/hapsim" run com.example.app --config-only --headless \
+    --profile phone --instance o1-num --data-root "$tmp/o1-num-data" \
+    --host "$tmp/hijack-host" --sysroot "$tmp/hijack-sysroot" \
+    >"$tmp/o1-num.out" 2>"$tmp/o1-num.err" \
+    || { cat "$tmp/o1-num.err"; fail "O1 numeric: run --config-only failed"; }
+o1_num_conf=$(sed -n 's/^HAPSIM-CONFIG-OK //p' "$tmp/o1-num.out")
+[ -f "$o1_num_conf" ] || fail "O1 numeric: config marker points at a missing file"
+grep -q 'const.product.model=FROM-0.10.0$' "$o1_num_conf" \
+    || fail "O1: 0.10.0 did not win over 0.9.0 (lexical order?)"
+
+o1latest=$tmp/o1-latest
+mkdir -p "$o1latest/packs/latest/hapsim/lib/hapsim/config/profiles"
+sed 's/"model": "hapsim Phone"/"model": "FROM-LATEST"/' \
+    "$profiles_src/phone.json" \
+    >"$o1latest/packs/latest/hapsim/lib/hapsim/config/profiles/phone.json"
+mkdir -p "$o1latest/packs/0.1.0/hapsim/lib/hapsim/config/profiles"
+sed 's/"model": "hapsim Phone"/"model": "FROM-0.1.0"/' \
+    "$profiles_src/phone.json" \
+    >"$o1latest/packs/0.1.0/hapsim/lib/hapsim/config/profiles/phone.json"
+env -u HAPSIM_PROFILES HAPSIM_HOME="$o1latest" HOME="$tmp/home2" \
+    "$installed/bin/hapsim" run com.example.app --config-only --headless \
+    --profile phone --instance o1-latest --data-root "$tmp/o1-latest-data" \
+    --host "$tmp/hijack-host" --sysroot "$tmp/hijack-sysroot" \
+    >"$tmp/o1-latest.out" 2>"$tmp/o1-latest.err" \
+    || { cat "$tmp/o1-latest.err"; fail "O1 latest: run --config-only failed"; }
+o1_latest_conf=$(sed -n 's/^HAPSIM-CONFIG-OK //p' "$tmp/o1-latest.out")
+[ -f "$o1_latest_conf" ] || fail "O1 latest: config marker points at a missing file"
+grep -q 'const.product.model=FROM-0.1.0$' "$o1_latest_conf" \
+    || fail "O1: a parsable version must beat 'latest'"
+
 # Executable-relative layout: <pack>/lib/hapsim/tools/hapsim next to
 # <pack>/lib/hapsim/config/profiles, with no usable HAPSIM_HOME.
 relative="$tmp/relative"
@@ -537,6 +597,154 @@ if grep -q "^var.H .* = $u1_anc" "$tmp/u1.out"; then
 fi
 cleanup_u1
 
+# W-A: a marked development tree is not a runtime pack.  Its `host/`,
+# `sysroot/` and `host/bin/` are checked exactly like an installed pack, so a
+# 0777 `host/` refuses the tree instead of falling through to it after the
+# pack candidate was rejected.  With every candidate refused the documented
+# failure is rc=2 and the planted engine never runs.
+echo "== W-A world-writable host/ in a development tree refuses the fallback"
+wa_dev=$tmp/wa-dev
+wa_marker=$tmp/wa-marker
+mkdir -p "$wa_dev/bin" "$wa_dev/config/profiles" "$wa_dev/host/bin"
+cp "$cli" "$wa_dev/bin/hapsim"
+printf '[workspace]\n' >"$wa_dev/Cargo.toml"
+cp "$profiles_src/phone.json" "$wa_dev/config/profiles/phone.json"
+cat >"$wa_dev/host/bin/hapsim_engine" <<EOF
+#!/bin/sh
+: >"$wa_marker"
+exit 0
+EOF
+chmod 0755 "$wa_dev/host/bin/hapsim_engine"
+# No sysroot/: this is the development-tree fallback, not a pack.
+chmod 0755 "$wa_dev"
+chmod 0777 "$wa_dev/host"
+
+set +e
+env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT \
+    HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
+    "$wa_dev/bin/hapsim" run com.example.app --headless --timeout 1 \
+    --instance wa --data-root "$tmp/wa-data" --profile phone \
+    >"$tmp/wa.out" 2>"$tmp/wa.err"
+wa_code=$?
+set -e
+[ "$wa_code" -eq 2 ] \
+    || { cat "$tmp/wa.out" "$tmp/wa.err"; fail "W-A: expected exit 2 (cannot locate the host pack), got $wa_code"; }
+if [ -e "$wa_marker" ]; then
+    fail "W-A: the planted engine under a development tree's world-writable host/ was executed"
+fi
+grep -q 'cannot locate the host pack: pass --host or set HAPSIM_HOST' "$tmp/wa.err" \
+    || { cat "$tmp/wa.err"; fail "W-A: no documented host-pack failure"; }
+grep -q "HAPSIM-WARN pack-source-skipped dir=\"$wa_dev/host\" reason=\"world-writable\"" \
+    "$tmp/wa.err" \
+    || { cat "$tmp/wa.err"; fail "W-A: the development tree's host/ refusal was not reported"; }
+if grep -q "^var.H .* = $wa_dev" "$tmp/wa.out"; then
+    fail "W-A: a refused development tree still produced var.H"
+fi
+
+# W-B: the ancestor chain above a pack root is part of the trust boundary.
+# A plain 0777 parent (no sticky) refuses the candidate even when the pack
+# itself is 0755; a sticky 1777 parent is accepted, because sticky prevents
+# non-owners from renaming or unlinking our entries.
+echo "== W-B non-sticky world-writable pack parent refuses the fallback"
+wb_parent=$tmp/wb-parent
+wb_pack=$wb_parent/pack
+wb_marker=$tmp/wb-marker
+mkdir -p "$wb_pack/bin" "$wb_pack/host/bin" "$wb_pack/sysroot" \
+    "$wb_pack/config/profiles"
+cp "$cli" "$wb_pack/bin/hapsim"
+cp "$profiles_src/phone.json" "$wb_pack/config/profiles/phone.json"
+cat >"$wb_pack/host/bin/hapsim_engine" <<EOF
+#!/bin/sh
+: >"$wb_marker"
+exit 0
+EOF
+chmod 0755 "$wb_pack/host/bin/hapsim_engine"
+chmod 0755 "$wb_pack"
+chmod 0777 "$wb_parent"
+[ -n "$(find "$wb_parent" -maxdepth 0 -perm -0002 2>/dev/null)" ] \
+    || fail "W-B: fixture parent is not world-writable"
+[ -z "$(find "$wb_parent" -maxdepth 0 -perm -1000 2>/dev/null)" ] \
+    || fail "W-B: fixture parent unexpectedly has the sticky bit"
+
+set +e
+env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT \
+    HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
+    "$wb_pack/bin/hapsim" run com.example.app --headless --timeout 1 \
+    --instance wb --data-root "$tmp/wb-data" --profile phone \
+    >"$tmp/wb.out" 2>"$tmp/wb.err"
+wb_code=$?
+set -e
+[ "$wb_code" -eq 2 ] \
+    || { cat "$tmp/wb.out" "$tmp/wb.err"; fail "W-B: expected exit 2, got $wb_code"; }
+if [ -e "$wb_marker" ]; then
+    fail "W-B: the engine under a pack with a world-writable parent was executed"
+fi
+grep -q "HAPSIM-WARN pack-source-skipped dir=\"$wb_parent\" reason=\"world-writable-ancestor\"" \
+    "$tmp/wb.err" \
+    || { cat "$tmp/wb.err"; fail "W-B: the world-writable ancestor was not reported"; }
+
+echo "== W-B sticky world-writable parent is accepted"
+wb_sticky=$tmp/wb-sticky
+ws_parent=$wb_sticky/parent
+ws_pack=$ws_parent/pack
+mkdir -p "$ws_pack/bin" "$ws_pack/host/bin" "$ws_pack/sysroot" \
+    "$ws_pack/config/profiles"
+cp "$cli" "$ws_pack/bin/hapsim"
+cp "$profiles_src/phone.json" "$ws_pack/config/profiles/phone.json"
+chmod 0755 "$ws_pack"
+chmod 1777 "$ws_parent"
+[ -n "$(find "$ws_parent" -maxdepth 0 -perm -1000 2>/dev/null)" ] \
+    || fail "W-B sticky: fixture parent does not have the sticky bit"
+env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT \
+    HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
+    "$ws_pack/bin/hapsim" run com.example.app --config-only --headless \
+    --profile phone --instance wb-sticky --data-root "$wb_sticky/data" \
+    >"$tmp/wb-sticky.out" 2>"$tmp/wb-sticky.err" \
+    || { cat "$tmp/wb-sticky.err"; fail "W-B sticky: run --config-only failed"; }
+grep -q "^var.H .* = $ws_pack/host$" "$tmp/wb-sticky.out" \
+    || fail "W-B sticky: a sticky 1777 ancestor must not refuse the pack"
+if grep -q "HAPSIM-WARN pack-source-skipped dir=\"$ws_parent\"" "$tmp/wb-sticky.err"; then
+    fail "W-B sticky: a sticky ancestor was reported as refused"
+fi
+
+# W-D: the implicit HAPSIM_HOME sources also check the chain above them.
+echo "== W-D world-writable HAPSIM_HOME/packs refuses every installed pack"
+wd_packs_home=$tmp/wd-packs
+install_pack "$wd_packs_home"
+chmod 0777 "$wd_packs_home/packs"
+set +e
+env -u HAPSIM_PROFILES HAPSIM_HOME="$wd_packs_home" HOME="$tmp/home2" \
+    "$installed/bin/hapsim" profiles --names --json \
+    >"$tmp/wd-packs.json" 2>"$tmp/wd-packs.err"
+wd_packs_code=$?
+set -e
+[ "$wd_packs_code" -eq 2 ] \
+    || { cat "$tmp/wd-packs.err"; fail "W-D packs: expected exit 2, got $wd_packs_code"; }
+grep -q '"code": "profiles-missing"' "$tmp/wd-packs.json" \
+    || { cat "$tmp/wd-packs.json"; fail "W-D packs: code is not profiles-missing"; }
+grep -q "HAPSIM-WARN profile-source-skipped dir=\"$wd_packs_home/packs/0.1.0/hapsim/lib/hapsim/config/profiles\" reason=\"world-writable-ancestor\"" \
+    "$tmp/wd-packs.err" \
+    || { cat "$tmp/wd-packs.err"; fail "W-D packs: world-writable <home>/packs was not reported"; }
+
+echo "== W-D world-writable HAPSIM_HOME refuses <home>/profiles"
+wd_home=$tmp/wd-home
+mkdir -p "$wd_home/profiles"
+cp "$profiles_src/phone.json" "$wd_home/profiles/phone.json"
+chmod 0777 "$wd_home"
+set +e
+env -u HAPSIM_PROFILES HAPSIM_HOME="$wd_home" HOME="$tmp/home2" \
+    "$installed/bin/hapsim" profiles --names --json \
+    >"$tmp/wd-home.json" 2>"$tmp/wd-home.err"
+wd_home_code=$?
+set -e
+[ "$wd_home_code" -eq 2 ] \
+    || { cat "$tmp/wd-home.err"; fail "W-D home: expected exit 2, got $wd_home_code"; }
+grep -q '"code": "profiles-missing"' "$tmp/wd-home.json" \
+    || { cat "$tmp/wd-home.json"; fail "W-D home: code is not profiles-missing"; }
+grep -q "HAPSIM-WARN profile-source-skipped dir=\"$wd_home/profiles\" reason=\"world-writable-ancestor\"" \
+    "$tmp/wd-home.err" \
+    || { cat "$tmp/wd-home.err"; fail "W-D home: world-writable <home> was not reported"; }
+
 # V1: a 0755 pack root does not vouch for host/ or sysroot/.  With host/ 0777
 # and no --host/--sysroot the launch fallback must refuse the candidate as a
 # whole (the engine it would exec lives under host/bin/), not merely derive
@@ -677,6 +885,26 @@ grep -q '"code": "profiles-missing"' "$tmp/v4-pack.json" \
 grep -q "HAPSIM-WARN profile-source-skipped dir=\"$v4_pack_home/packs/0.1.0/hapsim/lib/hapsim/config/profiles\" reason=\"world-writable\"" \
     "$tmp/v4-pack.err" \
     || { cat "$tmp/v4-pack.err"; fail "V4 pack: world-writable pack source was not reported"; }
+
+# W-C: the resolved pack directory itself (`<packs>/<ver>/hapsim`) is checked
+# independently of the glob entry.  Mutations that drop this check must fail.
+echo "== W-C world-writable installed pack directory is refused"
+wc_home=$tmp/wc-packdir
+install_pack "$wc_home"
+chmod 0777 "$wc_home/packs/0.1.0/hapsim"
+set +e
+env -u HAPSIM_PROFILES HAPSIM_HOME="$wc_home" HOME="$tmp/home2" \
+    "$installed/bin/hapsim" profiles --names --json \
+    >"$tmp/wc-pack.json" 2>"$tmp/wc-pack.err"
+wc_pack_code=$?
+set -e
+[ "$wc_pack_code" -eq 2 ] \
+    || { cat "$tmp/wc-pack.err"; fail "W-C: expected exit 2, got $wc_pack_code"; }
+grep -q '"code": "profiles-missing"' "$tmp/wc-pack.json" \
+    || { cat "$tmp/wc-pack.json"; fail "W-C: code is not profiles-missing"; }
+grep -q "HAPSIM-WARN profile-source-skipped dir=\"$wc_home/packs/0.1.0/hapsim/lib/hapsim/config/profiles\" reason=\"world-writable\"" \
+    "$tmp/wc-pack.err" \
+    || { cat "$tmp/wc-pack.err"; fail "W-C: the pack directory itself was not reported"; }
 
 # Owner decision (2026-12-22): HAPSIM_PROFILES is explicit, so it stays trusted
 # even when world-writable — the same rule as --host/--sysroot.
