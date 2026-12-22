@@ -5,8 +5,12 @@
 //! camera.  `hapsim run --config-only` renders it into `launcher.conf`
 //! `param =` lines.
 //!
-//! Profiles are looked up by name in `config/profiles` (development) or
-//! `$HAPSIM_HOME/profiles`; `--profile` also accepts a path to a JSON file.
+//! Profiles are looked up by name in, in order, `$HAPSIM_PROFILES`, paths
+//! derived from the running executable (`<dir>/config/profiles` and
+//! `<dir>/lib/hapsim/config/profiles` for the executable's ancestors), the
+//! installed packs under `$HAPSIM_HOME/packs/*/hapsim`, and finally
+//! `$HAPSIM_HOME/profiles`.  `--profile` also accepts a path to a JSON file.
+//! No compile-time repository path decides where profiles come from.
 
 pub mod json;
 
@@ -289,23 +293,59 @@ impl Profile {
     }
 }
 
-/// Directories searched for `--profile NAME`, in order.
+/// Directories searched for profiles, in order (DESIGN §7.1 / §9.1):
+///
+/// 1. `$HAPSIM_PROFILES` (path-list, highest priority);
+/// 2. per ancestor of the running executable, nearest first:
+///    `<ancestor>/config/profiles` and `<ancestor>/lib/hapsim/config/profiles`
+///    (covers both a development checkout and `<pack>/bin/hapsim` /
+///    `<pack>/lib/hapsim/tools/hapsim`);
+/// 3. every `$HAPSIM_HOME/packs/*/hapsim`, trying `lib/hapsim/config/profiles`
+///    then `config/profiles` (plus a bare `<pack>/config/profiles` when the
+///    glob entry is itself the pack);
+/// 4. `$HAPSIM_HOME/profiles`.
+///
+/// Duplicates are removed while preserving order.  All of this is resolved at
+/// run time; the compile-time manifest directory is never consulted.
 pub fn search_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(list) = env::var_os("HAPSIM_PROFILES") {
         for part in env::split_paths(&list) {
             if !part.as_os_str().is_empty() {
-                dirs.push(part);
+                push_unique(&mut dirs, part);
             }
         }
     }
-    if let Some(root) = hapsim_dscore::dev_repo_root() {
-        dirs.push(root.join("config/profiles"));
+    for dir in hapsim_dscore::exe_ancestors(8) {
+        push_unique(&mut dirs, dir.join("config/profiles"));
+        push_unique(&mut dirs, dir.join("lib/hapsim/config/profiles"));
     }
     if let Ok(root) = hapsim_dscore::data_root() {
-        dirs.push(root.join("profiles"));
+        let packs = root.join("packs");
+        if let Ok(entries) = std::fs::read_dir(&packs) {
+            let mut pack_dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            // Deterministic order: several installed versions must not depend
+            // on readdir order.
+            pack_dirs.sort();
+            for entry in pack_dirs {
+                let pack = if entry.join("hapsim").is_dir() {
+                    entry.join("hapsim")
+                } else {
+                    entry
+                };
+                push_unique(&mut dirs, pack.join("lib/hapsim/config/profiles"));
+                push_unique(&mut dirs, pack.join("config/profiles"));
+            }
+        }
+        push_unique(&mut dirs, root.join("profiles"));
     }
     dirs
+}
+
+fn push_unique(dirs: &mut Vec<PathBuf>, dir: PathBuf) {
+    if !dirs.iter().any(|seen| seen == &dir) {
+        dirs.push(dir);
+    }
 }
 
 /// Resolve a profile name or path.
@@ -338,26 +378,86 @@ pub fn locate(spec: &str) -> Result<PathBuf> {
 }
 
 /// Profile names available on disk, sorted and de-duplicated.
-pub fn list_names() -> Vec<String> {
-    let mut names = Vec::new();
-    for dir in search_dirs() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
+///
+/// Missing data is an error, never an empty list: a bare `profiles` (or
+/// `profiles --names`) exiting 0 with no output would look like a healthy
+/// installation that simply has no profiles.
+pub fn list_names() -> Result<Vec<String>> {
+    collect_names(&search_dirs())
+}
+
+/// `list_names` over an explicit search path, separated out so the error
+/// semantics can be unit-tested without mutating process-wide env vars.
+fn collect_names(dirs: &[PathBuf]) -> Result<Vec<String>> {
+    let mut names: Vec<String> = Vec::new();
+    let mut searched: Vec<String> = Vec::new();
+    let mut found_dir = false;
+    for dir in dirs {
+        searched.push(dir.display().to_string());
+        match std::fs::metadata(dir) {
+            Ok(meta) if meta.is_dir() => found_dir = true,
+            Ok(_) => {
+                return Err(Error::profiles_unreadable(format!(
+                    "{}: not a directory",
+                    dir.display()
+                )))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(Error::profiles_unreadable(format!(
+                    "{}: {err}",
+                    dir.display()
+                )))
+            }
+        }
+        let entries = std::fs::read_dir(dir).map_err(|err| {
+            Error::profiles_unreadable(format!("{}: {err}", dir.display()))
+        })?;
+        for entry in entries {
+            let entry = entry.map_err(|err| {
+                Error::profiles_unreadable(format!("{}: {err}", dir.display()))
+            })?;
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                if !names.iter().any(|n| n == stem) {
-                    names.push(stem.to_string());
-                }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                return Err(Error::profiles_unreadable(format!(
+                    "{}: file name is not valid UTF-8",
+                    path.display()
+                )));
+            };
+            // Validate every profile while listing: a corrupt file in an
+            // otherwise healthy directory must surface, not be skipped.
+            let text = hapsim_dscore::read_to_string(&path)
+                .map_err(|err| Error::profiles_unreadable(err.to_string()))?;
+            Profile::parse(&text, &path.display().to_string()).map_err(|err| match err {
+                Error::Profile(msg) => Error::profiles_unreadable(msg),
+                other => Error::profiles_unreadable(other.to_string()),
+            })?;
+            if !names.iter().any(|n| n == stem) {
+                names.push(stem.to_string());
             }
         }
     }
+    if names.is_empty() {
+        let where_ = if searched.is_empty() {
+            "<no profile directories were resolved>".to_string()
+        } else {
+            searched.join(", ")
+        };
+        let why = if found_dir {
+            "the profile directory exists but contains no profile JSON"
+        } else {
+            "no profile directory exists (incomplete installation?)"
+        };
+        return Err(Error::profiles_missing(format!(
+            "no device profiles found: {why} (searched: {where_}); \
+             install a complete pack or set HAPSIM_PROFILES"
+        )));
+    }
     names.sort();
-    names
+    Ok(names)
 }
 
 impl Default for Profile {
@@ -423,7 +523,7 @@ fn opt_u32(root: &Json, field: &str) -> Option<u32> {
 /// style smoke coverage in the integration test.
 pub fn load_all() -> Result<Vec<Profile>> {
     let mut out = Vec::new();
-    for name in list_names() {
+    for name in list_names()? {
         out.push(Profile::load(&name)?);
     }
     Ok(out)
@@ -432,6 +532,22 @@ pub fn load_all() -> Result<Vec<Profile>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static NEXT_TMP: AtomicU32 = AtomicU32::new(0);
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "hapsim-profile-{tag}-{}-{}",
+            std::process::id(),
+            NEXT_TMP.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const VALID: &str = r#"{"name":"x","deviceType":"phone","width":100,"height":100,"densityDpi":420}"#;
 
     #[test]
     fn loads_packaged_profiles() {
@@ -445,6 +561,56 @@ mod tests {
         let phone = Profile::load("phone").unwrap();
         assert_eq!(phone.device_type, "phone");
         assert!(phone.dp_size().0 > 0);
+    }
+
+    #[test]
+    fn missing_directories_are_profiles_missing_not_empty() {
+        let dir = temp_dir("missing");
+        let absent = dir.join("nope");
+        let err = collect_names(&[absent]).expect_err("missing data must not list as empty");
+        assert_eq!(err.code(), "profiles-missing", "{err}");
+        assert!(matches!(err, Error::ProfilesMissing(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_directory_is_profiles_missing_not_empty() {
+        let dir = temp_dir("empty");
+        let err = collect_names(&[dir.clone()]).expect_err("empty data must not list as empty");
+        assert_eq!(err.code(), "profiles-missing", "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_profile_is_unreadable_not_skipped() {
+        let dir = temp_dir("invalid");
+        std::fs::write(dir.join("broken.json"), "{").unwrap();
+        let err = collect_names(&[dir.clone()]).expect_err("invalid profile must not be skipped");
+        assert_eq!(err.code(), "profiles-unreadable", "{err}");
+        assert!(err.to_string().contains("broken.json"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn directory_path_that_is_a_file_is_unreadable() {
+        let dir = temp_dir("file");
+        let file = dir.join("profiles");
+        std::fs::write(&file, VALID).unwrap();
+        let err = collect_names(&[file]).expect_err("a file is not a profile directory");
+        assert_eq!(err.code(), "profiles-unreadable", "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lists_and_deduplicates_valid_profiles() {
+        let dir = temp_dir("valid");
+        std::fs::write(dir.join("x.json"), VALID).unwrap();
+        std::fs::write(dir.join("notes.txt"), "ignored").unwrap();
+        let names = collect_names(&[dir.clone()]).expect("valid profile lists");
+        assert_eq!(names, vec!["x".to_string()]);
+        let n = collect_names(&[dir.clone(), dir.clone()]).expect("duplicate dirs still list");
+        assert_eq!(n, vec!["x".to_string()], "duplicate directories must not duplicate names");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

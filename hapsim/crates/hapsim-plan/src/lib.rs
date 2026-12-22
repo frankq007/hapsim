@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use hapsim_dscore::{Error, Result};
 use hapsim_profile::Profile;
 
+pub mod hap_meta;
+
 extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
 }

@@ -80,12 +80,16 @@ pub struct LaunchPaths {
 
 impl LaunchPaths {
     /// `--host`/`--sysroot`/`--engine`, then `$HAPSIM_HOST`/`$HAPSIM_SYSROOT`/
-    /// `$HAPSIM_ENGINE`, then `host/` and `sysroot/` next to the repository.
+    /// `$HAPSIM_ENGINE`, then the installed pack root derived from the running
+    /// executable (`<pack>/bin/hapsim` or `<pack>/lib/hapsim/tools/hapsim`),
+    /// then a development checkout found at run time.  No compile-time
+    /// manifest path is consulted.
     pub fn resolve(
         host: Option<PathBuf>,
         sysroot: Option<PathBuf>,
         engine: Option<PathBuf>,
     ) -> Result<LaunchPaths> {
+        let pack = hapsim_dscore::installed_pack_root();
         let repo = hapsim_dscore::dev_repo_root();
         let pick = |given: Option<PathBuf>, var: &str, name: &str| -> Result<PathBuf> {
             if let Some(path) = given {
@@ -96,7 +100,7 @@ impl LaunchPaths {
                     return Ok(absolutize(PathBuf::from(value)));
                 }
             }
-            match &repo {
+            match pack.as_ref().or(repo.as_ref()) {
                 Some(root) => Ok(root.join(name)),
                 None => Err(Error::usage(format!(
                     "cannot locate the {name} pack: pass --{} or set {var}",

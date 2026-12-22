@@ -189,6 +189,21 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
 预检输出结构化 `PreflightReport`，对错误给出**可操作的修复建议**
 （例如 “HAP 只包含 arm64-v8a，请构建 x86_64 版本”）。
 
+**信任边界（P1–P3 现状，P4 计划）**：
+
+- 签名：**当前完全不校验** HAP 签名。`--verify-signature` 在解析阶段就被
+  显式拒绝（`HAPSIM-UNIMPL hap-signature`，exit 2，`--json` 下给
+  `{schemaVersion,error:{code:"unsupported",message}}` 文档），不存在
+  “接受但 no-op”的路径。P4 实现签名校验之前，该 flag 保持拒绝；实现后
+  才允许接受。
+- HAP 元数据：P4 从 `module.json5`/`pack.info` 取得的 `bundleName`、
+  `module.name`、`abilities[].name` 在写入 `Plan`/conf 之前**必须**经过
+  `hapsim_plan::hap_meta::validate_metadata`（白名单字符集、255 字节上限、
+  拒绝控制字符/换行/反斜杠与 `=`/空白，见 §5 Step 3）。
+- 镜像与宿主 so：`tools/image/extract_sysroot.py manifest` 能生成 SHA-256
+  闭包清单，`verify-runtime.sh` 用清单校验；但 hapsim 的安装/启动路径
+  **当前不校验** sysroot、host 或 so 的 SHA/来源。见 §15。
+
 ### Step 2 — 安装/暂存
 
 - 若未安装或 HAP 变化：解压到
@@ -196,11 +211,27 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
 - 写 `bundle.json` 包数据库（bundle/module/ability/permission/versionCode）；
 - 原生库解压到 `data/app/<bundle>-<hash>/lib/x86_64/`；
 - 可选 `ElfFixup`（处理 RELR/RELA）；
-- 若签名验证开启，调用 `hap-sign-tool` 或 Rust 侧 p7b/摘要校验。
+- 签名验证尚未实现：`--verify-signature` 直接拒绝（见 Step 1/§8），P4 实现
+  后才调用 `hap-sign-tool` 或 Rust 侧 p7b/摘要校验。
 
 ### Step 3 — 生成 launcher.conf
 
 `launch/conf.rs` 写出：
+
+**conf 输入校验**：`bundle`/`module`/`ability` 等来自 HAP 的字段在进入
+`Plan` 之前必须通过 `hapsim_plan::hap_meta::validate_metadata`：
+
+| 字段 | 允许字符 | 首字符 | 上限 |
+|---|---|---|---|
+| `bundleName` | ASCII 字母数字 `.` `_` `-` | 字母数字 | 255 字节 |
+| `module.name` | ASCII 字母数字 `.` `_` `-` `$` | 字母数字/`_`/`$` | 255 字节 |
+| `ability.name` | 同 `module.name` | 同 `module.name` | 255 字节 |
+
+空串、`.`/`..`、控制字符、换行、空格、反斜杠（因此 `\n`/`\r`/`\x0a`
+这类“已转义注入”文本）、引号、`=`、`;` 一律拒绝（`usage`，exit 2）。
+`escape_value` 的 CR/LF 转义（§7.1）是最后一道防线，不能替代白名单。
+P1–P3 还没有 HAP 解析，CLI 自带的 bundleName 参数暂沿用转义路径；P4 的
+HAP 预检必须调用上述函数。
 
 ```ini
 var.H = .../hapsim/host
@@ -645,6 +676,11 @@ CLI 设计要点：
 - `launcher.conf` 的值会转义 CR/LF 与其它 C0（TAB 除外）控制字符为
   `\n`/`\r`/`\xNN`，防止 bundle 名等外部输入注入新的 `key = value` 行；
   engine 不做反转义，只是永远看不到第二行。
+- profiles 的位置在**运行期**解析，不使用编译期仓库路径
+  （`env!("CARGO_MANIFEST_DIR")` 不参与）。顺序见 §9.1；安装布局
+  `<HAPSIM_HOME>/packs/<version>/hapsim` 与开发树的 `config/profiles`
+  都能工作。数据缺失/不可读时 `profiles` 以非零退出并给出
+  `profiles-missing`/`profiles-unreadable` 错误，**绝不**返回空列表 + rc 0。
 
 ### 7.2 C++ engine
 
@@ -995,7 +1031,11 @@ targetAPIVersion、deviceTypes、permissions、installTime、signatureDigest、s
   提示构建 x86_64 HAP / 使用 `libs/x86_64`；
 - `module.type` 非 entry 且无 entry → exit 2；
 - `mainElement` 不存在于 `abilities` → exit 2；
-- 签名：默认不强制；`--verify-signature` 时调用 `hap-sign-tool` 或内置校验。
+- 签名：当前不校验，P4 前 `--verify-signature` 直接拒绝（exit 2，
+  `HAPSIM-UNIMPL hap-signature`）；实现后默认不强制，仅在显式
+  `--verify-signature` 时调用 `hap-sign-tool` 或内置校验。
+- 元数据白名单：`bundleName`/`module.name`/`ability.name` 必须通过
+  `hapsim_plan::hap_meta::validate_metadata`（§5 Step 3）。
 
 ### 7.7 窗口 / ArkUI / Inspector
 
@@ -1468,7 +1508,7 @@ hapsim version
 | `--deny-permissions[=P,...]` | 默认全授予；可全部/指定拒绝 |
 | `--desktop-notifications` | 通知桥到宿主桌面 |
 | `--no-webview` | 不加载 ArkWeb |
-| `--verify-signature` | 校验 HAP 签名 |
+| `--verify-signature` | P4 前显式拒绝：exit 2（`HAPSIM-UNIMPL hap-signature`）；不存在 no-op |
 | `--json` | 机器可读输出（stdout 只一个 JSON 文档，顶层 `schemaVersion=1`；engine 事件与诊断到 stderr） |
 
 **P1–P3 现状**：只有 `run`（`--config-only`、`--dry-run`、真实 exec，
@@ -1480,7 +1520,9 @@ hapsim version
 `--device-type`、`--scale`、`--debug`、`--trace-sa`、
 `--fixed-size`、`--boot-events`、`--deny-permissions`、
 `--desktop-notifications`、`--no-webview`、`--verify-signature`）尚未实现，
-CLI 会以 unknown option 或 `HAPSIM-UNIMPL` 拒绝（exit 2）。
+CLI 会以 unknown option 或 `HAPSIM-UNIMPL` 拒绝（exit 2）；其中
+`--verify-signature` 有专门的 `HAPSIM-UNIMPL hap-signature` 行，不是
+unknown option，也绝不是 no-op。
 
 `--config-only` / `--dry-run` 落在**存活实例**上时是“只打印”模式：绝不
 覆盖该实例的 `launcher.conf`，人类可读输出注明 `instance is running`（确切形状见 §7.13）。
@@ -1546,6 +1588,32 @@ Want 参数（`--` 之后）：
   "camera": "none"
 }
 ```
+
+**profile 查找顺序（运行期，DESIGN §7.1）**——`profiles` 与
+`--profile NAME` 共用的目录列表，去重且保序：
+
+1. `HAPSIM_PROFILES`（路径列表，最高优先级）；
+2. 运行中二进制的祖先目录（由近及远，最多 8 层）：
+   `<dir>/config/profiles`、`<dir>/lib/hapsim/config/profiles`。这覆盖开发树
+   （`target/debug/hapsim` 向上找到 `config/profiles`）和安装树
+   （`<pack>/bin/hapsim` 或 `<pack>/lib/hapsim/tools/hapsim`）；
+3. `HAPSIM_HOME/packs/*/hapsim`（逐版本排序）：先
+   `lib/hapsim/config/profiles`，再 `config/profiles`；
+4. `HAPSIM_HOME/profiles`。
+
+不使用编译期仓库路径。安装布局 `~/.hapsim/packs/<version>/hapsim` 下
+`profiles --names`/`profiles --json` 必须返回真实 profile 列表。
+
+**错误语义**（二者都是 exit 2，`--json` 下为
+`{schemaVersion,error:{code,message}}`）：
+
+| code | 含义 | 触发 |
+|---|---|---|
+| `profiles-missing` | 没有 profile 数据（数据不存在） | 所有候选目录都不存在，或存在但没有任何 profile JSON |
+| `profiles-unreadable` | 安装不完整/目录坏了/内容非法 | 目录无法读取、路径不是目录、某个 `.json` 无法读取或解析失败 |
+
+两者都**不**允许退化成 `rc=0` + 空列表。`profiles NAME`（单个 profile）
+找不到时仍用 `profile` code，与 `run --profile` 一致。
 
 ### 9.2 bundle.json（实例包数据库）
 
@@ -1815,6 +1883,21 @@ com.hapsim.fixture/
 - 未实现方法；
 - 不支持的 ABI/API/设备类型/特性；
 - 渲染与音频后端。
+
+**完整性/信任边界必须如实说明**（P1–P3）：
+
+- **HAP 签名未校验**。`--verify-signature` 被显式拒绝（exit 2，
+  `HAPSIM-UNIMPL hap-signature`）；没有“接受但忽略”的路径。
+- **HAP 元数据校验是 P4 的前置条件**，不是当前已生效的运行时行为：
+  `hapsim_plan::hap_meta::validate_metadata` 已提供并在单测中固定，P4 的
+  HAP 预检必须调用它，之后才允许把 bundleName/ability 写进 conf。
+- **镜像与 so 当前未在启动/安装时校验**（无 SHA/来源校验）。
+  `tools/image/extract_sysroot.py manifest` 能生成 SHA-256 闭包清单，
+  `spikes/p0/verify-runtime.sh` 能按清单校验，但这些是开发/打包工具，
+  hapsim 自身不会在运行前执行它们。pack 分发时的 SHA-256 校验（§11.2）
+  仍属分发计划，不是当前行为。
+- 因此 hapsim **不适合**作为安全边界或签名/来源可信性证据；安全相关结论
+  必须回到真机/模拟器。
 
 ---
 

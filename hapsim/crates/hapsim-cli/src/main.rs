@@ -115,6 +115,7 @@ RUN OPTIONS
   --timeout SEC         overall timeout (engine is killed, exit 124)
   --renderer auto|software   (gpu rejected: exit 2; auto resolves to software)
   --audio auto|null          (host rejected: exit 2)
+  --verify-signature         rejected (exit 2): HAP signatures are never verified
 
 WANT PARAMETERS (after --)
   --ps KEY VALUE     string        --pi KEY N        int
@@ -183,7 +184,7 @@ fn profiles_cmd(args: &[String]) -> Result<u8> {
         return Ok(0);
     }
 
-    let names = hapsim_profile::list_names();
+    let names = hapsim_profile::list_names()?;
     if names_only {
         if as_json {
             let items = names.into_iter().map(Json::Str).collect();
@@ -421,6 +422,7 @@ struct ParsedRun {
     headless: bool,
     fresh: bool,
     system_bars: bool,
+    verify_signature: bool,
     timeout_ms: Option<u64>,
     renderer: Renderer,
     audio: AudioBackend,
@@ -482,6 +484,7 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
         headless: false,
         fresh: false,
         system_bars: false,
+        verify_signature: false,
         timeout_ms: None,
         renderer: Renderer::Auto,
         audio: AudioBackend::Auto,
@@ -543,6 +546,7 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
             "--window" => parsed.headless = false,
             "--fresh" => parsed.fresh = true,
             "--system-bars" => parsed.system_bars = true,
+            "--verify-signature" => parsed.verify_signature = true,
             other if other.starts_with('-') => {
                 return Err(Error::usage(format!("run: unknown option '{other}'")))
             }
@@ -575,6 +579,15 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
     if parsed.audio == AudioBackend::Host {
         return Err(Error::unsupported(
             "HAPSIM-UNIMPL audio-host (no host audio backend in P1-P3; use --audio auto|null)",
+        ));
+    }
+    // Accepting this flag and doing nothing would claim HAP authenticity that
+    // hapsim does not check.  Reject it explicitly until verification exists
+    // (DESIGN §5 Step 1 / §8).
+    if parsed.verify_signature {
+        return Err(Error::unsupported(
+            "HAPSIM-UNIMPL hap-signature (--verify-signature is not implemented; \
+             hapsim performs no HAP signature verification, so the flag is rejected)",
         ));
     }
     // There is no UI watchdog.  Exit 3 is a JSVM/runtime-init failure, kept

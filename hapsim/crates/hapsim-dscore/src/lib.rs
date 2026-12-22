@@ -14,6 +14,12 @@ pub enum Error {
     Usage(String),
     Io { path: PathBuf, source: io::Error },
     Profile(String),
+    /// No device profile data exists at any searched location: an incomplete
+    /// installation, not an empty (but healthy) profile set.
+    ProfilesMissing(String),
+    /// A profile directory or file exists but cannot be read or parsed: a
+    /// broken installation must not degrade to an empty profile list.
+    ProfilesUnreadable(String),
     Config(String),
     Unsupported(String),
 }
@@ -25,6 +31,14 @@ impl Error {
 
     pub fn profile(msg: impl Into<String>) -> Self {
         Error::Profile(msg.into())
+    }
+
+    pub fn profiles_missing(msg: impl Into<String>) -> Self {
+        Error::ProfilesMissing(msg.into())
+    }
+
+    pub fn profiles_unreadable(msg: impl Into<String>) -> Self {
+        Error::ProfilesUnreadable(msg.into())
     }
 
     pub fn config(msg: impl Into<String>) -> Self {
@@ -48,6 +62,8 @@ impl Error {
             Error::Usage(_) => "usage",
             Error::Io { .. } => "io",
             Error::Profile(_) => "profile",
+            Error::ProfilesMissing(_) => "profiles-missing",
+            Error::ProfilesUnreadable(_) => "profiles-unreadable",
             Error::Config(_) => "config",
             Error::Unsupported(_) => "unsupported",
         }
@@ -58,6 +74,7 @@ impl Error {
         match self {
             Error::Usage(_) => 2,
             Error::Io { .. } | Error::Profile(_) | Error::Config(_) => 2,
+            Error::ProfilesMissing(_) | Error::ProfilesUnreadable(_) => 2,
             Error::Unsupported(_) => 2,
         }
     }
@@ -69,6 +86,8 @@ impl fmt::Display for Error {
             Error::Usage(msg) => write!(f, "{msg}"),
             Error::Io { path, source } => write!(f, "{}: {source}", path.display()),
             Error::Profile(msg) => write!(f, "profile: {msg}"),
+            Error::ProfilesMissing(msg) => write!(f, "profiles: {msg}"),
+            Error::ProfilesUnreadable(msg) => write!(f, "profiles: {msg}"),
             Error::Config(msg) => write!(f, "config: {msg}"),
             Error::Unsupported(msg) => write!(f, "{msg}"),
         }
@@ -99,11 +118,59 @@ pub fn data_root() -> Result<PathBuf> {
     }
 }
 
-/// Repository root during development, used to locate `config/profiles`.
-/// Returns `None` for installed binaries.
+/// Ancestors of the running executable's directory, nearest first, at most
+/// `limit` of them and never the empty path.  Runtime-only: installed
+/// binaries carry no build-machine paths.
+pub fn exe_ancestors(limit: usize) -> Vec<PathBuf> {
+    let Ok(exe) = env::current_exe() else {
+        return Vec::new();
+    };
+    // Canonicalize so `<pack>/bin/hapsim -> ../lib/hapsim/tools/hapsim`
+    // resolves to the real layout before walking up.
+    let exe = exe.canonicalize().unwrap_or(exe);
+    let Some(dir) = exe.parent() else {
+        return Vec::new();
+    };
+    dir.ancestors()
+        .filter(|p| !p.as_os_str().is_empty())
+        .take(limit)
+        .map(Path::to_path_buf)
+        .collect()
+}
+
+/// Repository root during development, located at run time by walking up from
+/// the executable until a directory carries both `Cargo.toml` and
+/// `config/profiles` (the checkout markers).  Returns `None` for installed
+/// binaries.  Never uses the compile-time manifest directory.
 pub fn dev_repo_root() -> Option<PathBuf> {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    manifest.parent()?.parent().map(Path::to_path_buf)
+    exe_ancestors(8)
+        .into_iter()
+        .find(|dir| dir.join("Cargo.toml").is_file() && dir.join("config/profiles").is_dir())
+}
+
+/// Installed pack root (`~/.hapsim/packs/<version>/hapsim`), derived from the
+/// executable layout: `<pack>/bin/hapsim` or `<pack>/lib/hapsim/tools/hapsim`.
+/// `None` when the executable does not live in a pack tree.
+pub fn installed_pack_root() -> Option<PathBuf> {
+    let Ok(exe) = env::current_exe() else {
+        return None;
+    };
+    let exe = exe.canonicalize().unwrap_or(exe);
+    let dir = exe.parent()?;
+    let mut candidates = Vec::new();
+    if dir.ends_with("lib/hapsim/tools") {
+        if let Some(pack) = dir.parent().and_then(Path::parent).and_then(Path::parent) {
+            candidates.push(pack.to_path_buf());
+        }
+    }
+    if dir.file_name().and_then(|n| n.to_str()) == Some("bin") {
+        if let Some(pack) = dir.parent() {
+            candidates.push(pack.to_path_buf());
+        }
+    }
+    candidates
+        .into_iter()
+        .find(|pack| pack.join("host").is_dir() || pack.join("sysroot").is_dir())
 }
 
 pub fn read_to_string(path: &Path) -> Result<String> {

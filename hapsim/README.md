@@ -70,8 +70,8 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 60 个：50 单元 + 10 CLI 黑盒契约）+ `p1.sh` |
-| `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 70 个：60 单元 + 10 CLI 黑盒契约）+ `p1.sh` |
+| `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/损坏） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
 | OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并执行 bootstrap | 已实现（依赖本地镜像 sysroot） | `p3.sh` |
 | SA 注册表：53 项 = 2 个手写 + 51 个空壳 | 已实现；手写 SA 是 semantic/registry-local，非 wire-compatible | `p3.sh`（`sas=53` / `count=53` / `HAPSIM-SA-HANDWRITTEN-OK` / `HAPSIM-SA-CAPS`）+ `arkts/bootstrap/selftest.js` |
@@ -105,7 +105,7 @@ conf；config-only/dry-run 走 print-only）；`p1.sh` 的 held-lock 用例
 
 ```bash
 tests/integration/run-all.sh       # cargo test + engine/boot selftest + P1/P2 + P3
-cargo test                         # workspace 测试（60 个）
+cargo test                         # workspace 测试（70 个）
 native/engine/selftest.sh          # 配置/实例/param/锁
 node arkts/bootstrap/selftest.js   # SA 表/占位 id/消息净化（run-all 已包含）
 tests/integration/p1.sh            # P1/P2 验收
@@ -121,6 +121,21 @@ cargo run -q -p hapsim-cli -- run com.example.app --dry-run --headless --json
 cargo run -q -p hapsim-cli -- profiles
 cargo run -q -p hapsim-cli -- profiles tablet
 ```
+
+profile 目录在**运行期**解析（不依赖编译期仓库路径），顺序是：
+`$HAPSIM_PROFILES` → 可执行文件祖先目录下的 `config/profiles` 与
+`lib/hapsim/config/profiles`（覆盖 `target/debug/hapsim` 开发树与
+`<pack>/bin/hapsim` / `<pack>/lib/hapsim/tools/hapsim` 安装树）→
+`$HAPSIM_HOME/packs/*/hapsim/lib/hapsim/config/profiles`（及
+`config/profiles`）→ `$HAPSIM_HOME/profiles`。安装布局
+`~/.hapsim/packs/<version>/hapsim` 下 `profiles --names` / `profiles --json`
+正常返回。
+
+profile 数据缺失或不可读时**不会** `rc=0` 返回空列表：`profiles-missing`
+表示没有任何 profile 数据，`profiles-unreadable` 表示目录不可读、路径不是
+目录，或某个 `.json` 无法读取/解析；两者都 exit 2，`--json` 下给
+`{"schemaVersion":1,"error":{"code":"...","message":"..."}}`。单个
+`profiles NAME` 找不到时仍是 `profile` code。
 
 `--profile` 默认 `phone`，也可传 JSON 路径；`--host`/`--sysroot` 缺省为
 仓库下的 `host/`、`sysroot/`（或 `$HAPSIM_HOST`、`$HAPSIM_SYSROOT`）。
@@ -145,7 +160,7 @@ engine 的受控致命路径（usage/conf/lock/socket/abc 预检等）都会发
 `HAPSIM-ENGINE-START-FAILED ... reason=<token>` 并写 fd 3 状态行，exit 2
 的归因要看 `reason` 而不是只看退出码；CLI 侧 fail-fast（未知选项、profile
 错误、engine 找不到、显式 `--instance` 指向存活实例等）发生在 spawn 之前，
-形状是 `--json` 的 `error.code`（`usage|io|profile|config|unsupported`），
+形状是 `--json` 的 `error.code`（`usage|io|profile|profiles-missing|profiles-unreadable|config|unsupported`），
 没有 engine 事件。exit 2 内部按 `runtime` 分三类：`stub`（host 无运行时）、
 `none`（选定运行时之前的 conf/usage/lock/socket 失败）、`arkvm`（abc 预检
 失败），详见 DESIGN §7.13“三类 exit 2 的区分”。用 `--engine` 可指向
@@ -166,6 +181,9 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
   (exit 2)”，不再指向被拒绝的 `--hap` 命令形式；
 - `--renderer gpu` → `HAPSIM-UNIMPL renderer-gpu`；
 - `--audio host` → `HAPSIM-UNIMPL audio-host`；
+- `--verify-signature` → `HAPSIM-UNIMPL hap-signature`。HAP 签名至今
+  **完全不校验**，所以该 flag 显式拒绝（exit 2，`--json` 下错误 code 为
+  `unsupported`），绝不静默接受成 no-op；与其它合法选项组合也一样拒绝；
 - 不存在 UI 看门狗/ANR 选项：hapsim 是 OpenHarmony 运行时，不继承
   Android 的 ANR 语义。
 
@@ -174,6 +192,22 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
 `HAPSIM-WARN option-inert headless|window`。`--renderer auto` 在计划里被
 解析成 `software`（`--dry-run`/`--json` 的 `renderer` 字段），conf 里写
 `const.hapsim.renderer=software`；不存在 GPU 路径。
+
+### 信任边界（当前）
+
+- **HAP 签名**：不校验。`--verify-signature` 显式拒绝（见上），没有
+  接受但忽略的路径。
+- **HAP 元数据**：`hapsim_plan::hap_meta::validate_metadata` 提供
+  bundleName/module/ability 的白名单字符集、255 字节上限与控制字符/
+  换行/反斜杠/注入拒绝（单测固定）。P1–P3 不解析 HAP，**P4 的 HAP 预检
+  必须调用它**后才能把元数据写进 conf。
+- **镜像与 so**：hapsim 的安装/启动路径**当前不校验** sysroot、host、so
+  的 SHA 或来源。`tools/image/extract_sysroot.py manifest` 会生成 SHA-256
+  闭包清单，`spikes/p0/verify-runtime.sh` 用清单校验，但两者都是开发/
+  打包工具，不会在 `hapsim run` 前自动运行。分发时的 pack SHA-256 校验
+  仍属 §11.2 计划。
+- `capabilities` 命令尚未实现（P8+）；实现时必须如实列出以上未校验项，
+  而不是把“没有字段”当成“已校验”。
 
 ### `--json` 语义
 
@@ -226,7 +260,7 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
   DESIGN §7.13 的 `symbols` 行），不写 stdout，也不改变退出码。
 - 失败时 `--json` 也是恰好一个文档：
   `{"schemaVersion":1,"error":{"code":"...","message":"..."}}`，`code` 为
-  `usage|io|profile|config|unsupported` 之一（都 exit 2）。
+  `usage|io|profile|profiles-missing|profiles-unreadable|config|unsupported` 之一（都 exit 2）。
 - 单行事件上限 64 KiB、engine stdout 总捕获上限 8 MiB；触顶时发
   `HAPSIM-EVENT-TRUNCATED stream=stdout limit=line|total cap=<n>`。
   总捕获上限只停止**存储**，不停止 tee：之后的事件仍逐行送达。截断行

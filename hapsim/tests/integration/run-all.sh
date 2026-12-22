@@ -47,6 +47,9 @@ else
     exit 2
 fi
 
+echo "== P4 pre-work (profiles trust + HAP signature boundary)"
+"$root/tests/integration/p4.sh" | tail -1
+
 echo "== P1/P2 integration"
 "$root/tests/integration/p1.sh" | tail -1
 
