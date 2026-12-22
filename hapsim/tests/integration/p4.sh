@@ -1609,8 +1609,8 @@ p4a_fail entry-count "$hap_dir/too-many-entries.hap" hap-entry-too-large
 # cd_size=46.  The 4 MiB limit must be enforced on the walked span, not on the
 # unverified declaration.
 p4a_fail big-cd-lie "$hap_dir/big-cd-lie.hap" hap-entry-too-large
-grep -qF 'over the 4194304-byte limit' "$tmp/p4a-big-cd-lie.err" \
-    || { cat "$tmp/p4a-big-cd-lie.err"; fail "P4-A big-cd-lie: missing the 4 MiB span detail"; }
+grep -qF 'central directory spans' "$tmp/p4a-big-cd-lie.err" \
+    || { cat "$tmp/p4a-big-cd-lie.err"; fail "P4-A big-cd-lie: not rejected by the walked-span arm"; }
 # The honest-declaration arm of the same limit (scan_limits, before the crate
 # is built): a 4 MiB + 1 declared directory.  dd + POSIX printf keep a second
 # 4 MiB fixture out of the repository; p4 still does not require python3.
@@ -1618,6 +1618,8 @@ big_honest=$tmp/big-cd-honest.hap
 dd if=/dev/zero of="$big_honest" bs=4194305 count=1 2>/dev/null
 printf '\120\113\005\006\000\000\000\000\000\000\000\000\001\000\100\000\000\000\000\000\000\000' >>"$big_honest"
 p4a_fail big-cd-honest "$big_honest" hap-entry-too-large
+grep -qF 'central directory is' "$tmp/p4a-big-cd-honest.err" \
+    || { cat "$tmp/p4a-big-cd-honest.err"; fail "P4-A big-cd-honest: not rejected by the declared-size arm"; }
 p4a_fail encrypted "$hap_dir/encrypted.hap" hap-zip-unsupported
 p4a_fail not-zip "$hap_dir/not-zip.hap" hap-not-zip
 p4a_fail missing "$tmp/p4a-absent.hap" hap-missing
