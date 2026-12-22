@@ -189,10 +189,13 @@ impl Options {
         if self.bundle.trim().is_empty() {
             return Err(Error::usage("bundle name must not be empty"));
         }
-        // P4 owns HAP preflight/install; fail honestly instead of pretending.
+        // P4-A preflights a HAP and stops before planning; a Plan is still
+        // never built for an installed HAP because installation does not
+        // exist.  Keep the guard as defence in depth (the CLI branches away
+        // before this point), mirroring the audio double-check.
         if self.hap.is_some() {
             return Err(Error::unsupported(
-                "HAPSIM-UNIMPL hap-preflight (P4 installs HAPs; --hap is not supported in P1-P3)",
+                "HAPSIM-UNIMPL hap-install (P4-A preflights metadata only; plan from a HAP is not implemented)",
             ));
         }
         if self.renderer == Renderer::Gpu {

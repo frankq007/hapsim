@@ -175,6 +175,50 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
 
 ### Step 1 — HAP 预检（Rust）
 
+**P4-A 已实现（owner 2026-12-22，`crates/hapsim-hap`）**：只做“预检 +
+元数据校验”，**不安装、不解包资源、不生成 bundle.json/launcher.conf、
+不写 data root、不 exec、不校验签名**。范围如下（数值与拒绝判据由
+`p4.sh` 的 fixture 与 crate 单测锁定）：
+
+- **ZIP**：解析 EOCD + central directory；只信任 central directory 的
+  压缩/未压缩大小与 local header offset。支持 stored(0) 与 deflate(8)；
+  ZIP64、多盘、加密条目（flag bit 0/6）、其它压缩方法 →
+  `hap-zip-unsupported`；结构损坏/截断/CRC-32 不符/重复元数据条目 →
+  `hap-zip-invalid`；没有 EOCD → `hap-not-zip`。
+- **inflate**：自实现 DEFLATE（stored/fixed/dynamic Huffman），输出以
+  “声明大小 ∩ 1 MiB”封顶；任何非法/截断流 → 明确 reason，不 panic、
+  不越界。
+- **路径安全**：拒绝空名、NUL、绝对路径（`/` 开头或盘符）、反斜杠、
+  任一 `.`/`..` 组件；拒绝符号链接条目（external attrs 的 `S_IFLNK`）；
+  目录条目可存在但被忽略。全部 → `hap-zip-unsafe`。
+- **大小/资源上限**：HAP 文件 ≤ 64 MiB；条目数 ≤ 4096；central
+  directory ≤ 4 MiB；只读取 `module.json`/`config.json` 两个条目，各未
+  压缩 ≤ 1 MiB；全部条目声明的未压缩总量 ≤ 64 MiB；inflate 输出超过
+  声明或上限立即失败（`hap-entry-too-large`）。
+- **元数据**：构建后的 HAP 携带编译后的 `module.json`（**`module.json5`
+  是源码形态**；P4-A 不解析 JSON5/源码，也不读 `pack.info`）。stage 模型
+  取 `app.bundleName`、`module.name`、`module.abilities[].name`、
+  `module.mainElement`、`module.type`；没有 `module.json` 时用 FA 模型的
+  `config.json`（`app.bundleName`、`module.name`、`module.abilities[].name`、
+  `module.mainAbility`，`moduleType` 报告为 `fa`）。两者都在时以
+  `module.json` 为准；config.json 存在且 bundleName 不同 →
+  `hap-metadata-mismatch`。都缺失 → `hap-entry-missing`；JSON 语法错误 →
+  `hap-json-invalid`。
+- **校验**：bundleName、module.name、mainElement/mainAbility 以及**全部**
+  `abilities[].name` 逐项调用 `hapsim_plan::hap_meta` 的 helper，并再调用
+  一次聚合的 `validate_metadata`；任一失败 → `hap-metadata-invalid`
+  （message 带字段位置）。这是 §12“P4 前置验收”的接线。
+- **输出**：文本
+  `HAPSIM-HAP-PREFLIGHT-OK bundle=... module=... ability=<name|-> entry=module.json|config.json`；
+  `--json` 为 `{schemaVersion, hap:{bundleName,module,ability,moduleType,entry}, preflight:"ok"}`。
+  `run` 的位置 bundleName 与 HAP 不一致 → `hap-bundle-mismatch`。
+  预检先于 profile/plan/data root/engine 文件检查，任何路径都不创建 data
+  root；`--dry-run`/`--config-only` 与 `--hap` 同用时同样只预检。
+- **仍不做**：签名校验（`--verify-signature` 继续 `HAPSIM-UNIMPL
+  hap-signature`）、ABI/API/deviceTypes/资源检查、安装布局、AppRunner。
+
+以下为 P4-B+ 的完整目标（尚未实现）：
+
 `hapinfo` 解析 ZIP 中的：
 
 - `module.json5`：`app.bundleName`、`module.name`、`module.type`、
@@ -232,6 +276,9 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
   可信输入。
 
 ### Step 2 — 安装/暂存
+
+**P4-A 不执行本步骤**：预检通过后即结束，不创建任何安装布局。以下为
+P4-B+ 目标。
 
 - 若未安装或 HAP 变化：解压到
   `data/bundles/<bundleName>/<moduleName>-<hash>/base.hap`；
@@ -545,7 +592,8 @@ hapsim/
 │   ├── hapsim-plan/                   启动计划（profile/instance/ability）
 │   ├── hapsim-pm/                     install/uninstall/list/reset
 │   ├── hapsim-instances/              实例枚举/锁/大小/running
-│   ├── hapsim-hapinfo/                module.json5/pack.info/preflight/unpack
+│   ├── hapsim-hap/                    P4-A：ZIP/DEFLATE + module.json/config.json 预检
+│   ├── hapsim-hapinfo/                P4-B+：pack.info/签名块/ABI/解包
 │   ├── hapsim-launch/                 launcher.conf 生成
 │   ├── hapsim-profile/                profile 解析/参数生成
 │   ├── hapsim-ctl/                    control.sock 客户端
@@ -771,7 +819,8 @@ exit 2 退出，不会删除活实例的数据；config-only/dry-run 只打印�
 | `hapsim-plan` | profile/instance/ability/want 参数解析，生成启动计划 |
 | `hapsim-pm` | install/uninstall/list/reset/path |
 | `hapsim-instances` | 实例枚举、锁、大小、running（`.lock` 的 flock 存活） |
-| `hapsim-hapinfo` | HAP ZIP 解析、`module.json5`/`pack.info`、签名块、ABI/API 检查 |
+| `hapsim-hap` | **P4-A 已实现**：零依赖 ZIP/central directory + DEFLATE，读 `module.json`/`config.json` 并调用 `hap_meta` 校验；不安装 |
+| `hapsim-hapinfo` | P4-B+ 目标：`pack.info`、签名块、ABI/API 检查、解包 |
 | `hapsim-launch` | launcher.conf 模板/变量替换/env/param 生成 |
 | `hapsim-profile` | 内建 profile、用户 profile、参数派生 |
 | `hapsim-ctl` | Unix socket 客户端、命令格式化、JSON 输出 |
@@ -779,11 +828,13 @@ exit 2 退出，不会删除活实例的数据；config-only/dry-run 只打印�
 | `hapsim-instrument` | `uitest`/`aa test` 兼容 |
 | 基础库 | `json5`、`zip`、`sha256`、`regex`、`shlex`、`dscore` |
 
-**P1–P3 现状**：workspace 只包含 `hapsim-cli`、`hapsim-run`、`hapsim-plan`、
-`hapsim-launch`、`hapsim-profile`、`hapsim-dscore` 六个 crate；上表其余
-crate 是 P4+ 目标。`instances`/`path`/`profiles` 目前直接实现在
-`hapsim-cli` 中，`hapsim-run` 也只做“写 conf→exec engine→转发退出码/
-超时”，不做预检/安装。
+**P1–P3 + P4-A 现状**：workspace 包含 `hapsim-cli`、`hapsim-run`、
+`hapsim-plan`、`hapsim-launch`、`hapsim-profile`、`hapsim-dscore` 与
+`hapsim-hap` 七个 crate；上表其余 crate 是 P4-B+ 目标。
+`instances`/`path`/`profiles` 目前直接实现在 `hapsim-cli` 中；
+`hapsim-hap` 只做 HAP 预检（CLI 在 `run`/`<hap>` 路径上调用它并在写入前
+返回），`hapsim-run` 仍只做“写 conf→exec engine→转发退出码/超时”，不做
+安装。
 
 CLI 设计要点：
 - 所有输出默认人类可读；`--json` 输出单个 JSON 文档，且 stdout 只含这一个
@@ -1194,11 +1245,12 @@ fallback 表完全一致（缺失/多余分别报告）；未设置时打印使�
 
 ### 7.6 Bundle 管理与安装
 
-**P1–P3 现状**：HAP 预检/安装尚未实现（P4）。CLI 的 `--hap` 直接以
-`HAPSIM-UNIMPL hap-preflight` exit 2；首参数直接给 `.hap` 时提示
-“HAP preflight/install lands in P4; --hap is rejected today (exit 2)”；
-engine 不读 HAP、不写 `bundle.json`，也没有 ABI/API/签名门禁。以下为
-设计目标。
+**P4-A 现状（2026-12-22）**：HAP **预检**已实现（`hapsim-hap`，见 §5
+Step 1）：`hapsim <hap>` 与 `run <bundle> --hap FILE` 读取 ZIP 的
+`module.json`/`config.json`，校验元数据后以
+`HAPSIM-HAP-PREFLIGHT-OK` 结束。**安装仍未实现**：不写 `bundle.json`、
+不解包、不生成安装布局、不跑 AppRunner；engine 不读 HAP，也没有
+ABI/API/签名门禁。以下为 P4-B+ 的设计目标。
 
 #### 7.6.1 输入格式
 
@@ -1660,6 +1712,28 @@ engine 目标拒绝（`world-writable-file`/`engine-not-regular`）发生在
 `--json` 的 `error` 对象带 `code`/`reason`（同为该 token）、`message` 与
 `path`。
 
+HAP 预检拒绝（`hap-*`）也发生在任何写入或 exec 之前，且**早于**
+profile 解析、plan、data root 检查与 engine 文件检查：`--data-root` 目录
+（原本不存在时）、`run/`、实例目录、`launcher.conf` 都不会被创建。文本
+错误为 `hapsim: hap <path>: <detail> (reason=<token>)`；`--json` 的
+`error` 对象带 `code`/`reason`（同为该 token）、`message` 与 `path`：
+
+```json
+{"schemaVersion": 1, "error": {"code": "hap-zip-unsafe",
+ "message": "hap /tmp/x.hap: entry name \"../evil\" is unsafe: '.' or '..' component (reason=hap-zip-unsafe)",
+ "path": "/tmp/x.hap", "reason": "hap-zip-unsafe"}}
+```
+
+token 表：`hap-missing`（不存在/不可读/非普通文件）、`hap-not-zip`（无
+EOCD）、`hap-entry-missing`（两个元数据条目都没有）、
+`hap-entry-too-large`（文件/central directory/条目数/未压缩总量/inflate
+输出超限）、`hap-zip-unsafe`（路径逃逸、NUL、反斜杠、绝对路径/盘符、
+`.`/`..`、符号链接）、`hap-zip-unsupported`（ZIP64、多盘、加密、非
+stored/deflate）、`hap-zip-invalid`（结构损坏/截断/CRC/重复条目）、
+`hap-json-invalid`、`hap-metadata-invalid`（`hapsim_plan::hap_meta`
+白名单）、`hap-metadata-mismatch`（module.json 与 config.json 的
+bundleName 不同）、`hap-bundle-mismatch`（位置参数与 HAP 不一致）。
+
 `--check` 成功的 fd 3 状态用 `config-check`，bootstrap **已验证**成功的用
 `ok`（正常运行时两者都是 exit 0，且不发 START-FAILED）。**exit 0 本身不
 代表 bootstrap 成功**：`bootstrap-unverified` 也是 exit 0，只是成功不可
@@ -1716,6 +1790,11 @@ CLI 行里，`run --config-only` 与 `run --dry-run` 各以一条机器可读令
 conf 写入时就是上面这样；落在存活实例上、conf 未落盘时分别变成
 `HAPSIM-CONFIG-OK <conf 路径> not written (instance is running)` 与
 `HAPSIM-DRY-RUN-OK instance=<i> conf=<conf 路径> not written (instance is running)`。
+P4-A 的 `hapsim <hap>` 与 `run <bundle> --hap FILE` 只打印一条
+`HAPSIM-HAP-PREFLIGHT-OK bundle=<bundleName> module=<moduleName> ability=<name|-> entry=<module.json|config.json>`
+（stdout，字段顺序固定；`--json` 下不打印，只留文档）；它不产生
+`HAPSIM-RUN`/`HAPSIM-CONFIG-OK`/`HAPSIM-DRY-RUN-OK`，因为预检不进入
+plan/launch。
 `--json` 下这两条都不打印（那时 stdout 只有 JSON 文档，计数为 0）；集成
 脚本把 `HAPSIM-CONFIG-OK ` 前缀当机器可读契约，用
 `sed -n 's/^HAPSIM-CONFIG-OK //p'` 从写入形态取 conf 路径（见
@@ -1744,8 +1823,10 @@ CLI 在 spawn 之前就失败的情况（未知选项、profile 解析、engine 
 `{"schemaVersion":1,"error":{"code":"<code>","message":"..."}}`，
 `code` 取
 `usage|io|profile|profiles-missing|profiles-unreadable|config|unsupported|data-root-not-dedicated|fresh-partial`
-之一（全部 exit 2；`data-root-not-dedicated` 与 `fresh-partial` 另带
-`reason`，后者还带 `deleted[]`/`remaining[]`）。
+或任一 `hap-*` token 之一（全部 exit 2）。`data-root-not-dedicated`、
+`hap-*` 与 `fresh-partial` 另带 `reason`（`hap-*` 的 `code` 与 `reason`
+相同），`hap-*` 还带 `path`，`fresh-partial` 还带
+`deleted[]`/`remaining[]`。
 `--names --json` 输出 `{schemaVersion,names:[...]}`；`run --json` 的
 run 文档在计划字段之外含 `mode`、`exitCode`、`instanceRunning`、
 `launcherConfWritten`、`launcherConf`（实例存活且未写时为 `null`）、
@@ -1813,7 +1894,7 @@ hapsim version
 | `--device-type TYPE` | phone/tablet/2in1/tv/wear/car |
 | `--instance NAME` | 数据沙箱 `~/.hapsim/run/NAME`。省略时用 bundleName；若该名已被运行中的实例占用，则派生 `<bundleName>-2`、`-3`…，避免多个实例争用同一 launcher.conf/control.sock/.lock。显式给出时不派生：launch 对存活实例 exit 2，`--config-only`/`--dry-run` 只打印、exit 0 |
 | `--data-root DIR` | 数据根，默认 `$HAPSIM_HOME` 或 `~/.hapsim`。**必须是专用目录**：不存在则创建为 0700；已存在时必须为空，或只含 `run/`、`packs/`、`profiles/` 且都是真实目录；其它情况 exit 2（`reason=data-root-not-dedicated`），拒绝前不写文件、不改权限、不跟随符号链接（§18.1 第 14 项） |
-| `--hap FILE` | P4 前拒绝：exit 2（`HAPSIM-UNIMPL hap-preflight`） |
+| `--hap FILE` | **P4-A**：只预检 `FILE` 的 ZIP/元数据（不安装、不写 data root、不 exec）；位置 bundleName 必须等于 HAP 的 `app.bundleName`，否则 `hap-bundle-mismatch`；成功打印 `HAPSIM-HAP-PREFLIGHT-OK ...`，失败 exit 2（`hap-*` token，见 §7.13） |
 | `--fresh` | 只清 `data/app`、`data/storage`、`cache`；保留 `data/bundles`、`data/param/persist.para` 与外部存储（`files`、`mnt`、`storage/emulated/0`、`sdcard` 链接）。非原子：任一棵未完全删除则 `reason=fresh-partial`、exit 2，`--json` 的 `error` 带 `deleted[]`/`remaining[]`，bootstrap 不启动（§18.1 第 15 项） |
 | `--headless` / `--window` | 无窗口/强制窗口（P1–P3 接受但 inert：只设 `const.hapsim.headless`，发 `HAPSIM-WARN option-inert`） |
 | `--scale F\|dp\|auto` | 窗口缩放 |
@@ -1832,21 +1913,21 @@ hapsim version
 | `--verify-signature` | P4 前显式拒绝：exit 2（`HAPSIM-UNIMPL hap-signature`）；不存在 no-op |
 | `--json` | 机器可读输出（stdout 只一个 JSON 文档，顶层 `schemaVersion=1`；engine 事件与诊断到 stderr） |
 
-**P1–P3 现状**：只有 `run`（`--config-only`、`--dry-run`、真实 exec，
-以及 `--profile`、`--instance`、`--module`、`--ability`、`--fresh`、
+**P1–P3 + P4-A 现状**：只有 `run`（`--config-only`、`--dry-run`、真实
+exec，以及 `--profile`、`--instance`、`--module`、`--ability`、`--fresh`、
 `--headless/--window`、`--system-bars`、`--timeout`、`--renderer`、
-`--audio`、`--json`、`--host/--sysroot/--data-root/--engine` 与 want
-参数）、`profiles`、`instances [--json]`、`path [--instance]`、
-`completion bash|zsh`、`version` 存在。上表其余选项（`--hap`、
-`--device-type`、`--scale`、`--debug`、`--trace-sa`、
+`--audio`、`--json`、`--host/--sysroot/--data-root/--engine`、
+`--hap` 预检与 want 参数）、`hapsim <hap>` 预检、`profiles`、
+`instances [--json]`、`path [--instance]`、`completion bash|zsh`、`version`
+存在。上表其余选项（`--device-type`、`--scale`、`--debug`、`--trace-sa`、
 `--fixed-size`、`--boot-events`、`--deny-permissions`、
 `--desktop-notifications`、`--no-webview`、`--verify-signature`）尚未实现，
 CLI 会以 unknown option 或 `HAPSIM-UNIMPL` 拒绝（exit 2）；其中
 `--verify-signature` 有专门的 `HAPSIM-UNIMPL hap-signature` 行，不是
-unknown option，也绝不是 no-op。多个 UNIMPL 选项同时出现时**只报告第一
-个**，顺序固定为 `--hap` → `--renderer gpu` → `--audio host` →
-`--verify-signature`（`parse_run` 的检查顺序）；修正第一个后重跑才会看到
-下一个。`--audio host` 在 CLI（`parse_run`）和 plan（`Options::plan`）各
+unknown option，也绝不是 no-op，并且**先于任何 HAP 读取**拒绝。多个
+UNIMPL 选项同时出现时**只报告第一个**，顺序固定为 `--renderer gpu` →
+`--audio host` → `--verify-signature`（`parse_run` 的检查顺序）；修正第一
+个后重跑才会看到下一个。`--audio host` 在 CLI（`parse_run`）和 plan（`Options::plan`）各
 拒绝一次，这是**有意双重校验**：两层各有测试锁定，删掉其中一处不会让
 该值静默通过。
 
@@ -2194,7 +2275,8 @@ warning（目录级 `file=null`）。只有“一个可读 profile 都没有”�
 | P1 | engine + launcher.conf + 实例/param | `--config-only` 生成可读配置；`--dry-run` 通过 ✅；`hapsim_engine` 解析 argv/conf，先建实例目录并持 `.lock`，再建目录树、`control.sock`，按 system.para → hapsim.para → conf param → persist.para 灌参（persist 通常最高，保留键只读，不回写）；CLI exec engine 并转发退出码/`--timeout`（124）；host 构建报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 |
 | P2 | CLI run/plan/profile/instances | `hapsim profiles`、`instances`、`path`、`completion`、`run --headless`（含 `--fresh`、`--engine`）✅；HAP 预检/安装仍属 P4 |
 | P3 | Bootstrap + SamgrHost + SA 注册表 | 53 个注册项（2 个手写 SA + 51 个空壳）注册并逐个查询通过，bootstrap 在镜像 ArkVM 上由 engine 执行 ✅；手写 SA 是 semantic/registry-local，native samgr/ipc 同 SONAME shim（拦截 framework 调用）留到 P5 |
-| P4 | HAP 预检 + BundleDb + 安装 + Bootstrap 入口改 `main(args)` | 安装/卸载/列表/去重；错误码正确；HAP 元数据预检调用 `validate_metadata`，非法 name/ability 拒绝安装且有测试（详见下方 P4 前置验收）；bootstrap 按 `main_module`/`main_function` 调用 `com.hapsim.Bootstrap.main(args)`，argv 顺序与内容原样透传；缺键/指向不存在目标明确失败；P1–P3 的 IIFE 路径保持现状（详见下方 P4 入口验收） |
+| P4-A | HAP 预检：ZIP（EOCD/central directory）+ 自实现 DEFLATE + `module.json`/`config.json` 元数据校验 | ✅ 2026-12-22：`hapsim <hap>` 与 `run --hap` 只预检；ZIP64/多盘/加密/未知压缩/路径逃逸/符号链接/zip-bomb 全部 fail-closed；`validate_metadata` 已接线；不安装、不写 data root、不 exec。`cargo test` + `p4.sh` 覆盖（详见 §5 Step 1 与下方 P4 前置验收） |
+| P4-B | BundleDb + 安装 + AppRunner + Bootstrap 入口改 `main(args)` | 安装/卸载/列表/去重；错误码正确；bootstrap 按 `main_module`/`main_function` 调用 `com.hapsim.Bootstrap.main(args)`，argv 顺序与内容原样透传；缺键/指向不存在目标明确失败；P1–P3 的 IIFE 路径保持现状（详见下方 P4 入口验收） |
 | P5 | AbilityHost + 入口解析（镜像运行时；`libruntime.z.so`/`libappkit_native.z.so`/`libabilityms.z.so`，samgr/ipc native shim 先行） | UIAbility onCreate/onForeground 被调用 |
 | P6 | ArkUI（`libace_compatible.z.so`）+ 离屏 surface + 首帧 | 最小页面渲染，`window-first-frame` 事件 |
 | P7 | 控制面 + dump-views + screenshot | JSON 树/PNG 可用；UI 线程一致 |
@@ -2233,9 +2315,14 @@ warning（目录级 `file=null`）。只有“一个可读 profile 都没有”�
 2. 必须有测试固定这一拒绝：`hap_meta` 单测固定 helper 本体；P4 还要有
    黑盒/fixture HAP 用例，断言非法 `module.json5` 被预检拒绝、合法 HAP
    通过；
-3. 已知状态：P1–P3 不解析 HAP，`validate_metadata` **尚未接线**；CLI 自带
-   的 bundleName 参数沿用既有的转义路径。P4 落地时必须接线后才能声明
-   P4 通过。
+3. 状态：P4-A（2026-12-22）已把 `validate_metadata` **接线**——预检对
+   bundleName、module.name、mainElement/mainAbility 与全部
+   abilities[].name 逐项调用 `hap_meta` helper，并再调用一次聚合函数；
+   非法值以 `hap-metadata-invalid` exit 2，且有 `hap_meta` 单测 +
+   提交的 HAP fixture 黑盒用例。由于 P4-A 不安装，这里落实的是“拒绝
+   预检/不产生任何安装或 conf 副作用”，安装期的拒绝仍随 P4-B 的安装
+   实现补齐。CLI 自带的 bundleName 参数在非 `--hap` 路径上仍沿用既有的
+   转义路径。
 
 每个阶段都必须有：
 - 自动化测试（unit/integration/fixture HAP）；
@@ -2266,6 +2353,10 @@ warning（目录级 `file=null`）。只有“一个可读 profile 都没有”�
 ## 14. 验证计划
 
 ### 14.1 最小 HAP fixture
+
+P4-A 的已提交 fixture 在 `tests/hap/`（由 `tests/hap/make_fixtures.py`
+离线生成），读取的是构建后的 `module.json`/`config.json`，不是下面的
+源码形态。
 
 ```
 com.hapsim.fixture/
@@ -2400,7 +2491,8 @@ com.hapsim.fixture/
 > 裁决，追加在列表末尾。第 15 项（`--fresh` 非原子语义）同样是 2026-12-22
 > 裁决，追加在列表末尾。第 16 项（sticky 只防替换不防新增）同样是
 > 2026-12-22 裁决，追加在列表末尾。第 17 项（最终 exec 目标的文件级
-> 检查）同样是 2026-12-22 裁决，追加在列表末尾。
+> 检查）同样是 2026-12-22 裁决，追加在列表末尾。第 18 项（P4-A
+> 只做 HAP 预检）同样是 2026-12-22 裁决，追加在列表末尾。
 
 1. **参数优先级**：`system.para` → `hapsim.para` → conf `param` →
    `persist.para`，`persist.para` 通常最高；它只存用户显式设过的键，派生值
@@ -2606,6 +2698,29 @@ com.hapsim.fixture/
     残余风险：属主/root 仍可替换该文件；检查与 `spawn` 之间存在 TOCTOU
     窗口（未用 `fexecve`）；依赖库、sysroot 与其它 pack 文件仍未按 mode
     或 SHA 检查。
+
+18. **P4-A：只做 HAP 预检，不安装、不运行**（owner 2026-12-22 裁决）：
+    P4 拆成两批。P4-A 范围固定为“ZIP 读取 + DEFLATE + 元数据校验 +
+    预检输出”：
+    - `hapsim-hap` 零第三方依赖（workspace 仍无 vendor）；ZIP 只信任
+      central directory 的压缩/未压缩大小与 local offset；只接受
+      stored(0)/deflate(8)；ZIP64、多盘、加密条目、其它压缩方法以
+      `hap-zip-unsupported` 拒绝；结构错误/CRC 不符为 `hap-zip-invalid`。
+    - 路径拒绝判据：空名、NUL、以 `/` 开头或盘符、反斜杠、任一
+      `.`/`..` 组件、符号链接条目；目录条目允许但忽略。
+    - 上限：HAP ≤ 64 MiB、条目 ≤ 4096、central directory ≤ 4 MiB、
+      每个元数据条目 ≤ 1 MiB 未压缩、声明未压缩总量 ≤ 64 MiB；inflate
+      超过声明或上限立即失败，绝不“先解压再判断”。
+    - 元数据：读编译后的 `module.json`（`module.json5` 是源码形态）；
+      缺失时读 FA 的 `config.json`；两者都在时 `module.json` 为准，
+      config.json 的 bundleName 不同即 `hap-metadata-mismatch`。
+    - 预检先于一切写入与 exec（包括 profile 解析、plan、data root 与
+      engine 文件检查）；`--dry-run`/`--config-only` 与 `--hap` 同用时
+      只输出 OK 文档；`--verify-signature` 仍在读取 HAP 前拒绝。
+    - 仍然不做：签名、ABI/API/deviceTypes/资源检查、安装布局、
+      `bundle.json`、AppRunner。这些留给 P4-B+；P4-A 通过不等于 P4 完成。
+    理由：先把不可信归档的解析与元数据边界做成可测试的 fail-closed
+    闭环，再在它之上做任何写入/执行，避免“边解析边安装”。
 
 ### 18.2 仍未决
 

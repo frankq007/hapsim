@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Generate the committed HAP preflight fixtures (P4-A).
+
+Offline, standard library only: the .hap files are committed next to this
+script, and the integration test never runs Python.  Regenerate with
+
+    python3 tests/hap/make_fixtures.py
+
+from the repository root.  Output is deterministic for a given zlib version;
+the test only depends on the bytes that are committed.
+"""
+
+import os
+import struct
+import zlib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+SIG_LOCAL = 0x04034B50
+SIG_CENTRAL = 0x02014B50
+SIG_EOCD = 0x06054B50
+
+METHOD_STORED = 0
+METHOD_DEFLATE = 8
+
+
+def deflate(data):
+    """Raw DEFLATE (no zlib wrapper), as a ZIP entry stores it."""
+    compressor = zlib.compressobj(9, zlib.DEFLATED, -15)
+    return compressor.compress(data) + compressor.flush()
+
+
+def zip_bytes(entries):
+    """Build an archive from (name, data, method, flags, attrs, declared)."""
+    body = bytearray()
+    central = bytearray()
+    for name, data, method, flags, attrs, declared in entries:
+        name_bytes = name.encode("utf-8")
+        payload = deflate(data) if method == METHOD_DEFLATE else data
+        if declared is None:
+            declared = len(data)
+        crc = zlib.crc32(data) & 0xFFFFFFFF
+        offset = len(body)
+
+        body += struct.pack(
+            "<IHHHHHIIIHH",
+            SIG_LOCAL,
+            20,
+            flags,
+            method,
+            0,
+            0,
+            crc,
+            len(payload),
+            declared,
+            len(name_bytes),
+            0,
+        )
+        body += name_bytes + payload
+
+        central += struct.pack(
+            "<IHHHHHHIIIHHHHHII",
+            SIG_CENTRAL,
+            20,
+            20,
+            flags,
+            method,
+            0,
+            0,
+            crc,
+            len(payload),
+            declared,
+            len(name_bytes),
+            0,
+            0,
+            0,
+            0,
+            attrs,
+            offset,
+        )
+        central += name_bytes
+
+    cd_offset = len(body)
+    out = body + central
+    out += struct.pack(
+        "<IHHHHIIH",
+        SIG_EOCD,
+        0,
+        0,
+        len(entries),
+        len(entries),
+        len(central),
+        cd_offset,
+        0,
+    )
+    return bytes(out)
+
+
+def module_json(bundle="com.example.app", module="entry", main="EntryAbility", abilities=None,
+                module_type="entry"):
+    if abilities is None:
+        abilities = [main, "Other$Ability"]
+    names = ",".join('{"name":"%s"}' % name for name in abilities)
+    return (
+        '{\n'
+        '  "app": {"bundleName": "%s"},\n'
+        '  "module": {"name": "%s", "type": "%s", "mainElement": "%s",\n'
+        '             "abilities": [%s]}\n'
+        '}\n' % (bundle, module, module_type, main, names)
+    ).encode()
+
+
+def config_json(bundle="com.example.fa", module="entry", main="MainAbility"):
+    return (
+        '{\n'
+        '  "app": {"bundleName": "%s"},\n'
+        '  "module": {"name": "%s", "mainAbility": "%s",\n'
+        '             "abilities": [{"name": "%s"}]}\n'
+        '}\n' % (bundle, module, main, main)
+    ).encode()
+
+
+def entry(name, data, method=METHOD_DEFLATE, flags=0, attrs=0, declared=None):
+    return (name, data, method, flags, attrs, declared)
+
+
+def write(name, data):
+    path = os.path.join(HERE, name)
+    with open(path, "wb") as handle:
+        handle.write(data)
+    print("%-28s %6d bytes" % (name, len(data)))
+
+
+def main():
+    good = module_json()
+
+    # 1/2: valid HAPs, one per compression method.
+    write("good-deflate.hap", zip_bytes([entry("module.json", good)]))
+    write("good-stored.hap", zip_bytes([entry("module.json", good, METHOD_STORED)]))
+
+    # FA model: config.json only.  The entry field must say config.json.
+    write("good-config-only.hap",
+          zip_bytes([entry("config.json", config_json())]))
+
+    # Both files, same bundleName: module.json wins (entry=module.json).
+    write("good-both.hap",
+          zip_bytes([entry("module.json", good),
+                     entry("config.json", config_json(bundle="com.example.app"))]))
+
+    # 3: hostile metadata that the hap_meta whitelist must refuse.
+    # The newline is a JSON escape (\n) so the JSON itself is valid and the
+    # rejection must come from hap_meta, not from the JSON parser.
+    write("bad-metadata-newline.hap",
+          zip_bytes([entry("module.json", module_json(bundle="com.example.app\\nparam x=1"))]))
+    write("bad-metadata-space.hap",
+          zip_bytes([entry("module.json", module_json(bundle="com.example app"))]))
+    write("bad-metadata-long.hap",
+          zip_bytes([entry("module.json", module_json(bundle="com." + "a" * 252))]))
+
+    # 4: no metadata at all.
+    write("missing-both.hap",
+          zip_bytes([entry("ets/modules.abc", b"not an abc")]))
+
+    # 5/6/7: path escapes, absolute names and symbolic links.
+    write("zip-slip.hap",
+          zip_bytes([entry("module.json", good), entry("../evil", b"x", METHOD_STORED)]))
+    write("absolute-path.hap",
+          zip_bytes([entry("module.json", good),
+                     entry("/etc/passwd", b"x", METHOD_STORED)]))
+    symlink_attrs = 0o120777 << 16
+    write("symlink.hap",
+          zip_bytes([entry("module.json", good),
+                     entry("link", b"/etc/passwd", METHOD_STORED, attrs=symlink_attrs)]))
+
+    # 8: size limits.  huge-entry declares 2 MiB (> 1 MiB metadata cap);
+    # zip-bomb lies (declares 1 KiB) but inflates to 2 MiB, so the inflater
+    # must stop at the declared/limit size.
+    write("huge-entry.hap",
+          zip_bytes([entry("module.json", b"a" * (2 * 1024 * 1024))]))
+    write("zip-bomb.hap",
+          zip_bytes([entry("module.json", b"a" * (2 * 1024 * 1024), declared=1024)]))
+
+    # 9: not a ZIP.
+    write("not-zip.hap", b"this is not a zip archive\n")
+
+    # Unsupported ZIP features (hap-zip-unsupported): encryption and ZIP64.
+    write("encrypted.hap",
+          zip_bytes([entry("module.json", good, flags=0x0001)]))
+
+    # Both metadata files, different bundleName (module.json wins, but the
+    # contradiction is fail-closed).
+    write("metadata-mismatch.hap",
+          zip_bytes([entry("module.json", good),
+                     entry("config.json", config_json(bundle="com.example.other"))]))
+
+
+if __name__ == "__main__":
+    main()

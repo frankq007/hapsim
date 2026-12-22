@@ -1,0 +1,12 @@
+[package]
+name = "hapsim-hap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "HAP preflight: ZIP/DEFLATE reader and metadata validation (DESIGN §5 Step 1, P4-A)"
+
+[dependencies]
+hapsim-dscore = { workspace = true }
+hapsim-plan = { workspace = true }
+hapsim-profile = { workspace = true }

@@ -7,6 +7,7 @@ name = "hapsim-cli"
 version = "0.1.0"
 dependencies = [
  "hapsim-dscore",
+ "hapsim-hap",
  "hapsim-launch",
  "hapsim-plan",
  "hapsim-profile",
@@ -16,6 +17,15 @@ dependencies = [
 [[package]]
 name = "hapsim-dscore"
 version = "0.1.0"
+
+[[package]]
+name = "hapsim-hap"
+version = "0.1.0"
+dependencies = [
+ "hapsim-dscore",
+ "hapsim-plan",
+ "hapsim-profile",
+]
 
 [[package]]
 name = "hapsim-launch"

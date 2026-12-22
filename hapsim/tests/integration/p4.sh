@@ -10,7 +10,10 @@
 #            engine-not-regular), refused before any write; explicit --engine
 #            is exempt and config-only never checks;
 #   D7     - --verify-signature is explicitly rejected (HAPSIM-UNIMPL),
-#            never accepted as a no-op.
+#            never accepted as a no-op;
+#   P4-A   - HAP preflight only: ZIP/DEFLATE + module.json/config.json
+#            metadata, fail-closed refusals (hap-*) and zero writes (the
+#            --data-root directory is never created); no install/exec.
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -1442,6 +1445,191 @@ set -e
 if grep -q 'HAPSIM-UNIMPL hap-signature' "$tmp/nosig.out"; then
     fail "without --verify-signature: signature rejection leaked into a normal run"
 fi
+
+# ---------------------------------------------------------------------------
+# P4-A: HAP preflight (metadata only).  No install, no AppRunner, no data
+# root, no engine exec; every refusal is exit 2 with the same reason on the
+# text and --json sides, and the --data-root directory stays absent.
+echo "== P4-A HAP preflight"
+hap_dir=$root/tests/hap
+[ -d "$hap_dir" ] || fail "P4-A: missing $hap_dir"
+[ -f "$hap_dir/make_fixtures.py" ] \
+    || fail "P4-A: missing the fixture generator (tests/hap/make_fixtures.py)"
+
+# A failure case is exercised twice (text and --json) against one unique,
+# non-existent data root; neither invocation may create it.
+p4a_fail() {
+    name=$1
+    fixture=$2
+    reason=$3
+    bundle=${4:-com.example.app}
+    droot=$tmp/p4a-data-$name
+    set +e
+    "$cli" run "$bundle" --hap "$fixture" --data-root "$droot" \
+        >"$tmp/p4a-$name.txt" 2>"$tmp/p4a-$name.err"
+    code=$?
+    "$cli" run "$bundle" --hap "$fixture" --data-root "$droot" --json \
+        >"$tmp/p4a-$name.json" 2>"$tmp/p4a-$name-json.err"
+    json_code=$?
+    set -e
+    [ "$code" -eq 2 ] \
+        || { cat "$tmp/p4a-$name.err"; fail "P4-A $name: expected exit 2, got $code"; }
+    grep -q "reason=$reason" "$tmp/p4a-$name.err" \
+        || { cat "$tmp/p4a-$name.err"; fail "P4-A $name: text reason is not $reason"; }
+    [ "$json_code" -eq 2 ] \
+        || { cat "$tmp/p4a-$name-json.err"; fail "P4-A $name --json: expected exit 2, got $json_code"; }
+    grep -q "\"code\": \"$reason\"" "$tmp/p4a-$name.json" \
+        || { cat "$tmp/p4a-$name.json"; fail "P4-A $name --json: code is not $reason"; }
+    grep -q "\"reason\": \"$reason\"" "$tmp/p4a-$name.json" \
+        || { cat "$tmp/p4a-$name.json"; fail "P4-A $name --json: reason is not $reason"; }
+    grep -qF "\"path\": \"$fixture\"" "$tmp/p4a-$name.json" \
+        || { cat "$tmp/p4a-$name.json"; fail "P4-A $name --json: path does not name the HAP"; }
+    [ ! -e "$droot" ] || fail "P4-A $name: created data root $droot"
+}
+
+# A success case asserts the exact text line, the JSON document, and that the
+# run form still never touches the data root.
+p4a_ok() {
+    name=$1
+    fixture=$2
+    bundle=$3
+    want=$4
+    droot=$tmp/p4a-data-$name
+    text=$("$cli" run "$bundle" --hap "$fixture" --data-root "$droot" 2>"$tmp/p4a-$name.err") \
+        || { cat "$tmp/p4a-$name.err"; fail "P4-A $name: preflight failed"; }
+    [ "$text" = "$want" ] || fail "P4-A $name: unexpected text: $text"
+    "$cli" run "$bundle" --hap "$fixture" --data-root "$droot" --json \
+        >"$tmp/p4a-$name.json" 2>"$tmp/p4a-$name-json.err" \
+        || { cat "$tmp/p4a-$name-json.err"; fail "P4-A $name --json: preflight failed"; }
+    [ ! -e "$droot" ] || fail "P4-A $name: created data root $droot"
+}
+
+echo "== P4-A good HAPs: deflate, stored, config.json, module.json precedence"
+p4a_ok good-deflate "$hap_dir/good-deflate.hap" com.example.app \
+    "HAPSIM-HAP-PREFLIGHT-OK bundle=com.example.app module=entry ability=EntryAbility entry=module.json"
+p4a_ok good-stored "$hap_dir/good-stored.hap" com.example.app \
+    "HAPSIM-HAP-PREFLIGHT-OK bundle=com.example.app module=entry ability=EntryAbility entry=module.json"
+p4a_ok good-config "$hap_dir/good-config-only.hap" com.example.fa \
+    "HAPSIM-HAP-PREFLIGHT-OK bundle=com.example.fa module=entry ability=MainAbility entry=config.json"
+p4a_ok good-both "$hap_dir/good-both.hap" com.example.app \
+    "HAPSIM-HAP-PREFLIGHT-OK bundle=com.example.app module=entry ability=EntryAbility entry=module.json"
+
+echo "== P4-A --json document"
+"$cli" run com.example.app --hap "$hap_dir/good-deflate.hap" --data-root "$tmp/p4a-data-json" --json \
+    >"$tmp/p4a-good.json" 2>"$tmp/p4a-good-json.err" \
+    || { cat "$tmp/p4a-good-json.err"; fail "P4-A --json: preflight failed"; }
+for needle in \
+    '"bundleName": "com.example.app"' \
+    '"module": "entry"' \
+    '"ability": "EntryAbility"' \
+    '"moduleType": "entry"' \
+    '"entry": "module.json"' \
+    '"preflight": "ok"' \
+    '"schemaVersion": 1'
+do
+    grep -qF -- "$needle" "$tmp/p4a-good.json" \
+        || { cat "$tmp/p4a-good.json"; fail "P4-A --json: missing $needle"; }
+done
+[ ! -e "$tmp/p4a-data-json" ] || fail "P4-A --json: created data root"
+# config.json entries report the FA model and mainAbility.
+"$cli" run com.example.fa --hap "$hap_dir/good-config-only.hap" --json \
+    >"$tmp/p4a-config.json" 2>/dev/null \
+    || fail "P4-A config --json: preflight failed"
+grep -qF '"moduleType": "fa"' "$tmp/p4a-config.json" \
+    || fail "P4-A config --json: moduleType is not fa"
+grep -qF '"ability": "MainAbility"' "$tmp/p4a-config.json" \
+    || fail "P4-A config --json: ability is not mainAbility"
+grep -qF '"entry": "config.json"' "$tmp/p4a-config.json" \
+    || fail "P4-A config --json: entry is not config.json"
+
+echo "== P4-A bare path form"
+bare=$("$cli" "$hap_dir/good-deflate.hap") \
+    || fail "P4-A bare: preflight failed"
+[ "$bare" = "HAPSIM-HAP-PREFLIGHT-OK bundle=com.example.app module=entry ability=EntryAbility entry=module.json" ] \
+    || fail "P4-A bare: unexpected text: $bare"
+"$cli" "$hap_dir/good-deflate.hap" --json >"$tmp/p4a-bare.json" 2>/dev/null \
+    || fail "P4-A bare --json: preflight failed"
+grep -qF '"preflight": "ok"' "$tmp/p4a-bare.json" \
+    || fail "P4-A bare --json: no preflight ok"
+
+echo "== P4-A metadata refusals"
+p4a_fail bad-newline "$hap_dir/bad-metadata-newline.hap" hap-metadata-invalid
+p4a_fail bad-space "$hap_dir/bad-metadata-space.hap" hap-metadata-invalid
+p4a_fail bad-long "$hap_dir/bad-metadata-long.hap" hap-metadata-invalid
+p4a_fail missing-both "$hap_dir/missing-both.hap" hap-entry-missing
+p4a_fail mismatch "$hap_dir/metadata-mismatch.hap" hap-metadata-mismatch
+
+echo "== P4-A ZIP refusals"
+p4a_fail zip-slip "$hap_dir/zip-slip.hap" hap-zip-unsafe
+p4a_fail absolute "$hap_dir/absolute-path.hap" hap-zip-unsafe
+p4a_fail symlink "$hap_dir/symlink.hap" hap-zip-unsafe
+p4a_fail huge "$hap_dir/huge-entry.hap" hap-entry-too-large
+p4a_fail bomb "$hap_dir/zip-bomb.hap" hap-entry-too-large
+p4a_fail encrypted "$hap_dir/encrypted.hap" hap-zip-unsupported
+p4a_fail not-zip "$hap_dir/not-zip.hap" hap-not-zip
+p4a_fail missing "$tmp/p4a-absent.hap" hap-missing
+
+echo "== P4-A bundle mismatch"
+p4a_fail bundle-mismatch "$hap_dir/good-deflate.hap" hap-bundle-mismatch com.example.other
+
+echo "== P4-A --verify-signature is still rejected before preflight"
+p4a_sig=$tmp/p4a-data-signature
+set +e
+"$cli" run com.example.app --hap "$hap_dir/good-deflate.hap" --verify-signature \
+    --data-root "$p4a_sig" >"$tmp/p4a-sig.out" 2>"$tmp/p4a-sig.err"
+p4a_sig_code=$?
+"$cli" run com.example.app --hap "$hap_dir/good-deflate.hap" --verify-signature \
+    --data-root "$p4a_sig" --json >"$tmp/p4a-sig.json" 2>"$tmp/p4a-sig-json.err"
+p4a_sig_json_code=$?
+"$cli" "$hap_dir/good-deflate.hap" --verify-signature >"$tmp/p4a-sig-bare.out" 2>"$tmp/p4a-sig-bare.err"
+p4a_sig_bare_code=$?
+set -e
+[ "$p4a_sig_code" -eq 2 ] || fail "P4-A signature: expected exit 2, got $p4a_sig_code"
+grep -q 'HAPSIM-UNIMPL hap-signature' "$tmp/p4a-sig.err" \
+    || { cat "$tmp/p4a-sig.err"; fail "P4-A signature: no HAPSIM-UNIMPL hap-signature"; }
+[ "$p4a_sig_json_code" -eq 2 ] || fail "P4-A signature --json: expected exit 2, got $p4a_sig_json_code"
+grep -q '"code": "unsupported"' "$tmp/p4a-sig.json" \
+    || fail "P4-A signature --json: code is not unsupported"
+grep -q 'HAPSIM-UNIMPL hap-signature' "$tmp/p4a-sig.json" \
+    || fail "P4-A signature --json: message lost hap-signature"
+[ "$p4a_sig_bare_code" -eq 2 ] || fail "P4-A signature bare: expected exit 2, got $p4a_sig_bare_code"
+grep -q 'HAPSIM-UNIMPL hap-signature' "$tmp/p4a-sig-bare.err" \
+    || fail "P4-A signature bare: no HAPSIM-UNIMPL hap-signature"
+[ ! -e "$p4a_sig" ] || fail "P4-A signature: created data root"
+if grep -q 'HAPSIM-HAP-PREFLIGHT-OK' "$tmp/p4a-sig.out" "$tmp/p4a-sig-bare.out"; then
+    fail "P4-A signature: preflight ran before the signature refusal"
+fi
+
+echo "== P4-A --dry-run/--config-only still only preflight (no data root, no engine)"
+p4a_base=$tmp/p4a-flags
+p4a_marker=$p4a_base/ENGINE-EXECUTED
+mkdir -p "$p4a_base/host/bin" "$p4a_base/sysroot"
+cat >"$p4a_base/host/bin/hapsim_engine" <<ENGINE
+#!/bin/sh
+: >"$p4a_marker"
+exit 0
+ENGINE
+chmod 0755 "$p4a_base/host/bin/hapsim_engine"
+for mode in --dry-run --config-only; do
+    p4a_data=$p4a_base/data${mode#--}
+    out=$("$cli" run com.example.app --hap "$hap_dir/good-deflate.hap" "$mode" \
+        --data-root "$p4a_data" --host "$p4a_base/host" --sysroot "$p4a_base/sysroot" \
+        --engine "$p4a_base/host/bin/hapsim_engine" 2>"$tmp/p4a-flag.err") \
+        || { cat "$tmp/p4a-flag.err"; fail "P4-A $mode: preflight failed"; }
+    [ "$out" = "HAPSIM-HAP-PREFLIGHT-OK bundle=com.example.app module=entry ability=EntryAbility entry=module.json" ] \
+        || fail "P4-A $mode: unexpected text: $out"
+    [ ! -e "$p4a_data" ] || fail "P4-A $mode: created data root $p4a_data"
+done
+[ ! -e "$p4a_marker" ] || fail "P4-A --dry-run/--config-only executed the engine"
+# Preflight happens before profile resolution too: an unknown --profile cannot
+# change a successful preflight (no Plan is built).
+"$cli" run com.example.app --hap "$hap_dir/good-deflate.hap" --dry-run \
+    --profile definitely-not-a-profile --data-root "$p4a_base/data-noprofile" \
+    >"$tmp/p4a-noprofile.out" 2>"$tmp/p4a-noprofile.err" \
+    || { cat "$tmp/p4a-noprofile.err"; fail "P4-A: preflight loaded a profile"; }
+grep -q '^HAPSIM-HAP-PREFLIGHT-OK ' "$tmp/p4a-noprofile.out" \
+    || fail "P4-A: preflight did not run before profile resolution"
+[ ! -e "$p4a_base/data-noprofile" ] || fail "P4-A: profile path created a data root"
 
 # U4: prove the run left nothing at the old fixed paths; all fixtures lived
 # under the per-run mktemp trees and were removed by cleanup_u1/cleanup_s1r.

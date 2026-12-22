@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 hapsim-dscore = { workspace = true }
+hapsim-hap = { workspace = true }
 hapsim-launch = { workspace = true }
 hapsim-plan = { workspace = true }
 hapsim-profile = { workspace = true }

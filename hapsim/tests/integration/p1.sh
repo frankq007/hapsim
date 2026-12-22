@@ -697,22 +697,22 @@ expect_json_error unsupported "$cli" run com.example.app --dry-run --json --rend
 # shellcheck disable=SC2086
 expect_json_error usage "$cli" run com.example.app --dry-run --json --nope $common
 expect_json_error usage "$cli" frobnicate --json
-# HAP preflight is P4: --hap is rejected, and the top-level hint must not send
-# users to the rejected flag.
+# P4-A: --hap now preflights metadata (never installs).  A missing file is
+# hap-missing in both invocation forms, and neither creates the data root.
 set +e
 # shellcheck disable=SC2086
 "$cli" run com.example.app --dry-run --hap "$tmp/none.hap" $common >"$tmp/hap.txt" 2>&1
 hap_code=$?
 set -e
 [ "$hap_code" -eq 2 ] || fail "--hap: expected exit 2, got $hap_code"
-grep -q 'HAPSIM-UNIMPL hap-preflight' "$tmp/hap.txt" || fail "--hap did not print HAPSIM-UNIMPL"
+grep -q 'reason=hap-missing' "$tmp/hap.txt" || fail "--hap did not report hap-missing"
 set +e
 "$cli" "$tmp/none.hap" >"$tmp/hap-hint.txt" 2>&1
 hint_code=$?
 set -e
-[ "$hint_code" -eq 2 ] || fail "top-level .hap hint: expected exit 2, got $hint_code"
-grep -qF -- '--hap is rejected today' "$tmp/hap-hint.txt" \
-    || fail "top-level .hap hint still points at the rejected --hap flag"
+[ "$hint_code" -eq 2 ] || fail "top-level .hap preflight: expected exit 2, got $hint_code"
+grep -q 'reason=hap-missing' "$tmp/hap-hint.txt" \
+    || fail "top-level .hap preflight did not report hap-missing"
 
 echo "== failure reason / fd3 status"
 # Every hapsim_die path is a structured failure: conf error -> exit 2,

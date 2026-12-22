@@ -6,13 +6,16 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use hapsim_dscore::{Error, Result};
+use hapsim_dscore::{reason, Error, Result};
+use hapsim_hap::HapPreflight;
 use hapsim_launch::LaunchPaths;
 use hapsim_plan::{AudioBackend, Options, Plan, Renderer};
 use hapsim_profile::json::{self, Json};
 use hapsim_profile::{Profile, ProfileWarning, StickySource};
 
-const NOTE: &str = "P1-P3: plan + launcher.conf + engine exec + ArkVM bootstrap (53 fake SAs)";
+const NOTE: &str =
+    "P1-P3: plan + launcher.conf + engine exec + ArkVM bootstrap (53 fake SAs); \
+     P4-A: HAP preflight only (no install, no AppRunner)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -60,6 +63,11 @@ fn error_json(err: &Error) -> Json {
     // An unsafe fallback-derived engine target is rejected before exec, with
     // its reason token and the offending path (DESIGN §7.13).
     if let Error::EngineTargetRefused { path, reason, .. } = err {
+        error.insert("reason".to_string(), Json::Str((*reason).to_string()));
+        error.insert("path".to_string(), Json::Str(path.display().to_string()));
+    }
+    // A HAP refusal carries the same shape: code == reason, message, path.
+    if let Error::Hap { path, reason, .. } = err {
         error.insert("reason".to_string(), Json::Str((*reason).to_string()));
         error.insert("path".to_string(), Json::Str(path.display().to_string()));
     }
@@ -116,12 +124,7 @@ fn dispatch(args: &[String]) -> Result<u8> {
         Some(other) if other.starts_with('-') => {
             Err(Error::usage(format!("unknown option '{other}'")))
         }
-        Some(other) if other.ends_with(".hap") || Path::new(other).is_file() => Err(
-            Error::usage(format!(
-                "'hapsim {other}': HAP preflight/install lands in P4; \
-                 --hap is rejected today (exit 2)"
-            )),
-        ),
+        Some(other) if other.ends_with(".hap") || Path::new(other).is_file() => hap_cmd(&args),
         Some(other) => Err(Error::usage(format!(
             "unknown command '{other}' (supported: run, profiles, instances, path, completion, version, help)"
         ))),
@@ -131,9 +134,10 @@ fn dispatch(args: &[String]) -> Result<u8> {
 fn print_help() {
     println!(
         "\
-hapsim {} — run one HarmonyOS HAP on the host (P1-P3)
+hapsim {} — run one HarmonyOS HAP on the host (P1-P3 + P4-A)
 
 USAGE
+  hapsim <hap> [--json]             preflight metadata; never installs/runs
   hapsim run <bundleName> [options] [-- want-params]
   hapsim profiles [--names|NAME] [--json]
   hapsim instances [--json]
@@ -145,7 +149,9 @@ RUN OPTIONS
   --profile NAME|FILE   device profile (default phone; see `hapsim profiles --names`)
   --module NAME         entry module name (default entry)
   --ability NAME        entry UIAbility (default module mainElement)
-  --hap FILE            P4 only; rejected (exit 2) until HAP preflight exists
+  --hap FILE            preflight FILE (module.json/config.json) and stop; the
+                        positional bundleName must match the HAP.  Never
+                        installs, writes a data root or runs the engine
   --instance NAME       data sandbox ~/.hapsim/run/NAME
   --fresh               clear app data (data/app, data/storage, cache); a
                         failure lists deleted/remaining subtrees and exits
@@ -559,6 +565,90 @@ _hapsim "$@""#
 }
 
 // ---------------------------------------------------------------------------
+// HAP preflight (P4-A)
+
+fn signature_unimplemented() -> Error {
+    Error::unsupported(
+        "HAPSIM-UNIMPL hap-signature (--verify-signature is not implemented; \
+         hapsim performs no HAP signature verification, so the flag is rejected)",
+    )
+}
+
+/// `hapsim <hap> [--json]` / `hapsim <hap> --verify-signature`.
+fn hap_cmd(args: &[String]) -> Result<u8> {
+    let mut hap: Option<PathBuf> = None;
+    let mut as_json = false;
+    let mut verify_signature = false;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => as_json = true,
+            "--verify-signature" => verify_signature = true,
+            other if other.starts_with('-') => {
+                return Err(Error::usage(format!("hap: unknown option '{other}'")))
+            }
+            other if hap.is_none() => hap = Some(PathBuf::from(other)),
+            other => {
+                return Err(Error::usage(format!(
+                    "hap: unexpected argument '{other}' (file already set to '{}')",
+                    hap.as_ref().unwrap().display()
+                )))
+            }
+        }
+    }
+    // Signature verification stays rejected before any archive is read, in
+    // both invocation forms (DESIGN §5 Step 1 / §8).
+    if verify_signature {
+        return Err(signature_unimplemented());
+    }
+    let hap = hap.ok_or_else(|| Error::usage("hap: missing <file>"))?;
+    let preflight = hapsim_hap::preflight(&hap)?;
+    print_preflight(&preflight, as_json);
+    Ok(0)
+}
+
+/// The machine contract: one text line, or one JSON document with the same
+/// fields.  All values are already whitelisted, so the text line cannot be
+/// split by hostile metadata.
+fn print_preflight(preflight: &HapPreflight, as_json: bool) {
+    if as_json {
+        let mut hap = std::collections::BTreeMap::new();
+        hap.insert(
+            "bundleName".to_string(),
+            Json::Str(preflight.bundle_name.clone()),
+        );
+        hap.insert("module".to_string(), Json::Str(preflight.module_name.clone()));
+        hap.insert(
+            "ability".to_string(),
+            preflight
+                .ability
+                .clone()
+                .map(Json::Str)
+                .unwrap_or(Json::Null),
+        );
+        hap.insert(
+            "moduleType".to_string(),
+            Json::Str(preflight.module_type.clone()),
+        );
+        hap.insert(
+            "entry".to_string(),
+            Json::Str(preflight.entry.as_str().to_string()),
+        );
+        let mut root = std::collections::BTreeMap::new();
+        root.insert("hap".to_string(), Json::Obj(hap));
+        root.insert("preflight".to_string(), Json::Str("ok".to_string()));
+        println!("{}", json::to_string(&with_schema_version(Json::Obj(root))));
+        return;
+    }
+    println!(
+        "HAPSIM-HAP-PREFLIGHT-OK bundle={} module={} ability={} entry={}",
+        preflight.bundle_name,
+        preflight.module_name,
+        preflight.ability.as_deref().unwrap_or("-"),
+        preflight.entry.as_str()
+    );
+}
+
+// ---------------------------------------------------------------------------
 // run
 
 struct ParsedRun {
@@ -717,13 +807,9 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
         i += 1;
     }
 
-    // P1-P3 honesty checks: reject accepted-but-unimplemented flags instead of
-    // quietly changing or ignoring their value.
-    if parsed.hap.is_some() {
-        return Err(Error::unsupported(
-            "HAPSIM-UNIMPL hap-preflight (P4 installs HAPs; --hap is not supported in P1-P3)",
-        ));
-    }
+    // Accepted-but-unimplemented flags are rejected instead of quietly
+    // changing or ignoring their value.  `--hap` is no longer one of them:
+    // P4-A preflights the archive and stops before profiles/plan/exec.
     if parsed.renderer == Renderer::Gpu {
         return Err(Error::unsupported(
             "HAPSIM-UNIMPL renderer-gpu (P1-P3 uses the CPU Skia presenter; use --renderer software|auto)",
@@ -738,10 +824,7 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
     // hapsim does not check.  Reject it explicitly until verification exists
     // (DESIGN §5 Step 1 / §8).
     if parsed.verify_signature {
-        return Err(Error::unsupported(
-            "HAPSIM-UNIMPL hap-signature (--verify-signature is not implemented; \
-             hapsim performs no HAP signature verification, so the flag is rejected)",
-        ));
+        return Err(signature_unimplemented());
     }
     // There is no UI watchdog.  Exit 3 is a JSVM/runtime-init failure, kept
     // distinct from the config/usage exit 2 used for rejected flags.
@@ -759,6 +842,24 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
 
 fn run_cmd(args: &[String]) -> Result<u8> {
     let parsed = parse_run(args)?;
+    // P4-A: `--hap` means preflight only.  This runs before any profile
+    // resolution, path derivation, data-root check or write, so a refusal or
+    // a success leaves the filesystem untouched and never spawns the engine.
+    if let Some(hap) = &parsed.hap {
+        let preflight = hapsim_hap::preflight(hap)?;
+        if preflight.bundle_name != parsed.bundle {
+            return Err(Error::hap(
+                hap.clone(),
+                reason::HAP_BUNDLE_MISMATCH,
+                format!(
+                    "run bundle '{}' does not match HAP app.bundleName '{}'",
+                    parsed.bundle, preflight.bundle_name
+                ),
+            ));
+        }
+        print_preflight(&preflight, parsed.json);
+        return Ok(0);
+    }
     if !hapsim_profile::spec_is_path(&parsed.profile) {
         warn_skipped_profile_sources();
         warn_sticky_listing_sources(&hapsim_profile::sticky_listing_sources());

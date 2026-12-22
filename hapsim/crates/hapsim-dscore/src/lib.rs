@@ -45,6 +45,15 @@ pub enum Error {
         reason: &'static str,
         detail: String,
     },
+    /// HAP preflight refused the archive (P4-A).  `reason` is one of the
+    /// `hap-*` tokens in [`reason`]; it is also the JSON `code`, matching the
+    /// engine-target refusal.  Preflight never writes, so there is no partial
+    /// state to describe.
+    Hap {
+        path: PathBuf,
+        reason: &'static str,
+        detail: String,
+    },
 }
 
 impl Error {
@@ -112,6 +121,14 @@ impl Error {
         }
     }
 
+    pub fn hap(path: impl Into<PathBuf>, reason: &'static str, detail: impl Into<String>) -> Self {
+        Error::Hap {
+            path: path.into(),
+            reason,
+            detail: detail.into(),
+        }
+    }
+
     /// Stable machine-readable class for the `--json` error document.
     pub fn code(&self) -> &'static str {
         match self {
@@ -127,6 +144,9 @@ impl Error {
             // The engine-target refusal is machine-readable by its reason
             // token, exactly like the data-root rejection.
             Error::EngineTargetRefused { reason, .. } => reason,
+            // A HAP refusal is machine-readable by its `hap-*` token, the
+            // same contract as the engine-target refusal.
+            Error::Hap { reason, .. } => reason,
         }
     }
 
@@ -139,6 +159,7 @@ impl Error {
             Error::Unsupported(_) => 2,
             Error::DataRootNotDedicated { .. } => 2,
             Error::EngineTargetRefused { .. } => 2,
+            Error::Hap { .. } => 2,
             // The engine's own code is forwarded unchanged (DESIGN §7.13);
             // a failed --fresh exits 2.
             Error::FreshPartial { exit_code, .. } => *exit_code,
@@ -169,6 +190,15 @@ impl fmt::Display for Error {
             } => write!(
                 f,
                 "engine target {} cannot be executed: {detail} (reason={reason})",
+                path.display()
+            ),
+            Error::Hap {
+                path,
+                reason,
+                detail,
+            } => write!(
+                f,
+                "hap {}: {detail} (reason={reason})",
                 path.display()
             ),
         }
@@ -307,6 +337,41 @@ pub mod reason {
     /// file (directory, FIFO, socket, device).  Fail closed: only a real file
     /// may be exec'd as the engine.
     pub const ENGINE_NOT_REGULAR: &str = "engine-not-regular";
+
+    // ---- HAP preflight (P4-A) -------------------------------------------
+    /// The `--hap` file does not exist, cannot be read, or is not a regular
+    /// file.
+    pub const HAP_MISSING: &str = "hap-missing";
+    /// The file has no end-of-central-directory record: it is not a ZIP at
+    /// all.  Malformed ZIP structures and corrupt DEFLATE/CRC-32 are
+    /// [`HAP_ZIP_INVALID`] instead.
+    pub const HAP_NOT_ZIP: &str = "hap-not-zip";
+    /// Neither `module.json` nor `config.json` is present in the archive.
+    pub const HAP_ENTRY_MISSING: &str = "hap-entry-missing";
+    /// A resource limit was exceeded: the HAP file, central directory, entry
+    /// count, declared uncompressed total, or an inflate output (the 1 MiB
+    /// metadata cap included).
+    pub const HAP_ENTRY_TOO_LARGE: &str = "hap-entry-too-large";
+    /// An entry name escapes the archive root (absolute path, drive letter,
+    /// backslash, `.`/`..`, NUL, empty) or is a symbolic link.
+    pub const HAP_ZIP_UNSAFE: &str = "hap-zip-unsafe";
+    /// The ZIP uses a feature P4-A refuses: ZIP64, multi-disk, an encrypted
+    /// entry, or a compression method other than stored (0)/deflate (8).
+    pub const HAP_ZIP_UNSUPPORTED: &str = "hap-zip-unsupported";
+    /// The ZIP/DEFLATE structure is malformed (bad signature, truncation,
+    /// size mismatch, duplicate metadata entry) or the CRC-32 does not match.
+    pub const HAP_ZIP_INVALID: &str = "hap-zip-invalid";
+    /// `module.json`/`config.json` is not valid JSON or is not valid UTF-8.
+    pub const HAP_JSON_INVALID: &str = "hap-json-invalid";
+    /// A metadata value failed the `hapsim_plan::hap_meta` whitelist:
+    /// empty, too long, control character, bad first character, ...
+    pub const HAP_METADATA_INVALID: &str = "hap-metadata-invalid";
+    /// Both `module.json` (which wins) and `config.json` exist but name
+    /// different bundleNames.
+    pub const HAP_METADATA_MISMATCH: &str = "hap-metadata-mismatch";
+    /// The `run <bundleName>` positional argument does not match the HAP's
+    /// `app.bundleName`.
+    pub const HAP_BUNDLE_MISMATCH: &str = "hap-bundle-mismatch";
 }
 
 /// Why a candidate source was refused.  Every variant maps to exactly one

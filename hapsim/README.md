@@ -9,24 +9,27 @@ bootstrap 注册表共 53 项：**2 个手写 SA**（`ability_manager`=180、
 `bundle_manager`=401）加 **51 个空壳 stub**。手写 SA 是
 semantic/registry-local、不是 wire-compatible，真实 framework 要等 P5 的
 native shim；stub 只实现 `queryInterface` 与返回 UNIMPL 的 `call`。
-HAP 预检/安装、AbilityRuntime 与 ArkUI 页面仍属 P4+。各能力的实现/
-未实现/验证方式见下方“状态”表。
+**P4-A 的 HAP 预检**（ZIP/central directory/DEFLATE + `module.json`/
+`config.json` 元数据校验）已实现：它只做预检，不安装、不写 data root、
+不 exec。HAP 安装/AppRunner、AbilityRuntime 与 ArkUI 页面仍属 P4-B+。
+各能力的实现/未实现/验证方式见下方“状态”表。
 
 ## 目录：现在 vs 目标
 
 ```
-现在（P1–P3）                            目标（DESIGN §6）
+现在（P1–P3 + P4-A 预检）              目标（DESIGN §6）
 ─────────────────────────────────────   ─────────────────────────────────────
 DESIGN.md, README.md, docs/             docs/（使用、架构、能力边界）
 Cargo.toml                              Cargo.toml
 crates/hapsim-{dscore,profile,          crates/hapsim-{cli,run,plan,profile,
-  plan,launch,run,cli}/                   launch,dscore,...}/
+  plan,launch,run,cli,hap}/               launch,dscore,hap,...}/
 config/profiles/*.json                  config/profiles/*.json
 native/engine/{conf.c,launcher.c,       native/engine/（launcher、control、
   build.sh,build-ohos.sh}                 logbuf、presenter、runtime-shim）
 arkts/bootstrap/                        arkts/{bootstrap,fakesa,...}/
 spikes/{p0,p06}/                        tests/（fixture 与回归）
-tests/integration/{p1,p3,run-all}.sh    tests/integration/
+tests/integration/{p1,p3,p4,run-all}.sh tests/integration/
+tests/hap/*.hap（P4-A fixture）          tests/（fixture 与回归）
 schemas/                                schemas/
 tools/                                  tools/
 ```
@@ -41,8 +44,10 @@ tools/                                  tools/
 | [DESIGN.md](DESIGN.md) | 完整设计规格：目标、架构、引导链、模块、CLI、协议、阶段、风险、验证 |
 | [docs/RUNTIME-FROM-IMAGE.md](docs/RUNTIME-FROM-IMAGE.md) | 用 HarmonyOS 模拟器镜像的 so 作为运行时（P0/P0.5/P0.6 已验证） |
 | [tools/image/extract_sysroot.py](tools/image/extract_sysroot.py) | 从模拟器 ext2 镜像提取 sysroot / 解析 DT_NEEDED 闭包 |
-| [Cargo.toml](Cargo.toml) | workspace：`crates/hapsim-{dscore,profile,plan,launch,run,cli}` |
-| [crates/hapsim-cli/](crates/hapsim-cli/) | `hapsim` 命令：`run`、`profiles`、`instances`、`path`、`completion`、`version`（workspace 只有 `dscore/profile/plan/launch/run/cli` 六个 crate） |
+| [Cargo.toml](Cargo.toml) | workspace：`crates/hapsim-{dscore,profile,plan,launch,run,hap,cli}` |
+| [crates/hapsim-cli/](crates/hapsim-cli/) | `hapsim` 命令：`run`（含 P4-A `--hap` 预检）、`<hap>`、`profiles`、`instances`、`path`、`completion`、`version`（workspace 七个 crate） |
+| [crates/hapsim-hap/](crates/hapsim-hap/) | P4-A HAP 预检：零依赖 ZIP（central directory）+ DEFLATE（stored/fixed/dynamic）、路径/符号链接/大小上限、`module.json`/`config.json` 提取与 `hap_meta` 校验 |
+| [tests/hap/](tests/hap/) | P4-A 提交为二进制的 `.hap` fixture 与离线生成脚本 `make_fixtures.py`（测试运行不依赖 Python） |
 | [crates/hapsim-profile/](crates/hapsim-profile/) | profile JSON 解析/校验、参数派生 |
 | [crates/hapsim-plan/](crates/hapsim-plan/) | 启动计划：profile/instance/ability/want |
 | [crates/hapsim-launch/](crates/hapsim-launch/) | `launcher.conf` 生成与原子写入 |
@@ -71,7 +76,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 120 个：101 单元 + 19 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 158 个：139 单元 + 19 CLI 黑盒契约）+ `p1.sh` |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
 | OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并执行 bootstrap | 已实现（依赖本地镜像 sysroot） | `p3.sh` |
@@ -81,7 +86,8 @@ bootstrap，真实 HAP 不会被解析或安装。
 | GPU 渲染、宿主音频 | 未实现；`--renderer gpu` / `--audio host` exit 2（`HAPSIM-UNIMPL`） | `p1.sh` |
 | 退出码 1 | 已实现转发：bootstrap 执行期未捕获异常（`bootstrap-failed`），CLI 原样保留子进程退出码，不改号 | `cargo test`：`crates/hapsim-cli/tests/run_contract.rs` 的 `bootstrap_failure_exit_one_is_forwarded_verbatim`（fake engine）；production 路径是 `launcher.c` 的 `run_bootstrap` bootstrap-failed 分支，需 OHOS 构建/手工复现 |
 | 退出码 3 | 已实现：JSVM/运行时初始化失败（缺 JSNApi 符号、`CreateJSVM` 失败），是 exit 2 的诊断子码，agent 按“无法启动”处理；没有 Android 式 ANR | `p1.sh`（fake engine 断言 exit 3） |
-| HAP 预检/安装 | 未实现（P4）；`--hap` exit 2（`HAPSIM-UNIMPL`） | `p1.sh` |
+| HAP 预检（P4-A）：ZIP/central directory/自实现 DEFLATE，取 `module.json`/`config.json`，`hap_meta::validate_metadata` 已接线 | 已实现；只预检，不安装、不写 data root、不 exec、不校验签名 | `cargo test`（`hapsim-hap` 单测）+ `p4.sh`（16 个 fixture：两种压缩、FA/stage、缺条目、坏元数据、zip-slip/绝对路径/符号链接、超大/zip-bomb、非 ZIP、加密、bundle 不一致） |
+| HAP 安装 / AppRunner / 签名校验 | 未实现（P4-B+）；`--hap` 只预检 | — |
 | AbilityRuntime / ArkUI / 首帧 / dump-views / 输入 | 未实现（P5–P8）；只有 P0.6 的离屏绘制 spike 证据 | `spikes/p06/` |
 | native `libsamgr_proxy` / `libipc_single` 同 SONAME shim | 未实现（P5） | — |
 | CLI 并发拒绝 | 已实现：写 conf 前用非阻塞 `flock` 探测并持有 `.lock` 整个写路径（不看 `control.sock`）；`--fresh` 的删除在 engine 持锁后执行，`p1.sh` 用外部 `flock` 验证不会删除活实例的数据 | 见下 |
@@ -111,6 +117,11 @@ native/engine/selftest.sh          # 配置/实例/param/锁
 node arkts/bootstrap/selftest.js   # SA 表/占位 id/消息净化（run-all 已包含）
 tests/integration/p1.sh            # P1/P2 验收
 tests/integration/p3.sh            # 镜像 ArkVM + bootstrap
+tests/integration/p4.sh            # profile 信任边界 + P4-A HAP 预检
+
+# HAP 预检（只读元数据，不安装）
+cargo run -q -p hapsim-cli -- tests/hap/good-deflate.hap
+cargo run -q -p hapsim-cli -- run com.example.app --hap tests/hap/good-stored.hap --json
 
 # 生成并查看 launcher.conf
 cargo run -q -p hapsim-cli -- run com.example.app --config-only --profile phone
@@ -272,17 +283,14 @@ CLI 对尚未实现的选项选择“明确拒绝”，而不是悄悄忽略（�
 stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会创建实例
 目录或写 launcher.conf）：
 
-- `--hap FILE` → `HAPSIM-UNIMPL hap-preflight`；首参数直接给 `.hap` 时
-  提示 “HAP preflight/install lands in P4; --hap is rejected today
-  (exit 2)”，不再指向被拒绝的 `--hap` 命令形式；
 - `--renderer gpu` → `HAPSIM-UNIMPL renderer-gpu`；
 - `--audio host` → `HAPSIM-UNIMPL audio-host`；
 - `--verify-signature` → `HAPSIM-UNIMPL hap-signature`。HAP 签名至今
   **完全不校验**，所以该 flag 显式拒绝（exit 2，`--json` 下错误 code 为
   `unsupported`），绝不静默接受成 no-op；与其它合法选项组合也一样拒绝；
-- 多个 UNIMPL 选项同时出现时只报第一个，顺序固定为 `--hap` →
-  `--renderer gpu` → `--audio host` → `--verify-signature`；修正第一个后
-  重跑才会看到下一个；
+- 多个 UNIMPL 选项同时出现时只报第一个，顺序固定为 `--renderer gpu` →
+  `--audio host` → `--verify-signature`（`--hap` 已不再属于 UNIMPL，见
+  “HAP 预检（P4-A）”）；修正第一个后重跑才会看到下一个；
 - 不存在 UI 看门狗/ANR 选项：hapsim 是 OpenHarmony 运行时，不继承
   Android 的 ANR 语义。
 
@@ -292,14 +300,73 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
 解析成 `software`（`--dry-run`/`--json` 的 `renderer` 字段），conf 里写
 `const.hapsim.renderer=software`；不存在 GPU 路径。
 
+### HAP 预检（P4-A）
+
+`hapsim <hap> [--json]` 与 `hapsim run <bundleName> --hap FILE [--json]`
+只读取并校验 HAP 的元数据，然后结束。**不安装、不写 `bundle.json`/`data/*`、
+不生成 launcher.conf、不 exec engine，也不创建 `--data-root`**（预检在任何
+写入之前；`--dry-run`/`--config-only` 与 `--hap` 同用时输出同样的 OK 文档）。
+`run` 的位置参数 bundleName 必须等于 HAP 的 `app.bundleName`，否则
+`hap-bundle-mismatch`；`--verify-signature` 仍在读取 HAP 之前拒绝
+（`HAPSIM-UNIMPL hap-signature`，exit 2）。
+
+成功（stdout，字段顺序固定）：
+
+```
+HAPSIM-HAP-PREFLIGHT-OK bundle=<bundleName> module=<moduleName> ability=<name|-> entry=<module.json|config.json>
+```
+
+`--json`（字段按对象键排序输出）：
+
+```json
+{"schemaVersion": 1,
+ "hap": {"bundleName": "com.example.app", "module": "entry",
+          "ability": "EntryAbility", "moduleType": "entry",
+          "entry": "module.json"},
+ "preflight": "ok"}
+```
+
+`ability` 在没有 `mainElement`/`mainAbility` 时为 `null`。stage 模型读
+编译后的 `module.json`（源码形态是 `module.json5`），FA 模型读
+`config.json`；两者都在时 `module.json` 为准，且 config.json 的
+bundleName 不同即 `hap-metadata-mismatch`。FA 条目的 `moduleType` 为
+`"fa"`。
+
+拒绝（全部 exit 2；文本 stderr 带 `reason=<token>`，`--json` 的 `error`
+对象带 `code`（同 token）、`message`、`reason` 与 `path`）：
+
+| token | 触发 |
+|---|---|
+| `hap-missing` | 文件不存在/不可读/不是普通文件 |
+| `hap-not-zip` | 没有 EOCD，根本不是 ZIP |
+| `hap-entry-missing` | `module.json` 与 `config.json` 都不存在 |
+| `hap-entry-too-large` | 超过任一大小/资源上限（见下） |
+| `hap-zip-unsafe` | 空名、NUL、绝对路径/盘符、反斜杠、`.`/`..` 组件、符号链接条目 |
+| `hap-zip-unsupported` | ZIP64、多盘、加密条目、stored/deflate 以外的压缩方法 |
+| `hap-zip-invalid` | 结构损坏、截断、CRC-32 不符、重复的元数据条目 |
+| `hap-json-invalid` | 元数据不是合法 JSON/UTF-8 |
+| `hap-metadata-invalid` | 名称未通过 `hap_meta` 白名单（空、超 255 字节、控制字符/换行/空格等） |
+| `hap-metadata-mismatch` | module.json 与 config.json 的 bundleName 不同 |
+| `hap-bundle-mismatch` | `run <bundle>` 的位置参数与 HAP 不一致 |
+
+上限（全部有测试锁定）：HAP 文件 ≤ 64 MiB；条目数 ≤ 4096；central
+directory ≤ 4 MiB；`module.json`/`config.json` 各 ≤ 1 MiB 未压缩；
+声明的未压缩总量 ≤ 64 MiB。inflate 一旦超过声明大小或 1 MiB 立即失败
+（zip-bomb 不会解压到上限以上）。只读这两个条目，其余条目不读取。
+
+fixture 在 [tests/hap/](tests/hap/) 并以二进制提交；离线重新生成用
+`python3 tests/hap/make_fixtures.py`，测试运行本身不需要 Python。
+
 ### 信任边界（当前）
 
 - **HAP 签名**：不校验。`--verify-signature` 显式拒绝（见上），没有
   接受但忽略的路径。
 - **HAP 元数据**：`hapsim_plan::hap_meta::validate_metadata` 提供
   bundleName/module/ability 的白名单字符集、255 字节上限与控制字符/
-  换行/反斜杠/注入拒绝（单测固定）。P1–P3 不解析 HAP，**P4 的 HAP 预检
-  必须调用它**后才能把元数据写进 conf。
+  换行/反斜杠/注入拒绝（单测固定）。P4-A 的预检已对 bundleName、
+  module.name、mainElement/mainAbility 与全部 abilities[].name 逐项调用
+  这些 helper，并再调用一次聚合的 `validate_metadata`；P4-A 仍不把元数据
+  写进 conf（安装属于 P4-B+）。
 - **镜像与 so**：hapsim 的安装/启动路径**当前不校验** sysroot、host、so
   的 SHA；路径来源的可信度只做最低限度检查——从可执行文件布局推导的 pack
   根、`lib/hapsim` 嵌套层、`host/`/`sysroot/`/`host/bin/` 以及开发树根和
@@ -561,7 +628,7 @@ RenderService/EGL/GPU；`selftest.sh` 校验 PNG 尺寸、颜色与文字像素�
 空壳 `libsamgr_proxy`/`libipc_single` 原生 shim 仍未实现（符号面可枚举，
 465 个未定义符号）；P3 的 SA 注册表在 ArkTS 侧，供 bootstrap 自检。
 
-**P1–P3 自检通过（2026-12-21；docs at batch J commit，code/self-check at 5daf094 + 106d2a9 (batch K)）**。
+**P1–P3 自检通过（2026-12-21；docs at batch J commit，code/self-check at 5daf094 + 106d2a9 (batch K)）；P4-A 自检通过（2026-12-22）**。
 这里说的“通过”是自检脚本和单元测试层面，不等于产品能力已经完整：
 
 - **P1**：`--config-only` 生成 `launcher.conf`；`--dry-run` 输出完整计划
@@ -589,6 +656,13 @@ RenderService/EGL/GPU；`selftest.sh` 校验 PNG 尺寸、颜色与文字像素�
   与 fallback 表一致（缺失/多余分别报告），未设置时打印使用 fallback。
   `p3.sh` 需要本机已提取的镜像 sysroot 才会运行，否则 `run-all.sh` 打印
   `P3 integration SKIPPED`。
+- **P4-A**：`hapsim <hap>` 与 `run <bundle> --hap FILE` 只预检元数据：
+  零依赖 ZIP（EOCD/central directory）+ 自实现 DEFLATE（stored/fixed/
+  dynamic），拒绝 ZIP64/多盘/加密/未知压缩方法、路径逃逸/绝对路径/
+  符号链接条目与 zip-bomb，读取 `module.json`（优先）/`config.json` 后
+  对 bundle/module/main ability/abilities 逐项调用
+  `hap_meta::validate_metadata`。不安装、不写 data root、不 exec；
+  `p4.sh` 用 16 个提交的 fixture 断言文本/JSON 两面与「目录未创建」。
 
 `tests/integration/run-all.sh` 一条命令跑完：`cargo test`（数量见上）、
 engine selftest、bootstrap selftest（node 不存在时 exit 2）、P1/P2 与
@@ -598,11 +672,13 @@ engine selftest、bootstrap selftest（node 不存在时 exit 2）、P1/P2 与
 并以 **exit 2** 结束，**不会**打印 `HAPSIM-P1-P3-OK`；只有 P3 真跑过才
 打印 OK。本地确实要接受这个缺口时须显式设置 `HAPSIM_ALLOW_P3_SKIP=1`，
 此时仍只打印 SKIPPED 标记并以 exit 0 结束。Bootstrap 之外的
-HAP/Ability/ArkUI 行为没有任何集成测试，因为对应实现还不存在。
+HAP 安装/Ability/ArkUI 行为没有任何集成测试，因为对应实现还不存在；
+P4-A 的 HAP 元数据预检由 `p4.sh` 覆盖（不涉及安装/运行）。
 
 后续按 [DESIGN.md](DESIGN.md) §12：
 
-1. **P4**：HAP ZIP 预检（`module.json5`/`pack.info`/ABI）与安装布局；
+1. **P4**：P4-A（HAP ZIP 元数据预检）已完成；剩余是安装布局、
+   `bundle.json`、ABI/API 门禁与 AppRunner（P4-B+）；
 2. **P5**：AbilityRuntime/AbilityHost + native `libsamgr_proxy`/`libipc_single`
    同 SONAME shim，把 framework 调用转进 SA 表；
 3. **P6**：ArkUI `libace_compatible.z.so` + 离屏 surface，把真实页面
