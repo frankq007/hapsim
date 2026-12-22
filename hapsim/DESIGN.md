@@ -980,9 +980,10 @@ int hapsim_runtime_started(HapsimRuntimeResult);  /* bootstrapOnly 事实 */
 （更早的 `sysroot`/`native_modules`/`vm_options`/`jit`/`api_version`/
 `display`/`callbacks` 字段是目标形态；当前实现不消费它们。）
 
-`main_module`/`main_function` 在 P1–P3 只是从 conf 拷进结构体，
+`main_module`/`main_function` 在第 2 轮前的 P1–P3 只是从 conf 拷进结构体，
 `hapsim_runtime_start` 不读它们，而是用 `JSNApi::Execute` 跑整个
-`classpath_abc`（IIFE）。**P4 已实现**：`hapsim_runtime_start` 在
+`classpath_abc`（IIFE）；该 IIFE 路径已删除，P1–P3 现与 P4 走同一模块入口。
+**P4 已实现**：`hapsim_runtime_start` 在
 实例化 `classpath_abc` 后按这两个键定位模块与导出，并以配置里的
 `argv`/`argc` 构造单个 `string[]` 调用 `main`；导出不存在或不是函数时
 返回 `HAPSIM_RUNTIME_ENTRY_MISSING`（engine 映射为
@@ -2460,8 +2461,10 @@ warning（目录级 `file=null`）。只有“一个可读 profile 都没有”�
 4. 成功：`HAPSIM-BOOTSTRAP-OK` + fd 3 `reason=ok appStarted=false
    bootstrapOnly=true`（方案 A）；started 事件的 B/C 方案仅改
    `emit_bootstrap_success` 一处加文档/测试；
-5. 与 P1–P3 互不干扰：P1–P3 的 IIFE 路径保持现状，`HAPSIM-P1-P3-OK`
-   继续通过；P4 入口失败不改变 P1–P3 成功状态行的语义；
+5. 与 P1–P3 互不干扰：P1–P3 与 P4 走同一条模块入口路径（经
+   runtime-shim 调用 `Bootstrap.main(args)`，评估用 IIFE 入口已按裁决 12
+   删除）；验收标准是 P1–P3 不互相干扰——`HAPSIM-P1-P3-OK` 继续通过，
+   SA 注册表与状态行语义不变；
 6. host（`HAPSIM_NO_RUNTIME`）构建不解析入口、不伪造运行：
    `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub`、
    exit 2。

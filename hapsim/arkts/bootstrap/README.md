@@ -2,8 +2,9 @@
 
 The first ArkTS program `hapsim_engine` runs (P3).
 
-- `bootstrap.js` — plain JS (an IIFE, no exported `main`) compiled by SDK
-  `es2abc`; installs `globalThis.samgr` (SamgrHost), registers 53 entries,
+- `bootstrap.js` — plain JS compiled by SDK `es2abc` as an ES module
+  (`--module --merge-abc --record-name com/hapsim/Bootstrap`) exporting
+  `main(args)`; installs `globalThis.samgr` (SamgrHost), registers 53 entries,
   queries every one.  **2 are hand-written SAs**: `ability_manager` (real id
   180, descriptor `ohos.aafwk.AbilityManager`) and `bundle_manager` (401,
   `ohos.appexecfwk.BundleMgr`), with semantic method names that are
