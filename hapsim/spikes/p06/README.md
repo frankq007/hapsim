@@ -20,11 +20,12 @@
 | 目标 | 闭包 | `dlopen` | 说明 |
 |---|---|---|---|
 | `libruntime.z.so` | 112 文件 / 39 MB | **成功** | `RTLD_LAZY` 下加载，`InitSyscapModule`、`BundleMgrHelper::PreConnect` 等符号可解析 |
-| `libace_compatible.z.so` | 440 文件 / 284 MB | **成功** | 需提供 `GetHardwareModel`/`GetProductModel`（`LD_PRELOAD` 或可执行文件导出）；否则 `ark::ohos_device::GetHardwareModelString()` 对 NULL 取 `strlen` |
+| `libace_compatible.z.so` | 440 文件 / 284 MB | **成功** | 需提供 `GetHardwareModel`/`GetProductModel`（当时用 `LD_PRELOAD` 注入或由可执行文件导出；`LD_PRELOAD` 后来被否决为 shim 注入手段，见 DESIGN.md §18.1 第 10 项）；否则 `ark::ohos_device::GetHardwareModelString()` 对 NULL 取 `strlen` |
 
 ArkUI 构造器不再崩溃的前提就是这两个 param 钩子。`first-frame.c` 用
 `--export-dynamic` 直接导出；`spike.sh arkui` 构建 `hostshim.c` 成
-`out/hostshim.so` 并通过 `LD_PRELOAD` 注入。
+`out/hostshim.so`，当时通过 `LD_PRELOAD` 注入（历史做法；P5 的 shim 注入
+已定为 `LD_LIBRARY_PATH` 前置，见 DESIGN.md §18.1 第 10 项）。
 
 ## 同 SONAME shim 实验
 

@@ -141,7 +141,8 @@ vendor 条目；现在索引为 12,633 条。）
    （musl），不能用宿主 gcc/glibc；
 2. 解释器必须指向镜像里的 musl loader（编译时用
    `-Wl,--dynamic-linker=<sysroot>/system/lib/ld-musl-x86_64.so.1`），
-   运行时用镜像的设备库顺序设置 `LD_LIBRARY_PATH`。
+   运行时用镜像的设备库顺序设置 `LD_LIBRARY_PATH`（P5 起由 launch 在
+   最前面再前置 shim 目录，见 DESIGN.md §18.1 第 10 项）。
 
 `spikes/p0/` 是完整示例：
 
@@ -392,7 +393,8 @@ AbilityRuntime/ArkUI，因此真实 HAP 页面仍停在 P0.5 的记录执行阶�
 1. **先做 ELF 注入链**：`libruntime.z.so` → `libsamgr_proxy.z.so` /
    `libipc_single.z.so`，`libappkit_native.z.so` → `libabilityms.z.so` /
    `libapp_manager.z.so` 都是 native 直接调用，ArkTS 伪 SA 拦不住。
-   用同 SONAME shim 放在 `LD_LIBRARY_PATH` 前部或 `LD_PRELOAD`（P5 的前置）；
+   用同 SONAME shim，并在 exec 前把 shim 目录以 `LD_LIBRARY_PATH` 前置
+   注入（P5 的前置；见 DESIGN.md §18.1 第 10 项与 §7.3.2）；
 2. 接 ArkNativeEngine 等价初始化：注入 `console`/timer/`requireNapi`，
    让真实 HAP 的依赖模块也能求值（当前真实 HAP 因此以 exit 1 结束）；
 3. ✅ 已用 `RSRecordCmdUtils` + CPU Skia 拿到离屏首帧（`spikes/p06/`）；

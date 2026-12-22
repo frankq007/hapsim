@@ -263,15 +263,17 @@ ability_lib    = ${H}/lib64/platformsdk/libruntime.z.so
 bundle_lib     = ${H}/lib64/platformsdk/libappexecfwk_core.z.so
 window_lib     = ${H}/lib64/libwm.z.so
                  ${H}/lib64/librender_service_client.z.so
-samgr_lib      = ${H}/lib64/hapsim/libsamgr_proxy.z.so  # 同 SONAME shim
+samgr_lib      = ${H}/lib64/hapsim/shims/x86_64/libsamgr_proxy.z.so  # 同 SONAME shim
 
 instance_root = /home/<user>/.hapsim/run
 instance      = <name>
 
 env = OHOS_SYSROOT=${SYSROOT}
 # LD_LIBRARY_PATH 是 RUNTIME-FROM-IMAGE.md §2.1 的完整设备顺序（18 项，
-# 不含 ndk），由 hapsim-launch 整段写入；此处只示首尾。
-# env 条目只被 engine 打印，不会 setenv，调用方需自己设置。
+# 不含 ndk），由 hapsim-launch 在 exec 前整段写入；P5 起最前面再前置
+# shim 目录（见 §18.1 第 10 项、§7.3.2）；此处只示首尾。
+# env 条目只被 engine 打印，engine 自己不做 setenv；唯一注入点是 launch
+# 的 exec 之前。
 env = LD_LIBRARY_PATH=${H}/lib64:${H}/../vendor/lib64:...:${H}/lib64/module/ani
 env = HAPSIM_LOG_TAGS=*:w
 
@@ -313,7 +315,9 @@ trace_sa = off
    `conf_require`/`conf_count`/`conf_print` 处理并打印，engine **没有**
    任何 `setenv`/`putenv`。因此要区分两件事：**conf 里声明的顺序**
    （RUNTIME-FROM-IMAGE.md §2.1 的 18 项）与**运行时实际生效的搜索
-   路径**——后者仍由调用方设置 `LD_LIBRARY_PATH`（`p3.sh` 如此做）。
+   路径**——dev 里仍由调用方设置 `LD_LIBRARY_PATH`（`p3.sh` 如此做）；
+   P5 起由 `hapsim-launch` 在 exec 前注入（shim 目录前置，见 §7.3.2
+   与 §18.1 第 10 项）。
    `p3.sh` 的 libffrt host overlay 仅在 dev sysroot 缺少
    `lib64/libffrt.so` 时激活（把 `lib64/ndk/libffrt.so` 补到临时
    `lib64/`，并向 stderr 打印一行
@@ -370,13 +374,20 @@ JSVM/运行时初始化失败（见 §7.13）。
 - `libappexecfwk_base.z.so` / `libappexecfwk_core.z.so`（BundleManager）；
 - `libwm.z.so` / `librender_service_client.z.so`（窗口/渲染）；
 - `libsamgr_proxy.z.so` / `libipc_single.z.so`（**同 SONAME 的 native shim**，
-  返回本地 SA/IPC）。`LD_LIBRARY_PATH` 中 `hapsim/` 必须排在镜像目录之前。
+  返回本地 SA/IPC）。`LD_LIBRARY_PATH` 中 shim 目录必须排在镜像目录之前
+  （前置注入，见 §18.1 第 10 项）。
 
 注意：`libruntime.z.so` 直接依赖 `libsamgr_proxy.z.so`、`libipc_single.z.so`；
 `libappkit_native.z.so` 直接依赖 `libabilityms.z.so`、`libapp_manager.z.so`。
 这些调用发生在 native 层，纯 ArkTS 的 `com.hapsim.SamgrHost` 无法拦到。
-因此 shim 必须先于运行时注入：同名 SONAME 覆盖（放在 `LD_LIBRARY_PATH` 前部）、
-`LD_PRELOAD`，或构建期重新链接。P3/P5 的第一步就是这条 ELF 注入链。
+因此 shim 必须先于运行时注入。注入方式统一为 **`LD_LIBRARY_PATH` 前置**：
+`hapsim-launch` 在 exec engine 之前把 shim 目录
+（`<layer>/host/lib64/hapsim/shims/<arch>/`，即 `${H}/lib64/hapsim/shims/<arch>/`，
+见 §7.3.2）放到引擎进程 `LD_LIBRARY_PATH` 的最前面；动态链接器按
+**「shim 目录 → 镜像 RUNTIME-FROM-IMAGE.md §2.1 的 18 项顺序」**搜索，
+同名 SONAME 先命中 shim。注入只通过搜索顺序完成：不采用进程级符号
+预加载，也不重链 ELF（两方案已否决，理由见 §18.1 第 10 项）。P3/P5 的
+第一步就是这条注入链。
 
 engine 解析导出符号（`dlsym`）：
 `OHOS::ArkCompiler::JSNApi::CreateJsVM`、
@@ -578,9 +589,10 @@ hapsim/                                总大小目标 ≤ 900 MB
     │   │   # 51 组重复 basename，扁平打包会破坏 soname/符号链接语义。
     │   ├── lib64/hapsim/
     │   │   ├── libhap_runtime.so      runtime 初始化/NAPI 注册
-    │   │   ├── libsamgr_proxy.z.so    同 SONAME shim：本地 SA 注册
-    │   │   ├── libipc_single.z.so     同 SONAME shim：本地 IPC
     │   │   ├── libhapsim_props.so     param store
+    │   │   ├── shims/x86_64/          LD_LIBRARY_PATH 前置的 shim 目录（§7.3.2）
+    │   │   │   ├── libsamgr_proxy.z.so    同 SONAME shim：本地 SA 注册
+    │   │   │   └── libipc_single.z.so     同 SONAME shim：本地 IPC
     │   │   └── ndk/                   OHOS NDK 垫片
     │   │       ├── libc.so / libm.so / libdl.so / libpthread.so
     │   │       ├── libEGL.so / libGLESv3.so / libnative_window.so
@@ -904,6 +916,80 @@ release_type = "Beta"
 **结论：** 当前第一阶段（方案 0）直接使用模拟器镜像运行时，自身只写
 engine、native shim 与伪 SA 的薄层；Previewer/AbilitySimulator 保留为
 行为对照与差分测试的实现，不再作为“首要移植对象”或启动链的一环。
+
+#### 7.3.2 P5 native shim 注入（spike 设计）
+
+注入语义与 §5 Step 5、§18.1 第 10 项一致：**shim 目录 → 镜像
+RUNTIME-FROM-IMAGE.md §2.1 的 18 项顺序**，由 `hapsim-launch` 在 exec
+前前置。P5 spike 先只做 `libsamgr_proxy.z.so` / `libipc_single.z.so`
+两个同 SONAME shim。
+
+**shim 目录**：`<layer>/host/lib64/hapsim/shims/<arch>/`（安装布局里即
+`${H}/lib64/hapsim/shims/x86_64/`，见 §6.2）。`<layer>` 是实际带
+`host/` + `sysroot/` 的 pack 基路径，`<arch>` 取 engine 的目标 ABI（当前
+`x86_64`）。目录由 pack 提供、随 pack 只读发布；**不放进 `sysroot/`**，
+也不写进任何从镜像解出的 `system/lib64`、`vendor/lib64` 目录——那些目录
+属于镜像运行时，注入只改变搜索顺序，不改镜像内容。
+
+**与镜像顺序共存**：引擎进程的 `LD_LIBRARY_PATH` 只有一个，形如
+
+```
+<shim 目录>:<system/lib64>:<vendor/lib64>:...:platformsdk:priv-platformsdk:
+priv-module:module:...:llndk:chipset-sdk-sp:module/ani
+```
+
+即 shim 目录排最前，之后才是镜像的 `platformsdk` / `priv-platformsdk` /
+`priv-module` / `module` / `llndk` / `chipset-sdk-sp` / `module/ani`
+等 18 项（完整顺序的唯一规范仍是 RUNTIME-FROM-IMAGE.md §2.1），
+**不引入 `ndk`**。显式给了 `LD_LIBRARY_PATH` 的调用方（如 dev 的
+`p3.sh`）保留其顺序，launch 只在最前面加 shim 目录，不重排其余项。
+
+**SONAME 覆盖**：shim 以真实 SONAME 命名并写入同名 `DT_SONAME`；框架的
+`DT_NEEDED` 与 `dlopen("libsamgr_proxy.z.so")` 都由链接器按上面的顺序
+搜索，先命中 shim。shim 需要调真实实现时**不能**用裸 SONAME 再
+`dlopen`（会命中自己，形成自递归）：按镜像顺序**跳过 shim 目录**取第一
+个存在的真实文件，用**绝对路径** `dlopen(path, RTLD_LAZY | RTLD_LOCAL)`，
+再 `dlsym` 转发。不使用 `dlmopen`——运行时是 musl，没有可用的命名空间
+隔离；也不用 `RTLD_GLOBAL` 打开真实库，避免真实符号进入全局作用域、
+反过来压过 shim。
+
+**环境变量设置点**：只有 launch 的 exec 之前。engine 进程内 `setenv`
+不可行：musl loader 在 `main` 之前就读定了搜索路径，运行时再改无效
+（§18.1 第 3 项）。P1–P3 的 engine 也不做自 re-exec；即便将来 re-exec，
+仍由父进程（launch）设置 envp。
+
+**实例隔离**：shim 目录按实例解析（该实例所用 pack 层 + 目标 ABI），只
+写进这一次 spawn 的引擎 envp；不导出到全局、不写共享配置文件、不改
+`sysroot`。不同实例（或不同 pack 版本）各自得到自己的路径，互不继承。
+
+**可回退**：`HAPSIM_SHIM_MODE=off`（spike 开关，默认 `prepend`）时
+launch 不加前置，引擎按调用方/镜像的原顺序启动，行为与 P3 完全相同。
+回退只改环境字符串，不需要撤销任何 ELF 修改。
+
+**可观测**：engine 在解析 conf 之后、`dlopen` 之前向 stderr 打印一行
+生效顺序：`HAPSIM-LDPATH mode=prepend shim="<绝对路径>" order="<完整
+冒号分隔列表>"`；shim 第一次转发时打印
+`HAPSIM-SHIM-HIT soname=<name> caller=<engine|soname>`。两者都走 stderr，
+不进入控制面协议。
+
+**spike 验收**：
+
+1. 按前置顺序 `dlopen` `libruntime.z.so`（P0.6 闭包），
+   `HAPSIM-LDPATH` 的第一个分量必须是 shim 目录，否则 spike 脚本失败；
+2. 真实 framework 调用：`BundleMgrHelper::PreConnect`（P0.6 可解析）
+   在初始化路径上调用 `SystemAbilityManagerClient::GetInstance()` /
+   `IPCSkeleton::ResetCallingIdentity`——空 shim 实验里正是这两个符号
+   缺失或 SIGSEGV（RUNTIME-FROM-IMAGE.md §4.6）。P5 shim 实现这两个
+   入口并转发到 registry-local SA 后，应看到
+   `HAPSIM-SHIM-HIT soname=libsamgr_proxy.z.so`，且 §7.5.3 的 SA trace
+   （`--trace-sa`）出现 `saId=401`（bundle_manager）的 SendRequest
+   记录，即 framework 请求真的到达手写 SA；
+3. 失败行为：shim 缺符号 / 真实库绝对路径打不开 → 沿用既有 `symbols`
+   失败原因与 **exit 3**（JSVM/运行时初始化失败），不新增退出码；顺序行
+   缺失或首分量不对 → spike 脚本以非 0 失败。spike 成功时脚本 rc=0。
+
+P5 只做 samgr/ipc（以及 AbilityRuntime 初始化所需的符号子集）；param/
+hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
 
 ### 7.4 ArkTS 伪框架（hapsim-bootstrap.abc）
 
@@ -1941,7 +2027,7 @@ warning（目录级 `file=null`）。只有“一个可读 profile 都没有”�
 
 | 风险 | 影响 | 对策 |
 |---|---|---|
-| samgr/ipc 在 native 层被直接调用 | 纯 ArkTS 伪 SA 拦不住，P3/P5 失败 | 先做同 SONAME ELF shim（`libsamgr_proxy.z.so`/`libipc_single.z.so`），放在 `LD_LIBRARY_PATH` 前部或 `LD_PRELOAD` |
+| samgr/ipc 在 native 层被直接调用 | 纯 ArkTS 伪 SA 拦不住，P3/P5 失败 | 先做同 SONAME ELF shim（`libsamgr_proxy.z.so`/`libipc_single.z.so`），由 launch 在 exec 前把 shim 目录以 `LD_LIBRARY_PATH` 前置注入（§7.3.2、§18.1 第 10 项） |
 | ArkUI/AbilityRuntime 初始化未验证 | 首帧延期 | P0.6 已打通 `libace_compatible.z.so` dlopen + `RSRecordCmdUtils` 离屏 CPU 首帧；剩余风险是声明式页面的 `RunPage/FlushBuild/FlushLayout` 依赖 `UIContent`/窗口/伪 SA，留到 P1/P6 验证 |
 | 镜像 GLES 绑定模拟器设备 | GPU 渲染不可用 | `libdgles.z.so` 依赖 `/dev/teleport_express`；headless/WSL2 走 CPU Skia 录制回放，GPU/窗口仅作可选后端 |
 | abc/API 版本强绑定 | HAP 不能跨 SDK | `DIST` 固定 SDK；预检拒绝不匹配；bootstrap 与 sysroot 同版发布 |
@@ -2082,7 +2168,8 @@ com.hapsim.fixture/
 
 > 2026-12-22 owner 裁决关闭了本批两项：第 7 项（`data/param` 权限收敛）
 > 与第 9 项（`exitCode=0` + `runtime=unknown` 组合）。二者都是既定行为，
-> 已关闭，不再是开放项。
+> 已关闭，不再是开放项。第 10 项（P5 native shim 注入方式）也是同日
+> 裁决，追加在列表末尾。
 
 1. **参数优先级**：`system.para` → `hapsim.para` → conf `param` →
    `persist.para`，`persist.para` 通常最高；它只存用户显式设过的键，派生值
@@ -2139,6 +2226,19 @@ com.hapsim.fixture/
    `runtime=unknown` 只表示状态字段不可信，**不表示运行失败**；
    `appStarted`/`bootstrapOnly`/`failureReason` 在 `unknown` 时不可据以
    推断。代码按此实现，不改。
+10. **P5 native shim 注入方式**（owner 2026-12-22 裁决）：统一为
+    **`LD_LIBRARY_PATH` 前置**。`hapsim-launch` 在 exec engine 之前把
+    实例的 shim 目录（`<layer>/host/lib64/hapsim/shims/<arch>/`，见
+    §7.3.2）放到引擎进程 `LD_LIBRARY_PATH` 的最前面；动态链接器按
+    「shim 目录 → 镜像 `namespace.default.lib.paths` 的 18 项顺序」搜索，
+    同名 SONAME 先命中 shim，且不引入 ndk。理由：与镜像
+    `namespace.default.lib.paths` 的顺序模型一致（唯一可变注入点是搜索
+    路径）；不需要改 ELF 重链，也不需要额外的 dlopen 语义覆盖（按
+    SONAME 搜索本身就覆盖 dlopen）；可按实例覆盖，去掉前置即可回退。
+    放弃的备选：`LD_PRELOAD`（会强插到所有进程，且绕过按 SONAME 的
+    搜索语义，与镜像顺序模型冲突）；ELF 重链 / 改 RUNPATH（要改二进制、
+    随镜像版本失效、没有干净的回退路径）。二者已被否决，文档不再保留
+    「或 `LD_PRELOAD`」这类备选措辞。
 
 ### 18.2 仍未决
 
@@ -2148,7 +2248,9 @@ com.hapsim.fixture/
    同 SONAME native shim，把 registry-local 的手写 SA 接到真实调用路径。
 3. **env 尚未实际生效**：P5 接 native shim 之前，`launcher.conf` 的
    `env` 只是打印性输出，运行时搜索路径仍由调用方设置；待办是在 P5
-   （native shim/启动器）让声明的顺序真正生效。
+   （native shim/启动器）让声明的顺序真正生效。注入方式已定为
+   `LD_LIBRARY_PATH` 前置（§18.1 第 10 项），但「launch 在什么时点写入」
+   仍按 P5 计划实施，本项保持开放。
 4. **exit 2 是否拆分**：P4 有了 HAP 预检/安装失败等更多原因后重新评估
    （例如安装失败与无法启动是否分码）。
 5. **可选 JSNApi 符号是否升为必需**：P5 前裁决 `pending`/`enable`/
