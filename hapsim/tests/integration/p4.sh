@@ -1046,7 +1046,68 @@ if [ -e "$fwr_base/data-ow" ]; then
     ls -laR "$fwr_base/data-ow"
     fail "FWR 0757: refusal created the data root (check must precede every write)"
 fi
-# Restore the shared fixture mode the config-only case below describes.
+# The remaining shapes of the `!file_type.is_file()` branch are a directory
+# and a FIFO.  The symlink case below cannot reach that branch: it stops at the
+# earlier `is_symlink()` check, so without these two cases deleting the
+# non-regular branch goes unnoticed.  Same fixture and assertions as above;
+# only the target type differs.  The FIFO is never opened for reading, which
+# would block forever: the check must refuse it before any open.
+echo "== FWR engine target is a directory: refused before exec"
+rm -f "$fwr_engine" "$fwr_marker"
+mkdir "$fwr_engine"
+[ -d "$fwr_engine" ] || fail "FWR directory: fixture engine is not a directory"
+set +e
+env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT -u HAPSIM_ENGINE \
+    HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
+    "$fwr_pack/bin/hapsim" run com.example.app --headless --timeout 1 \
+    --instance fwr-dir --data-root "$fwr_base/data-dir" --profile phone \
+    >"$tmp/fwr-dir.out" 2>"$tmp/fwr-dir.err"
+fwr_dir_code=$?
+set -e
+[ "$fwr_dir_code" -eq 2 ] \
+    || { cat "$tmp/fwr-dir.out" "$tmp/fwr-dir.err"; fail "FWR directory: expected exit 2, got $fwr_dir_code"; }
+if [ -e "$fwr_marker" ]; then
+    fail "FWR directory: the engine path was executed"
+fi
+grep -q "engine target $fwr_engine cannot be executed: it is a directory" "$tmp/fwr-dir.err" \
+    || { cat "$tmp/fwr-dir.err"; fail "FWR directory: no directory evidence for the refused engine"; }
+grep -q 'reason=engine-not-regular' "$tmp/fwr-dir.err" \
+    || { cat "$tmp/fwr-dir.err"; fail "FWR directory: no engine-not-regular reason"; }
+if [ -e "$fwr_base/data-dir" ]; then
+    ls -laR "$fwr_base/data-dir"
+    fail "FWR directory: refusal created the data root (check must precede every write)"
+fi
+
+echo "== FWR engine target is a FIFO: refused before exec"
+rmdir "$fwr_engine"
+mkfifo "$fwr_engine"
+[ -p "$fwr_engine" ] || fail "FWR FIFO: fixture engine is not a FIFO"
+set +e
+env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT -u HAPSIM_ENGINE \
+    HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
+    "$fwr_pack/bin/hapsim" run com.example.app --headless --timeout 1 \
+    --instance fwr-fifo --data-root "$fwr_base/data-fifo" --profile phone \
+    >"$tmp/fwr-fifo.out" 2>"$tmp/fwr-fifo.err"
+fwr_fifo_code=$?
+set -e
+[ "$fwr_fifo_code" -eq 2 ] \
+    || { cat "$tmp/fwr-fifo.out" "$tmp/fwr-fifo.err"; fail "FWR FIFO: expected exit 2, got $fwr_fifo_code"; }
+grep -q "engine target $fwr_engine cannot be executed: it is not a regular file" "$tmp/fwr-fifo.err" \
+    || { cat "$tmp/fwr-fifo.err"; fail "FWR FIFO: no non-regular evidence for the refused engine"; }
+grep -q 'reason=engine-not-regular' "$tmp/fwr-fifo.err" \
+    || { cat "$tmp/fwr-fifo.err"; fail "FWR FIFO: no engine-not-regular reason"; }
+if [ -e "$fwr_base/data-fifo" ]; then
+    ls -laR "$fwr_base/data-fifo"
+    fail "FWR FIFO: refusal created the data root (check must precede every write)"
+fi
+
+# Restore the shared 0777 script engine the config-only case below describes.
+rm -f "$fwr_engine"
+cat >"$fwr_engine" <<EOF
+#!/bin/sh
+: >"$fwr_marker"
+exit 0
+EOF
 chmod 0777 "$fwr_engine"
 
 echo "== FWR config-only ignores the engine file mode (never execs)"
