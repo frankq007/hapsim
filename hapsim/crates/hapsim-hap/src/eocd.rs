@@ -175,6 +175,11 @@ pub(crate) fn scan_limits(data: &[u8]) -> Result<ScanLimits, ScanError> {
 /// declared count in both directions.  Never use `count * 46 == cd_size`:
 /// extra/comment fields make that false for legitimate archives.
 ///
+/// The 4 MiB limit is applied to the span actually walked (`eocd - start`),
+/// not to the EOCD's declared `cd_size`: the declaration is unverified and an
+/// archive can under-report it while still carrying a directory that the
+/// crate parses and this walk examines.
+///
 /// A single central-directory digital-signature record (`0x05054b50` + u16
 /// length) may follow the last header; it is accepted only when it ends
 /// exactly at the EOCD.  Any other trailing bytes are refused.
@@ -199,23 +204,30 @@ pub(crate) fn walk_central_directory(
             "central directory starts after the EOCD record",
         ));
     }
+    // Resource limit on what is actually walked.  This must stay after the
+    // `start > eocd` check: the subtraction is only safe once start <= eocd.
+    let span = eocd - start;
+    if span > MAX_CENTRAL_DIR_BYTES as usize {
+        return Err(ScanError::new(
+            Problem::TooLarge,
+            format!(
+                "central directory spans {span} bytes from offset {start} to the EOCD at {eocd}, over the {MAX_CENTRAL_DIR_BYTES}-byte limit"
+            ),
+        ));
+    }
     let mut real = 0usize;
     let mut pos = start;
     while pos < eocd {
         if read_u32(data, pos).ok() == Some(SIG_DIGITAL_SIGNATURE) {
-            let fixed_end = pos.checked_add(6).ok_or_else(|| {
-                ScanError::new(Problem::Invalid, "digital signature offset overflow")
-            })?;
-            if fixed_end > eocd {
-                return Err(ScanError::new(
-                    Problem::Invalid,
-                    "truncated central directory digital signature",
-                ));
-            }
+            // A signature that runs past the EOCD also fails `end != eocd`
+            // below, so no separate `fixed end > eocd` branch is needed.
             let len = read_u16(data, pos + 4)? as usize;
-            let end = fixed_end.checked_add(len).ok_or_else(|| {
-                ScanError::new(Problem::Invalid, "digital signature length overflow")
-            })?;
+            let end = pos
+                .checked_add(6)
+                .and_then(|end| end.checked_add(len))
+                .ok_or_else(|| {
+                    ScanError::new(Problem::Invalid, "digital signature length overflow")
+                })?;
             if end != eocd {
                 return Err(ScanError::new(
                     Problem::Invalid,
@@ -498,6 +510,30 @@ mod tests {
         assert_eq!(err.problem, Problem::Invalid);
         assert!(err.detail.contains("declares 1"), "{}", err.detail);
         assert!(err.detail.contains("contains 2"), "{}", err.detail);
+    }
+
+    #[test]
+    fn rejects_a_walked_span_over_the_central_directory_limit() {
+        // 4096 records of 46 + 1024 bytes = 4,382,720 bytes, just over 4 MiB.
+        // The EOCD lies about cd_size (46) so only the walked span can catch
+        // it; the entry count itself is at the allowed maximum.
+        let record = central_record(&"x".repeat(1024));
+        let mut cd = Vec::with_capacity(record.len() * MAX_ENTRIES);
+        for _ in 0..MAX_ENTRIES {
+            cd.extend_from_slice(&record);
+        }
+        assert!(cd.len() > MAX_CENTRAL_DIR_BYTES as usize);
+        let data = finish(cd, MAX_ENTRIES as u16, 46);
+        let limits = scan_limits(&data).unwrap();
+        assert_eq!(limits.declared_entries, MAX_ENTRIES);
+        let err =
+            walk_central_directory(&data, 0, limits.eocd, limits.declared_entries).unwrap_err();
+        assert_eq!(err.problem, Problem::TooLarge);
+        assert!(
+            err.detail.contains(&MAX_CENTRAL_DIR_BYTES.to_string()),
+            "{}",
+            err.detail
+        );
     }
 
     #[test]

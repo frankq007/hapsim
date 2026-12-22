@@ -159,6 +159,61 @@ def patch_eocd_cd_size(data, entries, cd_size):
     return bytes(out)
 
 
+def big_central_directory(entries, name_len, cd_size_claim):
+    """Central directory just over the 4 MiB limit, with one shared local header.
+
+    Every central record points at local offset 0 and declares no data, so the
+    long names appear only once (in the central directory).  `cd_size_claim`
+    is written into the EOCD verbatim so the fixture can under-report the
+    directory size.
+    """
+    local_name = b"a"
+    local = struct.pack(
+        "<IHHHHHIIIHH",
+        SIG_LOCAL,
+        VERSION_NEEDED,
+        0,
+        METHOD_STORED,
+        0,
+        0,
+        0,
+        0,
+        0,
+        len(local_name),
+        0,
+    ) + local_name
+    central = bytearray()
+    for index in range(entries):
+        prefix = b"d%04d" % index
+        name = prefix + b"x" * (name_len - len(prefix))
+        central += struct.pack(
+            "<IHHHHHHIIIHHHHHII",
+            SIG_CENTRAL,
+            VERSION_MADE_BY,
+            VERSION_NEEDED,
+            0,
+            METHOD_STORED,
+            0,
+            0,
+            0,
+            0,
+            0,
+            len(name),
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        )
+        central += name
+    out = local + central
+    out += struct.pack(
+        "<IHHHHIIH", SIG_EOCD, 0, 0, entries, entries, cd_size_claim, len(local), 0
+    )
+    return bytes(out)
+
+
 def first_central_record_length(data):
     """Length of the first central-directory record (header + fields)."""
     pos = data.find(struct.pack("<I", SIG_CENTRAL))
@@ -274,6 +329,13 @@ def main():
           zip_bytes([entry("module.json", good)]
                     + [entry("d%04d" % index, b"", METHOD_STORED)
                        for index in range(4096)]))
+
+    # 5e: 4096 central records of 46 + 984 bytes = 4,218,880 bytes, just over
+    # the 4 MiB central-directory limit, while the EOCD claims cd_size=46.
+    # Only the span actually walked can enforce the limit; the declared size
+    # cannot.  The local headers are shared (one tiny header at offset 0), so
+    # the fixture is ~4.0 MiB rather than twice that.
+    write("big-cd-lie.hap", big_central_directory(4096, 984, 46))
 
     # 8: size limits.  huge-entry declares 2 MiB (> 1 MiB metadata cap);
     # zip-bomb lies (declares 1 KiB) but inflates to 2 MiB, so the inflater

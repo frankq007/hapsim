@@ -205,10 +205,14 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
   `entries_disk`/`entries_total`，少报与多报都 `hap-zip-invalid`。
   不使用 EOCD 的 `cd_size` 作为遍历终点（同源未验证字段，缩短即可隐藏
   尾部记录），也不使用未重定位的 `cd_offset`（前置字节会导致起点落在
-  文件数据里）。条目之后允许一条恰好结束于 EOCD 的
-  central-directory digital signature record，其余多余字节拒绝。
-  `lib.rs` 里 `ZipArchive::len()` 的二次核对是冗余防御：不一致已被遍历
-  拒绝，行为测试无法单独命中，由代码审查确认。
+  文件数据里）。4 MiB central directory 上限按**实际遍历区间**
+  `eocd - start` 判定（`hap-entry-too-large`），而不是只信 EOCD 的
+  `cd_size`：谎报小值不能绕过 crate 实际解析/遍历的资源上限。条目之后
+  允许一条恰好结束于 EOCD 的 central-directory digital signature record，
+  其余多余字节拒绝。前置数据归档仅支持相对 `cd_offset` 写法（crate 会按
+  archive offset 重定位）；绝对偏移 + 前置字节会被 crate 拒绝，这不是本
+  实现的回归。`lib.rs` 里 `ZipArchive::len()` 的二次核对是冗余防御：
+  不一致已被遍历拒绝，行为测试无法单独命中，由代码审查确认。
 - **元数据**：构建后的 HAP 携带编译后的 `module.json`（**`module.json5`
   是源码形态**；P4-A 不解析 JSON5/源码，也不读 `pack.info`）。stage 模型
   取 `app.bundleName`、`module.name`、`module.abilities[].name`、
