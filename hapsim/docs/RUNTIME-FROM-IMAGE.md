@@ -273,7 +273,7 @@ entry->IsFunction(vm)                            # 成员调用 rdi=this、rsi=v
 ArrayRef::New(vm, argc)                          # 先建数组
 for i in argv: StringRef::NewFromUtf8(vm, argv[i], -1)
                ArrayRef::SetValueAt(vm, array, i, str)
-FunctionRef::Call(vm, entry, entry, {array}, 1, false)  # 单个 string[]，isNew=false
+entry->Call(vm, entry, {array}, 1, false)        # 成员调用：this=entry、thisObj=entry、argv={array}、argc=1、isNew=false
 HasPendingException(vm)                          # 缺失 -> unverified
 ```
 

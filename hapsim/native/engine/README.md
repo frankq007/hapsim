@@ -183,8 +183,9 @@ the real ArkVM symbol names and arity are pinned by `nm -D` plus disassembly
 (see `docs/RUNTIME-FROM-IMAGE.md` §4.7), which the fake cannot replace.
 
 `--ability` is taken from engine argv only; there is no fallback to the
-`ability` key in launcher.conf.  The CLI always passes it, so the product path
-is unaffected; a hand-written conf without `--ability` omits the pair.
+`ability` key in launcher.conf.  The CLI passes the pair only when `--ability`
+is given; without it the pair is omitted, so a run without `--ability` behaves
+like a hand-written conf.
 
 Result mapping:
 

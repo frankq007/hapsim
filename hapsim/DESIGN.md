@@ -1763,7 +1763,7 @@ hook 走同一个出口），并且不会发 READY。`appStarted`/`bootstrapOnly
 | appStarted | bootstrapOnly | 含义 |
 |---|---|---|
 | false | false | 什么都没启动：conf/usage/lock/socket 错误、abc 预检失败、`bootstrap-entry-missing`、host stub |
-| false | true | 只跑了 bootstrap：P1–P3 的 `reason=ok`（已验证成功）或 `reason=bootstrap-unverified`（缺 `pending`，显式降级），以及 P4 成功跑完 `main`；bootstrap 内未捕获异常为 exit 1 |
+| false | true | 只跑了 bootstrap：P1–P3 的 `reason=ok`（已验证成功）或 `reason=bootstrap-unverified`（缺 `pending`，显式降级），以及 P4 成功跑完 `main`；`main(args)` 调用期未捕获异常且导出仍可解析为 exit 1（模块顶层 throw 归 `bootstrap-entry-missing`，见下行） |
 | true | false | 应用真正启动（P4+） |
 | true | true | 矛盾；CLI 归一化为 `runtime=unknown`、两个布尔均 false |
 
@@ -1795,8 +1795,8 @@ P1–P3 已实现）：
 | `symbols` | 3 | ArkVM 缺 JSNApi 符号。**P4 起**（`native/runtime-shim`）必需 8 个：`CreateJSVM`、`ExecuteModuleBufferSecure`、`GetExportObjectFromOhmUrl`、`JSValueRef::IsFunction`、`StringRef::NewFromUtf8`、`ArrayRef::New`、`ArrayRef::SetValueAt`、`FunctionRef::Call`；缺任一即 exit 3。可选 5 个：`HasPendingException`、`EnableUserUncaughtErrorHandler`、`PrintExceptionInfo`、`GetAndClearUncaughtException`、`DestroyJSVM`，缺任一都在 stderr 发 `HAPSIM-WARN bootstrap-symbol-missing symbol=<name> <consequence>`（每个符号一行），不写 stdout。**可选 ≠ 可以假绿**：`ExecuteModuleBufferSecure` 返回的 bool 只表示 executor 是否报告失败，不能替代 `HasPendingException` 判定未捕获异常，也不提供异常详情。因此 `pending` 缺失时引擎无法证明 bootstrap 成功：即使调用正常返回，也不打印 `HAPSIM-BOOTSTRAP-OK`、不写 `reason=ok`，改报 `bootstrap-unverified`（见下行；exit 0）。`enable`（只注册用户未捕获错误处理器）、`print_ex`/`clear_ex`（只影响失败后的详情与清理）、`destroy`（只影响清理）缺失不改变成功判定，只保留 WARN |
 | `bootstrap-unverified` | 0 | bootstrap 已执行但成功不可证明：`pending`（`HasPendingException`）缺失，引擎不能排除未捕获异常。stdout 仍有 `HAPSIM-ENGINE-READY`，但**没有** `HAPSIM-BOOTSTRAP-OK`；fd 3 终态为 `appStarted=false bootstrapOnly=true reason=bootstrap-unverified`。**exit 0 只表示进程正常结束，不表示 bootstrap 成功**；CLI 把它带进 `failureReason`（非 `ok`/`config-check`），agent 必须读该字段 |
 | `jsvm-create` | 3 | `CreateJSVM` 返回空 |
-| `bootstrap-failed` | 1 | bootstrap 执行期未捕获异常（P4 起含 `main(args)` 调用期） |
-| `bootstrap-entry-missing` | 2 | **P4 起**：`main_module`/`main_function` 指向的模块或导出不存在，或导出不是函数；`bootstrapOnly=false`。P1–P3 不解析这两个键的指向，因此不会产生该 token。**真镜像限制**：`GetExportObjectFromOhmUrl` 对缺失具名导出会回退到默认/首个导出（实测 `main_function=main` 缺失时执行了 `other` 并报 `reason=ok`），所以该 token 只能由 fake VM 验收，`p3.sh` 只验证正常入口。**模块求值失败**（顶层 throw：Execute false + pending + 导出不可解析）与缺 record 在现有符号上不可区分，按先解析入口的优先级同样归此 token（exit 2、`bootstrapOnly=false`）；只有导出仍可解析而 Execute 返回失败才是 `bootstrap-failed` |
+| `bootstrap-failed` | 1 | `main(args)` 调用期未捕获异常且导出仍可解析（P4 起；模块顶层 throw 归 `bootstrap-entry-missing`，见下行） |
+| `bootstrap-entry-missing` | 2 | **P4 起**：`main_module`/`main_function` 指向的模块或导出不存在，或导出不是函数；`bootstrapOnly=false`。P1–P3 与 P4 走同一入口；正常 P3 conf 有有效入口，因此正常验收不会产生该 token（entry-missing 由 fake VM 验收）。**真镜像限制**：`GetExportObjectFromOhmUrl` 对缺失具名导出会回退到默认/首个导出（实测 `main_function=main` 缺失时执行了 `other` 并报 `reason=ok`），所以该 token 只能由 fake VM 验收，`p3.sh` 只验证正常入口。**模块求值失败**（顶层 throw：Execute false + pending + 导出不可解析）与缺 record 在现有符号上不可区分，按先解析入口的优先级同样归此 token（exit 2、`bootstrapOnly=false`）；只有导出仍可解析而 Execute 返回失败才是 `bootstrap-failed` |
 | `runtime-stub` | 2 | host 构建无运行时 |
 | `internal-error` | 2 | OOM、getcwd、mkdir/chmod/unlink/lstat/opendir/rmdir/truncate/write、意外 flock 等内部失败 |
 
@@ -1895,7 +1895,7 @@ engine 行与 CLI 行两类。engine 行是：
 `HAPSIM-ENGINE-CONFIG-OK`（`--check`，stdout）、
 `HAPSIM-ENGINE-PARAM key=value`（`--check`，stderr）、
 `HAPSIM-ENGINE-READY` 或 `HAPSIM-ENGINE-START-FAILED`、
-`HAPSIM-BOOTSTRAP-OK`、`HAPSIM-SA-HANDWRITTEN-OK`、
+`HAPSIM-BOOTSTRAP-OK`、`HAPSIM-SA-REGISTRY-OK`、`HAPSIM-SA-HANDWRITTEN-OK`、
 `HAPSIM-SA-STUB-OK`、`HAPSIM-SA-CAPS`、`HAPSIM-SA-QUERY-OK`、
 `HAPSIM-BOOTSTRAP-DONE`。CLI 还会向 stderr 打印
 `HAPSIM-WARN option-inert headless|window`，以及在 engine 状态（fd 3 状态行
@@ -2744,7 +2744,7 @@ com.hapsim.fixture/
     调用真正的 `main` 入口，启动参数以字符串数组 argv 传入（Step 6）。
     理由：与真实应用入口一致（框架最终也走 `main`）；argv 可测，可逐元素
     断言顺序与内容；避免 IIFE 包装层把“执行文件”与“调用入口”混为一谈
-    造成语义漂移。代价：P1–P3 的 `bootstrap.js` 是 IIFE，P4 需要把包装
+    造成语义漂移。代价：P1–P3 的 `bootstrap.js` 曾是 IIFE，P4 需要把包装
     重写成导出 `main(args)` 的模块；该改写与 `--merge-abc` 记录名
     `com/hapsim/Bootstrap` 已随第 2 轮完成，IIFE 路径已删除。
 12. **schemas 不作为契约**（owner 2026-12-22 裁决）：`schemas/*.json` 降级为
