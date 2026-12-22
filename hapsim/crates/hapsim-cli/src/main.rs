@@ -9,13 +9,14 @@ use std::process::ExitCode;
 use hapsim_dscore::{reason, Error, Result};
 use hapsim_hap::HapPreflight;
 use hapsim_launch::LaunchPaths;
-use hapsim_plan::{AudioBackend, Options, Plan, Renderer};
+use hapsim_plan::{hap_meta, AudioBackend, InstallRequest, Options, Plan, Renderer};
 use hapsim_profile::json::{self, Json};
 use hapsim_profile::{Profile, ProfileWarning, StickySource};
 
 const NOTE: &str =
     "P1-P3: plan + launcher.conf + engine exec + ArkVM bootstrap (53 fake SAs); \
-     P4-A: HAP preflight only (no install, no AppRunner)";
+     P4-A: HAP preflight; P4-B: atomic bundle install into data/bundles \
+     (engine Bootstrap.main and appStarted remain round 2)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -68,6 +69,11 @@ fn error_json(err: &Error) -> Json {
     }
     // A HAP refusal carries the same shape: code == reason, message, path.
     if let Error::Hap { path, reason, .. } = err {
+        error.insert("reason".to_string(), Json::Str((*reason).to_string()));
+        error.insert("path".to_string(), Json::Str(path.display().to_string()));
+    }
+    // An install refusal uses the same shape with an `install-*` reason.
+    if let Error::Install { path, reason, .. } = err {
         error.insert("reason".to_string(), Json::Str((*reason).to_string()));
         error.insert("path".to_string(), Json::Str(path.display().to_string()));
     }
@@ -134,7 +140,7 @@ fn dispatch(args: &[String]) -> Result<u8> {
 fn print_help() {
     println!(
         "\
-hapsim {} — run one HarmonyOS HAP on the host (P1-P3 + P4-A)
+hapsim {} — run one HarmonyOS HAP on the host (P1-P3 + P4-A + P4-B)
 
 USAGE
   hapsim <hap> [--json]             preflight metadata; never installs/runs
@@ -149,9 +155,11 @@ RUN OPTIONS
   --profile NAME|FILE   device profile (default phone; see `hapsim profiles --names`)
   --module NAME         entry module name (default entry)
   --ability NAME        entry UIAbility (default module mainElement)
-  --hap FILE            preflight FILE (module.json/config.json) and stop; the
-                        positional bundleName must match the HAP.  Never
-                        installs, writes a data root or runs the engine
+  --hap FILE            preflight FILE; the positional bundleName must match
+                        the HAP.  A real run installs it atomically under
+                        <data-root>/data/bundles/<bundle>/<versionName> and
+                        then launches.  With --dry-run/--config-only it only
+                        preflights: no install, no data root, no writes
   --instance NAME       data sandbox ~/.hapsim/run/NAME
   --fresh               clear app data (data/app, data/storage, cache); a
                         failure lists deleted/remaining subtrees and exits
@@ -842,10 +850,12 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
 
 fn run_cmd(args: &[String]) -> Result<u8> {
     let parsed = parse_run(args)?;
-    // P4-A: `--hap` means preflight only.  This runs before any profile
-    // resolution, path derivation, data-root check or write, so a refusal or
-    // a success leaves the filesystem untouched and never spawns the engine.
-    if let Some(hap) = &parsed.hap {
+    // P4-A: `--hap` always starts with preflight, before any profile
+    // resolution, path derivation, data-root check or write.  With
+    // `--dry-run`/`--config-only` that is the whole command; a real run
+    // continues to P4-B's install below.
+    let preflight_only = parsed.dry_run || parsed.config_only;
+    let install = if let Some(hap) = &parsed.hap {
         let preflight = hapsim_hap::preflight(hap)?;
         if preflight.bundle_name != parsed.bundle {
             return Err(Error::hap(
@@ -857,9 +867,44 @@ fn run_cmd(args: &[String]) -> Result<u8> {
                 ),
             ));
         }
-        print_preflight(&preflight, parsed.json);
-        return Ok(0);
-    }
+        if preflight_only {
+            print_preflight(&preflight, parsed.json);
+            return Ok(0);
+        }
+        // P4-B refusals that need no data root, profile or lock are decided
+        // here, while nothing has been written.  The installer re-validates
+        // from its own single read.
+        let version = match preflight.version_name.as_deref() {
+            Some(version) => version,
+            None => {
+                return Err(Error::install(
+                    hap,
+                    reason::INSTALL_VERSION_MISSING,
+                    "app.versionName is missing, so no install directory can be named",
+                ))
+            }
+        };
+        hap_meta::validate_version_name(version).map_err(|err| {
+            Error::install(hap, reason::INSTALL_VERSION_INVALID, err.to_string())
+        })?;
+        if !parsed.json {
+            // The preflight document is the --json success shape; a real run's
+            // stdout is the run document, so only the text token is repeated.
+            print_preflight(&preflight, false);
+        }
+        Some(InstallRequest {
+            hap: hap.clone(),
+            bundle: preflight.bundle_name.clone(),
+            version_name: preflight.version_name.clone(),
+            version_code: preflight.version_code,
+            module: preflight.module_name.clone(),
+            module_type: preflight.module_type.clone(),
+            abilities: preflight.abilities.clone(),
+            main_ability: preflight.ability.clone(),
+        })
+    } else {
+        None
+    };
     if !hapsim_profile::spec_is_path(&parsed.profile) {
         warn_skipped_profile_sources();
         warn_sticky_listing_sources(&hapsim_profile::sticky_listing_sources());
@@ -884,6 +929,7 @@ fn run_cmd(args: &[String]) -> Result<u8> {
         timeout_ms: parsed.timeout_ms,
         data_root,
         want: parsed.want,
+        install,
     };
     let plan = options.plan()?;
     let paths = LaunchPaths::resolve(parsed.host, parsed.sysroot, parsed.engine)?;

@@ -30,8 +30,10 @@
 
 mod eocd;
 
+use std::fs::OpenOptions;
 use std::io::{Cursor, Read};
-use std::path::Path;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 use hapsim_dscore::{reason, Error, Result};
 use hapsim_plan::hap_meta::{self, HapMetadata};
@@ -72,6 +74,10 @@ impl HapEntry {
 
 /// Validated HAP identity.  `ability` is `mainElement` (stage model) or
 /// `mainAbility` (FA model), when the file names one.
+///
+/// The version fields and the full ability list are carried for P4-B's
+/// installer and `bundle.json`; the P4-A text/JSON contract prints neither, so
+/// adding them does not change any existing output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HapPreflight {
     pub bundle_name: String,
@@ -79,6 +85,13 @@ pub struct HapPreflight {
     pub ability: Option<String>,
     pub module_type: String,
     pub entry: HapEntry,
+    /// `app.versionName`, when present and a string.  Absent is not a
+    /// preflight error: installation reports `install-version-missing`.
+    pub version_name: Option<String>,
+    /// `app.versionCode`, when present and an integer.
+    pub version_code: Option<u64>,
+    /// Every `module.abilities[].name`, in archive order (validated).
+    pub abilities: Vec<String>,
 }
 
 fn hap_error(path: &Path, reason: &'static str, detail: impl Into<String>) -> Error {
@@ -117,13 +130,15 @@ fn archive_error(path: &Path, err: ZipError) -> Error {
     hap_error(path, token, err.to_string())
 }
 
-/// Read and validate one HAP's metadata.  No file is created or modified.
-pub fn preflight(path: &Path) -> Result<HapPreflight> {
+/// Read the archive and verify the structural limits the crate does not
+/// enforce.  Returns the raw bytes (the caller keeps them so installation can
+/// hash, copy and extract exactly one read) and the verified entry count.
+fn read_and_verify(path: &Path) -> Result<(Vec<u8>, usize)> {
     let data = read_hap(path)?;
     // Limits that the crate does not enforce (ZIP64, multi-disk, entry count,
     // declared central-directory size) must be refused before construction.
     let limits = eocd::scan_limits(&data).map_err(|err| scan_error(path, err))?;
-    let mut archive =
+    let archive =
         ZipArchive::new(Cursor::new(data.as_slice())).map_err(|err| archive_error(path, err))?;
     // Walk the central directory only after the crate has located it: the
     // start is the crate's rebased directory position (prepended bytes move
@@ -151,6 +166,19 @@ pub fn preflight(path: &Path) -> Result<HapPreflight> {
             ),
         ));
     }
+    Ok((data, real_entries))
+}
+
+/// Read and validate one HAP's metadata.  No file is created or modified.
+pub fn preflight(path: &Path) -> Result<HapPreflight> {
+    let (data, _verified_entries) = read_and_verify(path)?;
+    preflight_bytes(path, &data)
+}
+
+/// Parse metadata out of bytes that [`read_and_verify`] has already accepted.
+fn preflight_bytes(path: &Path, data: &[u8]) -> Result<HapPreflight> {
+    let mut archive =
+        ZipArchive::new(Cursor::new(data)).map_err(|err| archive_error(path, err))?;
 
     let mut module_index: Option<usize> = None;
     let mut config_index: Option<usize> = None;
@@ -280,6 +308,164 @@ pub fn preflight(path: &Path) -> Result<HapPreflight> {
         }
         (None, None) => unreachable!("guarded by the entry check above"),
     }
+}
+
+/// A HAP read exactly once and already verified by [`read_and_verify`] and
+/// [`preflight_bytes`].  Installation keeps the bytes so the SHA-256, the
+/// `base.hap` copy and the extracted tree all describe the same file (no
+/// second read, no TOCTOU window).
+#[derive(Debug)]
+pub struct HapPackage {
+    path: PathBuf,
+    data: Vec<u8>,
+}
+
+impl HapPackage {
+    /// Read, verify and parse one HAP.  Equivalent to [`preflight`] but the
+    /// verified bytes are retained.
+    pub fn open(path: &Path) -> Result<(HapPackage, HapPreflight)> {
+        let (data, _verified_entries) = read_and_verify(path)?;
+        let preflight = preflight_bytes(path, &data)?;
+        Ok((
+            HapPackage {
+                path: path.to_path_buf(),
+                data,
+            },
+            preflight,
+        ))
+    }
+
+    /// The verified archive bytes (for `base.hap` and the SHA-256).
+    pub fn bytes(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// Extract every file entry below `dest`, which the caller has already
+    /// created (0700).  Parent directories are created 0700 and files 0600,
+    /// independent of umask.  Directory records are skipped; their contents
+    /// create the directories on demand.
+    ///
+    /// The P4-A limits are re-applied to the same bytes: names and symlinks
+    /// are re-checked, each entry is read with `take(declared + 1)` and must
+    /// produce exactly its declared size, and the running total may not
+    /// exceed the 64 MiB cap.  Returns the number of files written.
+    pub fn extract_to(&self, dest: &Path) -> Result<usize> {
+        let hap = self.path.as_path();
+        let mut archive =
+            ZipArchive::new(Cursor::new(self.data.as_slice())).map_err(|err| archive_error(hap, err))?;
+        let mut written = 0usize;
+        let mut produced_total: u64 = 0;
+        for index in 0..archive.len() {
+            let (name, relative, declared) = {
+                let file = archive
+                    .by_index(index)
+                    .map_err(|err| archive_error(hap, err))?;
+                let name = file.name().to_string();
+                validate_name(hap, &name)?;
+                if file.is_symlink() {
+                    return Err(hap_error(
+                        hap,
+                        reason::HAP_ZIP_UNSAFE,
+                        format!("entry {name:?} is a symbolic link"),
+                    ));
+                }
+                if file.is_dir() {
+                    continue;
+                }
+                let relative = match file.enclosed_name() {
+                    Some(relative) => relative.to_path_buf(),
+                    None => {
+                        return Err(hap_error(
+                            hap,
+                            reason::HAP_ZIP_UNSAFE,
+                            format!("entry name {name:?} is unsafe: escapes the archive root"),
+                        ))
+                    }
+                };
+                (name, relative, file.size())
+            };
+            create_private_parents(dest, &relative)?;
+            let target = dest.join(&relative);
+            let mut output = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&target)
+                .map_err(|err| install_io(&target, format!("cannot create file: {err}")))?;
+            output
+                .set_permissions(std::fs::Permissions::from_mode(0o600))
+                .map_err(|err| install_io(&target, format!("cannot set file mode: {err}")))?;
+            let copied = {
+                let mut source = archive
+                    .by_index(index)
+                    .map_err(|err| archive_error(hap, err))?;
+                let mut limited = (&mut source).take(declared.saturating_add(1));
+                std::io::copy(&mut limited, &mut output)
+                    .map_err(|err| install_io(&target, format!("cannot write file: {err}")))?
+            };
+            if copied != declared {
+                // The same check as the metadata read: a short or lying entry
+                // is refused instead of leaving a truncated file behind.
+                return Err(hap_error(
+                    hap,
+                    reason::HAP_ZIP_INVALID,
+                    format!(
+                        "entry {name:?} produced {copied} bytes but declares {declared}"
+                    ),
+                ));
+            }
+            produced_total = produced_total.checked_add(copied).ok_or_else(|| {
+                hap_error(
+                    hap,
+                    reason::HAP_ENTRY_TOO_LARGE,
+                    "extracted sizes overflow",
+                )
+            })?;
+            if produced_total > MAX_TOTAL_UNCOMPRESSED_BYTES {
+                return Err(hap_error(
+                    hap,
+                    reason::HAP_ENTRY_TOO_LARGE,
+                    "extracted total exceeds the 64 MiB limit",
+                ));
+            }
+            written += 1;
+        }
+        Ok(written)
+    }
+}
+
+fn install_io(path: &Path, detail: impl Into<String>) -> Error {
+    Error::install(path.to_path_buf(), reason::INSTALL_IO, detail)
+}
+
+/// Create `relative`'s parent directories below `dest`, each 0700.  An
+/// existing component is left alone: the only writer is this extraction (into
+/// a fresh temporary tree), so it was created here with the same mode.
+fn create_private_parents(dest: &Path, relative: &Path) -> Result<()> {
+    let Some(parent) = relative.parent() else {
+        return Ok(());
+    };
+    let mut current = dest.to_path_buf();
+    for component in parent.components() {
+        current.push(component);
+        match std::fs::create_dir(&current) {
+            Ok(()) => {
+                std::fs::set_permissions(&current, std::fs::Permissions::from_mode(0o700))
+                    .map_err(|err| {
+                        install_io(&current, format!("cannot set directory mode: {err}"))
+                    })?;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => {
+                return Err(install_io(
+                    &current,
+                    format!("cannot create directory: {err}"),
+                ))
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Read the HAP with a hard size cap.  A symlink to a regular file is the
@@ -441,6 +627,9 @@ struct ParsedMeta {
     module_name: String,
     ability: Option<String>,
     module_type: String,
+    version_name: Option<String>,
+    version_code: Option<u64>,
+    abilities: Vec<String>,
 }
 
 impl ParsedMeta {
@@ -451,6 +640,9 @@ impl ParsedMeta {
             ability: self.ability,
             module_type: self.module_type,
             entry,
+            version_name: self.version_name,
+            version_code: self.version_code,
+            abilities: self.abilities,
         }
     }
 }
@@ -515,6 +707,30 @@ fn optional_string(
     }
 }
 
+/// `app.versionCode` is optional.  A present but non-integer or negative
+/// value is a metadata error: an installer must not silently drop it from
+/// `bundle.json`.
+fn optional_version_code(
+    path: &Path,
+    entry: &str,
+    app: &Json,
+) -> Result<Option<u64>> {
+    const LABEL: &str = "app.versionCode";
+    match app.get("versionCode") {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Num(value))
+            if *value >= 0.0 && value.fract() == 0.0 && *value < u64::MAX as f64 =>
+        {
+            Ok(Some(*value as u64))
+        }
+        Some(_) => Err(metadata_invalid(
+            path,
+            entry,
+            format!("{LABEL} is not a non-negative integer"),
+        )),
+    }
+}
+
 fn ability_names(path: &Path, entry: &str, module: &Json) -> Result<Vec<String>> {
     let items = match module.get("abilities") {
         None | Some(Json::Null) => return Ok(Vec::new()),
@@ -548,6 +764,8 @@ fn parse_module_json(path: &Path, text: &str) -> Result<ParsedMeta> {
     let app = object(path, ENTRY, &root, "app")?;
     let module = object(path, ENTRY, &root, "module")?;
     let bundle_name = string_field(path, ENTRY, app, "bundleName", "app.bundleName")?;
+    let version_name = optional_string(path, ENTRY, app, "versionName", "app.versionName")?;
+    let version_code = optional_version_code(path, ENTRY, app)?;
     let module_name = string_field(path, ENTRY, module, "name", "module.name")?;
     let module_type = string_field(path, ENTRY, module, "type", "module.type")?;
     let main_element =
@@ -566,6 +784,9 @@ fn parse_module_json(path: &Path, text: &str) -> Result<ParsedMeta> {
         module_name,
         ability: main_element,
         module_type,
+        version_name,
+        version_code,
+        abilities,
     })
 }
 
@@ -575,6 +796,8 @@ fn parse_config_json(path: &Path, text: &str) -> Result<ParsedMeta> {
     let app = object(path, ENTRY, &root, "app")?;
     let module = object(path, ENTRY, &root, "module")?;
     let bundle_name = string_field(path, ENTRY, app, "bundleName", "app.bundleName")?;
+    let version_name = optional_string(path, ENTRY, app, "versionName", "app.versionName")?;
+    let version_code = optional_version_code(path, ENTRY, app)?;
     let module_name = string_field(path, ENTRY, module, "name", "module.name")?;
     let main_ability =
         optional_string(path, ENTRY, module, "mainAbility", "module.mainAbility")?;
@@ -593,6 +816,9 @@ fn parse_config_json(path: &Path, text: &str) -> Result<ParsedMeta> {
         ability: main_ability,
         // The FA model has no stage module.type; report the model itself.
         module_type: "fa".to_string(),
+        version_name,
+        version_code,
+        abilities,
     })
 }
 
@@ -992,6 +1218,104 @@ mod tests {
         with_temp_hap("too-large", &bytes, |path| {
             let err = preflight(path).unwrap_err();
             assert_eq!(err.code(), reason::HAP_ENTRY_TOO_LARGE);
+        });
+    }
+
+    const VERSIONED_MODULE: &str = r#"{
+        "app": {"bundleName": "com.example.app", "versionName": "1.0.0", "versionCode": 42},
+        "module": {
+            "name": "entry",
+            "type": "entry",
+            "mainElement": "EntryAbility",
+            "abilities": [{"name": "EntryAbility"}, {"name": "Other$Ability"}]
+        }
+    }"#;
+
+    #[test]
+    fn version_fields_and_ability_list_are_extracted() {
+        let bytes = zip_bytes(&[("module.json", VERSIONED_MODULE.as_bytes(), true)]);
+        with_temp_hap("version", &bytes, |path| {
+            let pf = preflight(path).unwrap();
+            assert_eq!(pf.version_name.as_deref(), Some("1.0.0"));
+            assert_eq!(pf.version_code, Some(42));
+            assert_eq!(pf.abilities, vec!["EntryAbility", "Other$Ability"]);
+        });
+    }
+
+    #[test]
+    fn version_fields_are_optional_and_config_json_carries_them_too() {
+        let config = r#"{
+            "app": {"bundleName": "com.example.fa", "versionName": "2.1", "versionCode": 7},
+            "module": {"name": "entry", "mainAbility": "MainAbility",
+                       "abilities": [{"name": "MainAbility"}]}
+        }"#;
+        let bytes = zip_bytes(&[("config.json", config.as_bytes(), false)]);
+        with_temp_hap("version-fa", &bytes, |path| {
+            let pf = preflight(path).unwrap();
+            assert_eq!(pf.version_name.as_deref(), Some("2.1"));
+            assert_eq!(pf.version_code, Some(7));
+        });
+        // GOOD_MODULE has neither key: preflight still succeeds (installation
+        // is what reports install-version-missing).
+        let bytes = zip_bytes(&[("module.json", GOOD_MODULE.as_bytes(), true)]);
+        with_temp_hap("version-absent", &bytes, |path| {
+            let pf = preflight(path).unwrap();
+            assert_eq!(pf.version_name, None);
+            assert_eq!(pf.version_code, None);
+        });
+    }
+
+    #[test]
+    fn a_non_integer_version_code_is_metadata_invalid() {
+        let module = r#"{
+            "app": {"bundleName": "com.example.app", "versionCode": 1.5},
+            "module": {"name": "entry", "type": "entry",
+                       "abilities": [{"name": "EntryAbility"}]}
+        }"#;
+        let bytes = zip_bytes(&[("module.json", module.as_bytes(), true)]);
+        with_temp_hap("version-code-float", &bytes, |path| {
+            let err = preflight(path).unwrap_err();
+            assert_eq!(err.code(), reason::HAP_METADATA_INVALID);
+        });
+    }
+
+    #[test]
+    fn package_extracts_every_file_with_private_modes() {
+        let payload = b"console.log('hi');";
+        let bytes = zip_bytes(&[
+            ("module.json", VERSIONED_MODULE.as_bytes(), true),
+            ("ets/pages/index.js", payload, true),
+            ("resources/base/media/icon.png", b"\x89PNG", false),
+        ]);
+        with_temp_hap("extract", &bytes, |path| {
+            let (package, pf) = HapPackage::open(path).unwrap();
+            assert_eq!(pf.version_name.as_deref(), Some("1.0.0"));
+            assert_eq!(package.bytes(), bytes.as_slice());
+            let dest = path.parent().unwrap().join("tree");
+            std::fs::create_dir(&dest).unwrap();
+            assert_eq!(package.extract_to(&dest).unwrap(), 3);
+            assert_eq!(
+                std::fs::read(dest.join("ets/pages/index.js")).unwrap(),
+                payload
+            );
+            use std::os::unix::fs::PermissionsExt;
+            let file_mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(file_mode(&dest.join("module.json")), 0o600);
+            assert_eq!(file_mode(&dest.join("ets")), 0o700);
+            assert_eq!(file_mode(&dest.join("ets/pages")), 0o700);
+        });
+    }
+
+    #[test]
+    fn package_extraction_rechecks_unsafe_names() {
+        let bytes = zip_bytes(&[
+            ("module.json", GOOD_MODULE.as_bytes(), true),
+            ("../escape.txt", b"x", false),
+        ]);
+        with_temp_hap("extract-unsafe", &bytes, |path| {
+            // Preflight itself refuses the unsafe name, so open() is enough.
+            let err = HapPackage::open(path).unwrap_err();
+            assert_eq!(err.code(), reason::HAP_ZIP_UNSAFE);
         });
     }
 }

@@ -566,6 +566,7 @@ mod tests {
             timeout_ms: None,
             data_root: root.to_path_buf(),
             want: Vec::new(),
+            install: None,
         }
         .plan()
         .unwrap()

@@ -165,6 +165,22 @@ pub fn parse_want(tokens: &[String]) -> Result<Vec<WantParam>> {
     Ok(out)
 }
 
+/// What a real `run --hap` installs before launching (P4-B).  Built by the
+/// CLI from the preflighted HAP; `version_name` stays optional so a missing
+/// version is rejected by the installer (`install-version-missing`), not by
+/// preflight.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallRequest {
+    pub hap: PathBuf,
+    pub bundle: String,
+    pub version_name: Option<String>,
+    pub version_code: Option<u64>,
+    pub module: String,
+    pub module_type: String,
+    pub abilities: Vec<String>,
+    pub main_ability: Option<String>,
+}
+
 /// Raw, validated-by-`plan` run options.
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -182,21 +198,15 @@ pub struct Options {
     pub timeout_ms: Option<u64>,
     pub data_root: PathBuf,
     pub want: Vec<WantParam>,
+    /// Present for a real `run --hap`; the installer runs under the instance
+    /// lock before launcher.conf is written.
+    pub install: Option<InstallRequest>,
 }
 
 impl Options {
     pub fn plan(&self) -> Result<Plan> {
         if self.bundle.trim().is_empty() {
             return Err(Error::usage("bundle name must not be empty"));
-        }
-        // P4-A preflights a HAP and stops before planning; a Plan is still
-        // never built for an installed HAP because installation does not
-        // exist.  Keep the guard as defence in depth (the CLI branches away
-        // before this point), mirroring the audio double-check.
-        if self.hap.is_some() {
-            return Err(Error::unsupported(
-                "HAPSIM-UNIMPL hap-install (P4-A preflights metadata only; plan from a HAP is not implemented)",
-            ));
         }
         if self.renderer == Renderer::Gpu {
             return Err(Error::unsupported(
@@ -242,6 +252,7 @@ impl Options {
             timeout_ms: self.timeout_ms,
             data_root,
             want: self.want.clone(),
+            install: self.install.clone(),
         })
     }
 }
@@ -265,6 +276,8 @@ pub struct Plan {
     pub timeout_ms: Option<u64>,
     pub data_root: PathBuf,
     pub want: Vec<WantParam>,
+    /// P4-B install step, executed by `hapsim-run` under the instance lock.
+    pub install: Option<InstallRequest>,
 }
 
 impl Plan {
@@ -546,6 +559,7 @@ mod tests {
             timeout_ms: None,
             data_root: root.to_path_buf(),
             want: Vec::new(),
+            install: None,
         }
     }
 

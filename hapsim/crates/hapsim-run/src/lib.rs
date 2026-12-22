@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hapsim_dscore::{Error, Result};
+use hapsim_dscore::{reason, Error, Result};
 use hapsim_launch::{self, LaunchPaths};
 use hapsim_plan::Plan;
 
@@ -274,6 +274,9 @@ pub fn execute(
     let instance_dir = plan.instance_dir();
     let mut instance_running = hapsim_plan::instance_alive(&instance_dir)?;
     if mode == Mode::Launch && instance_running {
+        if plan.install.is_some() {
+            return Err(install_locked(&plan));
+        }
         // Fail fast on an obviously live instance.  The authoritative lock and
         // the --fresh reset both live in the engine, after flock.
         return Err(Error::config(format!(
@@ -297,10 +300,30 @@ pub fn execute(
         }
     };
     if mode == Mode::Launch && instance_running {
+        if plan.install.is_some() {
+            return Err(install_locked(&plan));
+        }
         return Err(Error::config(format!(
             "instance '{}' is already running",
             plan.instance
         )));
+    }
+    // P4-B: install under the same instance lock, before launcher.conf is
+    // written.  A real `run --hap` is the only caller that sets `install`;
+    // dry-run/config-only stop at preflight in the CLI and never get here.
+    if mode == Mode::Launch {
+        if let Some(request) = plan.install.as_ref() {
+            let installed = hapsim_install::install(&plan.data_root, &request.hap)?;
+            events.emit_line(
+                &format!(
+                    "HAPSIM-BUNDLE-INSTALLED bundle={} version={} path={}",
+                    installed.bundle,
+                    installed.version,
+                    installed.path.display()
+                ),
+                false,
+            );
+        }
     }
     // Never overwrite a live instance's launcher.conf: render for stdout and
     // leave the file alone.  The caller states that in its marker/JSON.
@@ -388,8 +411,9 @@ pub fn execute(
 
 /// The only entries a pre-existing data root may contain: `run/` (instances),
 /// `packs/` and `profiles/` (the implicit `HAPSIM_HOME` profile sources, see
-/// `hapsim-profile`'s `home_profile_dirs`).  Everything else is foreign.
-pub const DATA_ROOT_LAYOUT: [&str; 3] = ["packs", "profiles", "run"];
+/// `hapsim-profile`'s `home_profile_dirs`), and `data/` (installed bundles,
+/// created by P4-B).  Everything else is foreign.
+pub const DATA_ROOT_LAYOUT: [&str; 4] = ["data", "packs", "profiles", "run"];
 
 /// Enforce the `--data-root` contract.  A missing root is created user-only;
 /// an existing one must be a real directory (never a symlink) whose entries
@@ -466,6 +490,19 @@ fn ensure_private_dir(dir: &Path) -> Result<()> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => create_private_dir(dir),
         Err(err) => Err(Error::io(dir, err)),
     }
+}
+
+/// Refuse an install while another process owns the instance lock.  No
+/// bundle directory has been touched at this point.
+fn install_locked(plan: &Plan) -> Error {
+    Error::install(
+        plan.instance_dir(),
+        reason::INSTALL_LOCKED,
+        format!(
+            "instance '{}' holds the lock; refusing to install",
+            plan.instance
+        ),
+    )
 }
 
 /// Take the instance flock without blocking.  `Ok(None)` means a live owner
@@ -1035,6 +1072,7 @@ mod tests {
             timeout_ms: None,
             data_root: data_root(root),
             want: Vec::new(),
+            install: None,
         }
         .plan()
         .unwrap()

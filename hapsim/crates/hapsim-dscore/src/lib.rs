@@ -54,6 +54,15 @@ pub enum Error {
         reason: &'static str,
         detail: String,
     },
+    /// Bundle installation (P4-B) refused.  `reason` is one of the
+    /// `install-*` tokens in [`reason`]; it is also the JSON `code`, the same
+    /// contract as HAP refusals.  Installation is atomic, so a refusal leaves
+    /// no half-installed bundle.
+    Install {
+        path: PathBuf,
+        reason: &'static str,
+        detail: String,
+    },
 }
 
 impl Error {
@@ -129,6 +138,18 @@ impl Error {
         }
     }
 
+    pub fn install(
+        path: impl Into<PathBuf>,
+        reason: &'static str,
+        detail: impl Into<String>,
+    ) -> Self {
+        Error::Install {
+            path: path.into(),
+            reason,
+            detail: detail.into(),
+        }
+    }
+
     /// Stable machine-readable class for the `--json` error document.
     pub fn code(&self) -> &'static str {
         match self {
@@ -147,6 +168,8 @@ impl Error {
             // A HAP refusal is machine-readable by its `hap-*` token, the
             // same contract as the engine-target refusal.
             Error::Hap { reason, .. } => reason,
+            // An install refusal is machine-readable by its `install-*` token.
+            Error::Install { reason, .. } => reason,
         }
     }
 
@@ -160,6 +183,7 @@ impl Error {
             Error::DataRootNotDedicated { .. } => 2,
             Error::EngineTargetRefused { .. } => 2,
             Error::Hap { .. } => 2,
+            Error::Install { .. } => 2,
             // The engine's own code is forwarded unchanged (DESIGN §7.13);
             // a failed --fresh exits 2.
             Error::FreshPartial { exit_code, .. } => *exit_code,
@@ -199,6 +223,15 @@ impl fmt::Display for Error {
             } => write!(
                 f,
                 "hap {}: {detail} (reason={reason})",
+                path.display()
+            ),
+            Error::Install {
+                path,
+                reason,
+                detail,
+            } => write!(
+                f,
+                "install {}: {detail} (reason={reason})",
                 path.display()
             ),
         }
@@ -372,6 +405,23 @@ pub mod reason {
     /// The `run <bundleName>` positional argument does not match the HAP's
     /// `app.bundleName`.
     pub const HAP_BUNDLE_MISMATCH: &str = "hap-bundle-mismatch";
+
+    // ---- bundle installation (P4-B) -------------------------------------
+    /// The HAP's metadata has no `app.versionName`, so no install directory
+    /// can be named.
+    pub const INSTALL_VERSION_MISSING: &str = "install-version-missing";
+    /// `app.versionName` is not usable as one path component (empty, over 64
+    /// bytes, `.`/`..`, or a character outside `[0-9A-Za-z._-]`).
+    pub const INSTALL_VERSION_INVALID: &str = "install-version-invalid";
+    /// Copying/extracting into the install tree failed (permissions, short
+    /// write, ...).
+    pub const INSTALL_IO: &str = "install-io";
+    /// Another process holds the instance lock, so the bundle must not be
+    /// touched while it is in use.
+    pub const INSTALL_LOCKED: &str = "install-locked";
+    /// The atomic swap or its rollback failed; the error names the state left
+    /// behind.
+    pub const INSTALL_ATOMIC: &str = "install-atomic";
 }
 
 /// Why a candidate source was refused.  Every variant maps to exactly one
@@ -814,6 +864,9 @@ mod tests {
         );
         assert_eq!(refused.exit_code(), 2);
         assert_eq!(refused.code(), "world-writable-file");
+        let install = Error::install("/data", reason::INSTALL_LOCKED, "locked");
+        assert_eq!(install.exit_code(), 2);
+        assert_eq!(install.code(), "install-locked");
     }
 
     /// N11: both executable layouts (`<pack>/bin` and

@@ -4,6 +4,7 @@ members = [
     "crates/hapsim-cli",
     "crates/hapsim-dscore",
     "crates/hapsim-hap",
+    "crates/hapsim-install",
     "crates/hapsim-launch",
     "crates/hapsim-plan",
     "crates/hapsim-profile",
@@ -19,6 +20,7 @@ rust-version = "1.73"
 [workspace.dependencies]
 hapsim-dscore = { path = "crates/hapsim-dscore" }
 hapsim-hap = { path = "crates/hapsim-hap" }
+hapsim-install = { path = "crates/hapsim-install" }
 hapsim-launch = { path = "crates/hapsim-launch" }
 hapsim-plan = { path = "crates/hapsim-plan" }
 hapsim-profile = { path = "crates/hapsim-profile" }

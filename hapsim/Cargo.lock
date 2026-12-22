@@ -109,6 +109,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hapsim-install"
+version = "0.1.0"
+dependencies = [
+ "hapsim-dscore",
+ "hapsim-hap",
+ "hapsim-plan",
+ "hapsim-profile",
+ "zip",
+]
+
+[[package]]
 name = "hapsim-launch"
 version = "0.1.0"
 dependencies = [
@@ -137,6 +148,7 @@ name = "hapsim-run"
 version = "0.1.0"
 dependencies = [
  "hapsim-dscore",
+ "hapsim-install",
  "hapsim-launch",
  "hapsim-plan",
  "hapsim-profile",

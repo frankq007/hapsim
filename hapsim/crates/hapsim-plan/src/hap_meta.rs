@@ -20,6 +20,10 @@ use hapsim_dscore::{Error, Result};
 /// Longest accepted bundle/module/ability name, in bytes.
 pub const MAX_NAME_LEN: usize = 255;
 
+/// Longest accepted `app.versionName`, in bytes.  Version names become one
+/// install-directory component, so they are shorter than other metadata.
+pub const MAX_VERSION_LEN: usize = 64;
+
 /// Characters allowed in a bundleName (`com.example.app` style).
 const BUNDLE_CHARS: &[char] = &['.', '_', '-'];
 
@@ -59,6 +63,35 @@ pub fn validate_module_name(value: &str) -> Result<()> {
 /// `abilities[].name` / `mainElement`: same character set as `module.name`.
 pub fn validate_ability_name(value: &str) -> Result<()> {
     validate_name("ability.name", value, SYMBOL_CHARS, false)
+}
+
+/// `app.versionName`: exactly one safe path component.  ASCII alphanumerics
+/// plus `.`, `_`, `-`; at most [`MAX_VERSION_LEN`] bytes; never empty,
+/// `.`/`..`, or containing a separator.  Installation maps a failure to
+/// `install-version-invalid`.
+pub fn validate_version_name(value: &str) -> Result<()> {
+    if value.is_empty() {
+        return Err(Error::usage("invalid app.versionName: must not be empty"));
+    }
+    if value.len() > MAX_VERSION_LEN {
+        return Err(Error::usage(format!(
+            "invalid app.versionName {value:?}: {} bytes exceeds the {MAX_VERSION_LEN}-byte limit",
+            value.len()
+        )));
+    }
+    if value == "." || value == ".." {
+        return Err(Error::usage(
+            "invalid app.versionName: must not be '.' or '..'",
+        ));
+    }
+    for (index, c) in value.char_indices() {
+        if !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
+            return Err(Error::usage(format!(
+                "invalid app.versionName {value:?}: character {c:?} at byte {index} is not allowed"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn validate_name(field: &str, value: &str, symbols: &[char], alnum_first: bool) -> Result<()> {
@@ -149,6 +182,27 @@ mod tests {
                 Err(err) => err,
             };
             assert_eq!(err.code(), "usage", "{err}");
+        }
+    }
+
+    #[test]
+    fn version_names_are_one_safe_component() {
+        for good in ["1.0.0", "v2", "1.0.0-beta_1", &"a".repeat(MAX_VERSION_LEN)] {
+            assert!(validate_version_name(good).is_ok(), "{good:?}");
+        }
+        for bad in [
+            "",
+            ".",
+            "..",
+            "1/2",
+            "../evil",
+            "1\\2",
+            "1 0",
+            "1.0\n",
+            &"a".repeat(MAX_VERSION_LEN + 1),
+        ] {
+            let err = validate_version_name(bad).expect_err(bad);
+            assert_eq!(err.code(), "usage", "{bad:?}");
         }
     }
 

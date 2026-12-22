@@ -11,9 +11,16 @@
 #            is exempt and config-only never checks;
 #   D7     - --verify-signature is explicitly rejected (HAPSIM-UNIMPL),
 #            never accepted as a no-op;
-#   P4-A   - HAP preflight only: ZIP/DEFLATE + module.json/config.json
-#            metadata, fail-closed refusals (hap-*) and zero writes (the
-#            --data-root directory is never created); no install/exec.
+#   P4-A   - HAP preflight: ZIP/DEFLATE + module.json/config.json metadata,
+#            fail-closed refusals (hap-*) and zero writes (the --data-root
+#            directory is never created); with --dry-run/--config-only that is
+#            the whole command;
+#   P4-B   - a real `run --hap` installs atomically under
+#            <data-root>/data/bundles/<bundle>/<versionName> (0600 files, 0700
+#            directories, bundle.json + base.hap), refuses before writing on a
+#            missing/invalid version, is idempotent, keeps versions side by
+#            side, refuses while the instance lock is held (install-locked)
+#            and preserves the previous install on failure.
 # This script builds the CLI itself (cargo build -q -p hapsim-cli), so it can
 # be used directly as a mutation oracle: edit a check, run, observe, revert.
 set -eu
@@ -1461,7 +1468,8 @@ hap_dir=$root/tests/hap
     || fail "P4-A: missing the fixture generator (tests/hap/make_fixtures.py)"
 
 # A failure case is exercised twice (text and --json) against one unique,
-# non-existent data root; neither invocation may create it.
+# non-existent data root; neither invocation may create it.  `--dry-run` keeps
+# the P4-A contract: a real `run --hap` installs and launches since P4-B.
 p4a_fail() {
     name=$1
     fixture=$2
@@ -1469,10 +1477,10 @@ p4a_fail() {
     bundle=${4:-com.example.app}
     droot=$tmp/p4a-data-$name
     set +e
-    "$cli" run "$bundle" --hap "$fixture" --data-root "$droot" \
+    "$cli" run "$bundle" --hap "$fixture" --dry-run --data-root "$droot" \
         >"$tmp/p4a-$name.txt" 2>"$tmp/p4a-$name.err"
     code=$?
-    "$cli" run "$bundle" --hap "$fixture" --data-root "$droot" --json \
+    "$cli" run "$bundle" --hap "$fixture" --dry-run --data-root "$droot" --json \
         >"$tmp/p4a-$name.json" 2>"$tmp/p4a-$name-json.err"
     json_code=$?
     set -e
@@ -1499,10 +1507,10 @@ p4a_ok() {
     bundle=$3
     want=$4
     droot=$tmp/p4a-data-$name
-    text=$("$cli" run "$bundle" --hap "$fixture" --data-root "$droot" 2>"$tmp/p4a-$name.err") \
+    text=$("$cli" run "$bundle" --hap "$fixture" --dry-run --data-root "$droot" 2>"$tmp/p4a-$name.err") \
         || { cat "$tmp/p4a-$name.err"; fail "P4-A $name: preflight failed"; }
     [ "$text" = "$want" ] || fail "P4-A $name: unexpected text: $text"
-    "$cli" run "$bundle" --hap "$fixture" --data-root "$droot" --json \
+    "$cli" run "$bundle" --hap "$fixture" --dry-run --data-root "$droot" --json \
         >"$tmp/p4a-$name.json" 2>"$tmp/p4a-$name-json.err" \
         || { cat "$tmp/p4a-$name-json.err"; fail "P4-A $name --json: preflight failed"; }
     [ ! -e "$droot" ] || fail "P4-A $name: created data root $droot"
@@ -1523,7 +1531,7 @@ p4a_ok prefixed-good "$hap_dir/prefixed-good.hap" com.example.app \
     "HAPSIM-HAP-PREFLIGHT-OK bundle=com.example.app module=entry ability=EntryAbility entry=module.json"
 
 echo "== P4-A --json document"
-"$cli" run com.example.app --hap "$hap_dir/good-deflate.hap" --data-root "$tmp/p4a-data-json" --json \
+"$cli" run com.example.app --hap "$hap_dir/good-deflate.hap" --dry-run --data-root "$tmp/p4a-data-json" --json \
     >"$tmp/p4a-good.json" 2>"$tmp/p4a-good-json.err" \
     || { cat "$tmp/p4a-good-json.err"; fail "P4-A --json: preflight failed"; }
 for needle in \
@@ -1540,7 +1548,7 @@ do
 done
 [ ! -e "$tmp/p4a-data-json" ] || fail "P4-A --json: created data root"
 # config.json entries report the FA model and mainAbility.
-"$cli" run com.example.fa --hap "$hap_dir/good-config-only.hap" --json \
+"$cli" run com.example.fa --hap "$hap_dir/good-config-only.hap" --dry-run --json \
     >"$tmp/p4a-config.json" 2>/dev/null \
     || fail "P4-A config --json: preflight failed"
 grep -qF '"moduleType": "fa"' "$tmp/p4a-config.json" \
@@ -1685,6 +1693,192 @@ done
 grep -q '^HAPSIM-HAP-PREFLIGHT-OK ' "$tmp/p4a-noprofile.out" \
     || fail "P4-A: preflight did not run before profile resolution"
 [ ! -e "$p4a_base/data-noprofile" ] || fail "P4-A: profile path created a data root"
+
+# ---------------------------------------------------------------------------
+# P4-B: atomic bundle installation and run wiring.  A real `run --hap`
+# preflights, installs under the instance lock, writes launcher.conf and then
+# execs the engine.  The engine here is a stub that must never be mistaken for
+# success: it reports runtime=stub appStarted=false and exits 2.
+echo "== P4-B bundle installation"
+p4b=$tmp/p4b
+p4b_data=$p4b/data
+p4b_host=$p4b/host
+p4b_sysroot=$p4b/sysroot
+p4b_marker=$p4b/engine-ran
+mkdir -p "$p4b_host/bin" "$p4b_sysroot/system/etc/param" "$p4b_sysroot/etc"
+cat >"$p4b_host/bin/hapsim_engine" <<ENGINE
+#!/bin/sh
+: >"$p4b_marker"
+printf 'status runtime=stub appStarted=false bootstrapOnly=true reason=runtime-stub\n' >&3
+printf 'HAPSIM-ENGINE-START-FAILED runtime=stub appStarted=false bootstrapOnly=true reason=runtime-stub\n'
+exit 2
+ENGINE
+chmod 0755 "$p4b_host/bin/hapsim_engine"
+
+# p4b_launch NAME HAP [EXTRA...] -> sets p4b_code; stdout/stderr in $tmp.
+p4b_launch() {
+    p4b_name=$1
+    p4b_hap=$2
+    shift 2
+    rm -f "$p4b_marker"
+    set +e
+    "$cli" run com.example.app --hap "$p4b_hap" --profile phone --headless \
+        --instance p4b --data-root "$p4b_data" \
+        --host "$p4b_host" --sysroot "$p4b_sysroot" \
+        --engine "$p4b_host/bin/hapsim_engine" "$@" \
+        >"$tmp/p4b-$p4b_name.out" 2>"$tmp/p4b-$p4b_name.err"
+    p4b_code=$?
+    set -e
+}
+
+v1root=$p4b_data/data/bundles/com.example.app/1.0.0
+v2root=$p4b_data/data/bundles/com.example.app/2.0.0
+
+echo "== P4-B install v1, then launch the stub"
+p4b_launch v1 "$hap_dir/installable-v1.hap"
+[ "$p4b_code" -eq 2 ] \
+    || { cat "$tmp/p4b-v1.err"; fail "P4-B v1: stub engine should exit 2, got $p4b_code"; }
+grep -qF "HAPSIM-BUNDLE-INSTALLED bundle=com.example.app version=1.0.0 path=$v1root" \
+    "$tmp/p4b-v1.out" \
+    || { cat "$tmp/p4b-v1.out"; fail "P4-B v1: missing the install token"; }
+[ -e "$p4b_marker" ] || fail "P4-B v1: the engine never ran after the install"
+grep -q 'HAPSIM-RUN exit status=2 instance=p4b .*runtime=stub appStarted=false' \
+    "$tmp/p4b-v1.out" \
+    || { cat "$tmp/p4b-v1.out"; fail "P4-B v1: the stub run was disguised as success"; }
+[ -d "$v1root" ] || fail "P4-B v1: no version directory"
+for rel in module.json base.hap bundle.json ets/pages/index.js \
+           resources/base/element/string.json resources/rawfile/marker.txt; do
+    [ -f "$v1root/$rel" ] || fail "P4-B v1: missing $rel"
+done
+[ "$(stat -c %a "$v1root")" = 700 ] || fail "P4-B v1: version root is not 0700"
+[ "$(stat -c %a "$v1root/ets")" = 700 ] || fail "P4-B v1: extracted directory is not 0700"
+[ "$(stat -c %a "$v1root/bundle.json")" = 600 ] || fail "P4-B v1: bundle.json is not 0600"
+[ "$(stat -c %a "$v1root/base.hap")" = 600 ] || fail "P4-B v1: base.hap is not 0600"
+[ "$(stat -c %a "$v1root/ets/pages/index.js")" = 600 ] \
+    || fail "P4-B v1: an extracted file is not 0600"
+v1_sha=$(sha256sum "$hap_dir/installable-v1.hap" | cut -d' ' -f1)
+for needle in '"schemaVersion":1' '"bundleName":"com.example.app"' \
+              '"versionName":"1.0.0"' '"versionCode":1' '"moduleName":"entry"' \
+              '"moduleType":"entry"' '"abilities":["EntryAbility","Other$Ability"]' \
+              '"mainAbility":"EntryAbility"' '"entryCount":4' \
+              "\"hapSha256\":\"$v1_sha\""; do
+    grep -qF -- "$needle" "$v1root/bundle.json" \
+        || { cat "$v1root/bundle.json"; fail "P4-B v1: bundle.json is missing $needle"; }
+done
+cmp -s "$hap_dir/installable-v1.hap" "$v1root/base.hap" \
+    || fail "P4-B v1: base.hap is not the original archive"
+[ ! -e "$p4b_data/data/app" ] || fail "P4-B v1: install wrote data/app"
+[ ! -e "$p4b_data/data/storage" ] || fail "P4-B v1: install wrote data/storage"
+[ ! -e "$p4b_data/data/param" ] || fail "P4-B v1: install wrote data/param"
+
+echo "== P4-B --json keeps one document and the stub status"
+p4b_launch v1-json "$hap_dir/installable-v1.hap" --json
+[ "$p4b_code" -eq 2 ] || { cat "$tmp/p4b-v1-json.err"; fail "P4-B --json: expected exit 2"; }
+grep -q 'HAPSIM-BUNDLE-INSTALLED bundle=com.example.app version=1.0.0' \
+    "$tmp/p4b-v1-json.err" \
+    || { cat "$tmp/p4b-v1-json.err"; fail "P4-B --json: install token is not on stderr"; }
+grep -q '"exitCode": 2' "$tmp/p4b-v1-json.out" || fail "P4-B --json: exitCode is not 2"
+grep -q '"runtime": "stub"' "$tmp/p4b-v1-json.out" || fail "P4-B --json: runtime is not stub"
+grep -q '"appStarted": false' "$tmp/p4b-v1-json.out" || fail "P4-B --json: appStarted is not false"
+if grep -q '"preflight": "ok"' "$tmp/p4b-v1-json.out"; then
+    fail "P4-B --json: a real run printed the preflight document instead of the run document"
+fi
+
+echo "== P4-B reinstall of the same version is idempotent"
+v1_before=$(find "$p4b_data/data/bundles/com.example.app" -printf '%P %m\n' | sort)
+p4b_launch again "$hap_dir/installable-v1.hap"
+[ "$p4b_code" -eq 2 ] || { cat "$tmp/p4b-again.err"; fail "P4-B reinstall: expected exit 2"; }
+v1_after=$(find "$p4b_data/data/bundles/com.example.app" -printf '%P %m\n' | sort)
+[ "$v1_before" = "$v1_after" ] \
+    || fail "P4-B reinstall: the tree or its modes changed"
+[ -f "$p4b_data/data/bundles/com.example.app/1.0.0/ets/pages/index.js" ] \
+    || fail "P4-B reinstall: v1 disappeared"
+
+echo "== P4-B versions coexist"
+p4b_launch v2 "$hap_dir/installable-v2.hap"
+[ "$p4b_code" -eq 2 ] || { cat "$tmp/p4b-v2.err"; fail "P4-B v2: expected exit 2"; }
+grep -qF "HAPSIM-BUNDLE-INSTALLED bundle=com.example.app version=2.0.0 path=$v2root" \
+    "$tmp/p4b-v2.out" || { cat "$tmp/p4b-v2.out"; fail "P4-B v2: missing the install token"; }
+grep -q "hapsim v2" "$v2root/ets/pages/index.js" || fail "P4-B v2: wrong payload"
+grep -q "hapsim v1" "$v1root/ets/pages/index.js" || fail "P4-B v2: v1 was overwritten"
+residue=$(find "$p4b_data/data/bundles" -name '.tmp-*' -o -name '.old-*')
+[ -z "$residue" ] || fail "P4-B: temporary/old directories remain: $residue"
+
+echo "== P4-B a held instance lock refuses installation (install-locked)"
+if ! command -v flock >/dev/null 2>&1; then
+    echo "HAPSIM-P4B-LOCK-SKIPPED reason=no-flock" >&2
+else
+    lock_before=$(find "$p4b_data/data/bundles/com.example.app" -printf '%P %m\n' | sort)
+    p4b_lock=$p4b_data/run/p4b/.lock
+    flock "$p4b_lock" sleep 3 &
+    p4b_holder=$!
+    sleep 0.2
+    p4b_launch locked "$hap_dir/installable-v2.hap"
+    # flock(1) runs the command as a child that inherits the lock fd, so
+    # killing the wrapper is not enough; wait until a probe can take it.
+    kill "$p4b_holder" 2>/dev/null || true
+    wait "$p4b_holder" 2>/dev/null || true
+    p4b_lock_wait=0
+    while ! flock -n "$p4b_lock" true 2>/dev/null; do
+        sleep 0.1
+        p4b_lock_wait=$((p4b_lock_wait + 1))
+        [ "$p4b_lock_wait" -lt 80 ] || fail "P4-B locked: the test holder never released the lock"
+    done
+    [ "$p4b_code" -eq 2 ] || { cat "$tmp/p4b-locked.err"; fail "P4-B locked: expected exit 2"; }
+    grep -q 'reason=install-locked' "$tmp/p4b-locked.err" \
+        || { cat "$tmp/p4b-locked.err"; fail "P4-B locked: reason is not install-locked"; }
+    lock_after=$(find "$p4b_data/data/bundles/com.example.app" -printf '%P %m\n' | sort)
+    [ "$lock_before" = "$lock_after" ] || fail "P4-B locked: the bundle tree changed"
+    [ ! -e "$p4b_marker" ] || fail "P4-B locked: the engine ran for a refused install"
+fi
+
+echo "== P4-B version refusals happen before any write"
+for p4b_case in 'missing:install-version-missing' 'invalid:install-version-invalid'; do
+    p4b_name=${p4b_case%%:*}
+    p4b_reason=${p4b_case#*:}
+    p4b_droot=$p4b/version-$p4b_name
+    set +e
+    "$cli" run com.example.app --hap "$hap_dir/version-$p4b_name.hap" --headless \
+        --data-root "$p4b_droot" --host "$p4b_host" --sysroot "$p4b_sysroot" \
+        --engine "$p4b_host/bin/hapsim_engine" \
+        >"$tmp/p4b-version-$p4b_name.out" 2>"$tmp/p4b-version-$p4b_name.err"
+    p4b_ver_code=$?
+    "$cli" run com.example.app --hap "$hap_dir/version-$p4b_name.hap" --headless \
+        --data-root "$p4b_droot" --host "$p4b_host" --sysroot "$p4b_sysroot" \
+        --engine "$p4b_host/bin/hapsim_engine" --json \
+        >"$tmp/p4b-version-$p4b_name.json" 2>"$tmp/p4b-version-$p4b_name-json.err"
+    p4b_ver_json_code=$?
+    set -e
+    [ "$p4b_ver_code" -eq 2 ] \
+        || { cat "$tmp/p4b-version-$p4b_name.err"; fail "P4-B $p4b_name: expected exit 2"; }
+    grep -q "reason=$p4b_reason" "$tmp/p4b-version-$p4b_name.err" \
+        || { cat "$tmp/p4b-version-$p4b_name.err"; fail "P4-B $p4b_name: wrong reason"; }
+    [ "$p4b_ver_json_code" -eq 2 ] \
+        || fail "P4-B $p4b_name --json: expected exit 2"
+    grep -q "\"code\": \"$p4b_reason\"" "$tmp/p4b-version-$p4b_name.json" \
+        || { cat "$tmp/p4b-version-$p4b_name.json"; fail "P4-B $p4b_name --json: wrong code"; }
+    [ ! -e "$p4b_droot" ] || fail "P4-B $p4b_name: created the data root before refusing"
+done
+
+echo "== P4-B install failure keeps the previous version"
+if [ "$(id -u)" -eq 0 ]; then
+    echo "HAPSIM-P4B-ATOMIC-SKIPPED reason=root" >&2
+else
+    atomic_dir=$p4b_data/data/bundles/com.example.app
+    atomic_before=$(find "$atomic_dir" -printf '%P %m\n' | sort)
+    chmod 0555 "$atomic_dir"
+    p4b_launch atomic "$hap_dir/installable-v1.hap"
+    chmod 0700 "$atomic_dir"
+    [ "$p4b_code" -eq 2 ] || { cat "$tmp/p4b-atomic.err"; fail "P4-B atomic: expected exit 2"; }
+    grep -q 'reason=install-io' "$tmp/p4b-atomic.err" \
+        || { cat "$tmp/p4b-atomic.err"; fail "P4-B atomic: reason is not install-io"; }
+    atomic_after=$(find "$atomic_dir" -printf '%P %m\n' | sort)
+    [ "$atomic_before" = "$atomic_after" ] \
+        || fail "P4-B atomic: the previous install changed"
+    grep -q "hapsim v1" "$v1root/ets/pages/index.js" \
+        || fail "P4-B atomic: the previous install is no longer intact"
+    [ ! -e "$p4b_marker" ] || fail "P4-B atomic: the engine ran after a failed install"
+fi
 
 # U4: prove the run left nothing at the old fixed paths; all fixtures lived
 # under the per-run mktemp trees and were removed by cleanup_u1/cleanup_s1r.

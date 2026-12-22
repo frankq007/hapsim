@@ -8,6 +8,7 @@ description = "Run orchestration: plan -> launcher.conf -> engine (DESIGN §7.1)
 
 [dependencies]
 hapsim-dscore = { workspace = true }
+hapsim-install = { workspace = true }
 hapsim-launch = { workspace = true }
 hapsim-plan = { workspace = true }
 

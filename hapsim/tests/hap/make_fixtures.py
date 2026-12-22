@@ -102,27 +102,41 @@ def zip_bytes(entries):
     return bytes(out)
 
 
+def version_fields(version, version_code):
+    """JSON fragment for `app.versionName`/`app.versionCode`.
+
+    `version=None` omits both keys (the P4-B install-version-missing case).
+    """
+    if version is None:
+        return ""
+    fields = ', "versionName": "%s"' % version
+    if version_code is not None:
+        fields += ', "versionCode": %d' % version_code
+    return fields
+
+
 def module_json(bundle="com.example.app", module="entry", main="EntryAbility", abilities=None,
-                module_type="entry"):
+                module_type="entry", version="1.0.0", version_code=1):
     if abilities is None:
         abilities = [main, "Other$Ability"]
     names = ",".join('{"name":"%s"}' % name for name in abilities)
     return (
         '{\n'
-        '  "app": {"bundleName": "%s"},\n'
+        '  "app": {"bundleName": "%s"%s},\n'
         '  "module": {"name": "%s", "type": "%s", "mainElement": "%s",\n'
         '             "abilities": [%s]}\n'
-        '}\n' % (bundle, module, module_type, main, names)
+        '}\n' % (bundle, version_fields(version, version_code), module, module_type, main, names)
     ).encode()
 
 
-def config_json(bundle="com.example.fa", module="entry", main="MainAbility"):
+def config_json(bundle="com.example.fa", module="entry", main="MainAbility",
+                version="1.0.0", version_code=1):
     return (
         '{\n'
-        '  "app": {"bundleName": "%s"},\n'
+        '  "app": {"bundleName": "%s"%s},\n'
         '  "module": {"name": "%s", "mainAbility": "%s",\n'
         '             "abilities": [{"name": "%s"}]}\n'
-        '}\n' % (bundle, module, main, main)
+        '}\n' % (bundle, version_fields(version, version_code), module, main, main)
     ).encode()
 
 
@@ -365,6 +379,27 @@ def main():
     write("metadata-mismatch.hap",
           zip_bytes([entry("module.json", good),
                      entry("config.json", config_json(bundle="com.example.other"))]))
+
+    # 10: P4-B install fixtures.  Both versions of com.example.app carry a
+    # small, deterministic payload tree so the installed files can be compared.
+    def installable(version, version_code, marker):
+        return zip_bytes([
+            entry("module.json", module_json(version=version, version_code=version_code)),
+            entry("ets/pages/index.js", marker + b"\n"),
+            entry("resources/base/element/string.json",
+                  b'{"string": [{"name": "app_name", "value": "hapsim"}]}\n'),
+            entry("resources/rawfile/marker.txt", marker + b"\n", METHOD_STORED),
+        ])
+
+    write("installable-v1.hap", installable("1.0.0", 1, b"console.log('hapsim v1');"))
+    write("installable-v2.hap", installable("2.0.0", 2, b"console.log('hapsim v2');"))
+
+    # Installation refusals decided before any write: no versionName at all,
+    # and one that is not a single safe path component.
+    write("version-missing.hap",
+          zip_bytes([entry("module.json", module_json(version=None))]))
+    write("version-invalid.hap",
+          zip_bytes([entry("module.json", module_json(version="1.0/beta"))]))
 
 
 if __name__ == "__main__":
