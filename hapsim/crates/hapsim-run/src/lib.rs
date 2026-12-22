@@ -5,6 +5,7 @@
 //! waits for it, enforcing `--timeout` (exit 124) and forwarding its exit
 //! code unchanged.
 
+use std::env;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -254,6 +255,10 @@ pub fn execute(
     mode: Mode,
     events: EventStream,
 ) -> Result<Outcome> {
+    // The shim switch is validated before anything is created or written: a
+    // typo is a configuration error, not a partial launch.  config-only and
+    // dry-run see it too, so they cannot silently accept a bad value.
+    let shim_mode = hapsim_launch::ShimMode::from_env()?;
     // The fallback-derived engine target is checked first, before this
     // function creates anything: an unsafe target must leave no data root,
     // run/, instance directory or launcher.conf behind.  Only a real launch
@@ -352,7 +357,7 @@ pub fn execute(
             },
         ),
         Mode::Launch => {
-            let run = run_engine(&plan, paths, events)?;
+            let run = run_engine(&plan, paths, events, shim_mode)?;
             // An unparseable fd 3 line is a failed engine status, not an
             // invitation to trust stdout; only an absent/empty channel falls
             // back to the HAPSIM-ENGINE- event lines.
@@ -784,7 +789,12 @@ fn str_prefix(s: &str, max: usize) -> &str {
 /// instead of waiting for stdout EOF, then drains stdout for a short, bounded
 /// time.  A grandchild holding stdout can therefore neither add seconds nor
 /// blank the fields.
-fn run_engine(plan: &Plan, paths: &LaunchPaths, events: EventStream) -> Result<EngineRun> {
+fn run_engine(
+    plan: &Plan,
+    paths: &LaunchPaths,
+    events: EventStream,
+    shim_mode: hapsim_launch::ShimMode,
+) -> Result<EngineRun> {
     let engine = paths.engine_binary();
     // The file-level check already ran at the execute entry, before any
     // write.  A missing fallback target still produces the documented
@@ -810,6 +820,36 @@ fn run_engine(plan: &Plan, paths: &LaunchPaths, events: EventStream) -> Result<E
     let mut command = Command::new(&engine);
     command.arg(&plan.launcher_conf);
     command.args(plan.engine_args());
+    // P5 native shim injection (DESIGN §7.3.2 / §18.1 item 10).  Only the
+    // launcher sets this: musl fixes the search path before main, so an
+    // in-process setenv in the engine could not work.  `off` and a pack
+    // without a shim directory inject nothing and drop any stale shim
+    // variables, so the engine environment is exactly the pre-P5 one.
+    match hapsim_launch::plan_shim(
+        shim_mode,
+        &paths.host,
+        &engine,
+        &plan.instance_dir(),
+    ) {
+        Some(shim) => {
+            let base = env::var("LD_LIBRARY_PATH")
+                .ok()
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| hapsim_launch::expand_library_search_path(&paths.host));
+            command.env(
+                "LD_LIBRARY_PATH",
+                hapsim_launch::prepend_library_path(&shim.dir, &base),
+            );
+            command.env(hapsim_launch::SHIM_MODE_ENV, "prepend");
+            command.env(hapsim_launch::SHIM_DIR_ENV, &shim.dir);
+            command.env(hapsim_launch::SHIM_LOG_ENV, &shim.log);
+        }
+        None => {
+            command.env_remove(hapsim_launch::SHIM_MODE_ENV);
+            command.env_remove(hapsim_launch::SHIM_DIR_ENV);
+            command.env_remove(hapsim_launch::SHIM_LOG_ENV);
+        }
+    }
     command.stdout(Stdio::piped());
     if plan.timeout_ms.is_some() {
         // Own process group, so a timeout can take the engine's grandchildren

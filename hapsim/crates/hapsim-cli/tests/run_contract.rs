@@ -763,3 +763,44 @@ fn symlinked_data_root_is_rejected_and_the_target_untouched() {
     );
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// The shim switch is validated before the data root is created, so a typo
+/// cannot leave a half-prepared instance behind.
+#[test]
+fn invalid_shim_mode_is_rejected_before_side_effects() {
+    let root = temp_dir("shim-mode");
+    let host = root.join("host");
+    let sysroot = root.join("sysroot");
+    let data = root.join("data");
+    std::fs::create_dir_all(&host).unwrap();
+    std::fs::create_dir_all(&sysroot).unwrap();
+    let engine = script(&root, "engine-noop", "exit 0");
+    let output = Command::new(env!("CARGO_BIN_EXE_hapsim"))
+        .args([
+            "run",
+            "com.example.app",
+            "--headless",
+            "--instance",
+            "it",
+            "--data-root",
+            data.to_str().unwrap(),
+            "--host",
+            host.to_str().unwrap(),
+            "--sysroot",
+            sysroot.to_str().unwrap(),
+            "--engine",
+            engine.to_str().unwrap(),
+            "--config-only",
+        ])
+        .env("HAPSIM_SHIM_MODE", "append")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("not one of: prepend, off"),
+        "the switch error is missing: {stderr}"
+    );
+    assert!(!data.exists(), "a rejected switch created the data root");
+    std::fs::remove_dir_all(&root).unwrap();
+}

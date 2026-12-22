@@ -66,6 +66,134 @@ pub fn library_search_path() -> String {
         .join(":")
 }
 
+/// The same order with `${H}` expanded, used as the child's base
+/// `LD_LIBRARY_PATH` when the caller supplied none and shim injection is
+/// active.  `var.SYSROOT` does not appear in the image order (§2.1), so it is
+/// not an input here.
+pub fn expand_library_search_path(host: &Path) -> String {
+    DEVICE_LIB_PATH
+        .iter()
+        .map(|device| match device.strip_prefix("/system") {
+            Some(rest) => format!("{}{rest}", host.display()),
+            None => format!("{}/..{device}", host.display()),
+        })
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// P5 shim injection switch (DESIGN §7.3.2 / §18.1 item 10).
+///
+/// `prepend` is the default; `off` makes `hapsim-launch` inject nothing and
+/// remove the shim variables from the engine environment, so a run is
+/// byte-identical to pre-P5.  Any other value is a configuration error rather
+/// than a silently ignored typo.
+pub const SHIM_MODE_ENV: &str = "HAPSIM_SHIM_MODE";
+pub const SHIM_DIR_ENV: &str = "HAPSIM_SHIM_DIR";
+pub const SHIM_LOG_ENV: &str = "HAPSIM_SHIM_LOG";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShimMode {
+    Prepend,
+    Off,
+}
+
+impl ShimMode {
+    pub fn parse(value: Option<&str>) -> Result<Self> {
+        match value {
+            None | Some("") | Some("prepend") => Ok(ShimMode::Prepend),
+            Some("off") => Ok(ShimMode::Off),
+            Some(other) => Err(Error::config(format!(
+                "{SHIM_MODE_ENV}='{other}' is not one of: prepend, off"
+            ))),
+        }
+    }
+
+    pub fn from_env() -> Result<Self> {
+        match env::var(SHIM_MODE_ENV) {
+            Ok(value) => Self::parse(Some(&value)),
+            Err(env::VarError::NotPresent) => Ok(ShimMode::Prepend),
+            Err(env::VarError::NotUnicode(_)) => Err(Error::config(format!(
+                "{SHIM_MODE_ENV} is not valid UTF-8"
+            ))),
+        }
+    }
+}
+
+/// One resolved injection: the pack-provided shim directory for this engine's
+/// target ABI and the per-instance shim log path.
+#[derive(Debug, Clone)]
+pub struct ShimPlan {
+    pub dir: PathBuf,
+    pub log: PathBuf,
+}
+
+/// `$H/lib64/hapsim/shims/<arch>/` (DESIGN §6.2, §7.3.2).  `<arch>` is the
+/// engine's target ABI, not the build host's: on a multi-arch pack the shim
+/// must match the runtime that will load it.
+pub fn shim_dir(host: &Path, abi: &str) -> PathBuf {
+    host.join("lib64/hapsim/shims").join(abi)
+}
+
+/// Target ABI from the engine's ELF header, falling back to the build host's
+/// ABI when the target is not an ELF file (tests use shell scripts) or cannot
+/// be read.  The same mapping as `host_abi()` keeps OHOS's `arm64` spelling.
+pub fn target_abi(engine: &Path) -> String {
+    fn elf_machine(path: &Path) -> Option<u16> {
+        use std::io::Read;
+        let mut header = [0u8; 20];
+        let mut file = std::fs::File::open(path).ok()?;
+        file.read_exact(&mut header).ok()?;
+        if &header[0..4] != b"\x7fELF" || header[5] != 1 {
+            return None;
+        }
+        Some(u16::from_le_bytes([header[18], header[19]]))
+    }
+    match elf_machine(engine) {
+        Some(62) => "x86_64".to_string(),
+        Some(183) => "arm64".to_string(),
+        Some(3) => "x86".to_string(),
+        Some(40) => "arm".to_string(),
+        Some(243) => "riscv64".to_string(),
+        _ => host_abi().to_string(),
+    }
+}
+
+/// Resolve the injection for this run.  A missing shim directory is not an
+/// error: a P1–P4 pack has none, and injecting a nonexistent path would make
+/// every earlier stage carry P5 state.  `off` never injects anything.
+pub fn plan_shim(
+    mode: ShimMode,
+    host: &Path,
+    engine: &Path,
+    instance_dir: &Path,
+) -> Option<ShimPlan> {
+    if mode == ShimMode::Off {
+        return None;
+    }
+    let dir = shim_dir(host, &target_abi(engine));
+    if !dir.is_dir() {
+        return None;
+    }
+    Some(ShimPlan {
+        dir,
+        log: instance_dir.join("hapsim-shim.log"),
+    })
+}
+
+/// Put `shim` in front of `base` without reordering anything else.  An empty
+/// base yields just the shim directory; an already-prepended base is returned
+/// unchanged (idempotent, so a wrapper and the launcher cannot duplicate it).
+pub fn prepend_library_path(shim: &Path, base: &str) -> String {
+    let shim = shim.display().to_string();
+    if base.is_empty() {
+        return shim;
+    }
+    if base == shim || base.starts_with(&format!("{shim}:")) {
+        return base.to_string();
+    }
+    format!("{shim}:{base}")
+}
+
 #[derive(Debug, Clone)]
 pub struct LaunchPaths {
     /// `var.H`: host pack root (`host/bin/hapsim_engine`, `host/lib64/...`).
@@ -847,5 +975,93 @@ mod tests {
         };
         paths.verify_engine_target().unwrap();
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn shim_mode_parsing_is_closed() {
+        assert_eq!(ShimMode::parse(None).unwrap(), ShimMode::Prepend);
+        assert_eq!(ShimMode::parse(Some("")).unwrap(), ShimMode::Prepend);
+        assert_eq!(ShimMode::parse(Some("prepend")).unwrap(), ShimMode::Prepend);
+        assert_eq!(ShimMode::parse(Some("off")).unwrap(), ShimMode::Off);
+        let err = ShimMode::parse(Some("OFF")).unwrap_err();
+        assert!(err.to_string().contains("not one of: prepend, off"), "{err}");
+    }
+
+    /// The shim directory follows the engine's target ABI, not the host's.
+    #[test]
+    fn target_abi_comes_from_the_engine_elf_header() {
+        let root = std::env::temp_dir().join(format!(
+            "hapsim-launch-shim-abi-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut header = vec![0u8; 20];
+        header[0..4].copy_from_slice(b"\x7fELF");
+        header[4] = 2; // 64-bit
+        header[5] = 1; // little endian
+        header[18..20].copy_from_slice(&62u16.to_le_bytes());
+        let engine = root.join("engine");
+        std::fs::write(&engine, &header).unwrap();
+        assert_eq!(target_abi(&engine), "x86_64");
+        header[18..20].copy_from_slice(&183u16.to_le_bytes());
+        std::fs::write(&engine, &header).unwrap();
+        assert_eq!(target_abi(&engine), "arm64");
+        // A script is not an ELF: fall back to the build host's ABI instead of
+        // inventing one.
+        std::fs::write(&engine, "#!/bin/sh\n").unwrap();
+        assert_eq!(target_abi(&engine), host_abi());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn shim_plan_honours_off_and_a_missing_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "hapsim-launch-shim-plan-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let host = root.join("host");
+        let engine = root.join("engine");
+        let instance = root.join("run/p5");
+        std::fs::write(&engine, "#!/bin/sh\n").unwrap();
+        let abi = host_abi();
+        let dir = shim_dir(&host, abi);
+        assert_eq!(dir, host.join("lib64/hapsim/shims").join(abi));
+        // Missing directory: a P1-P4 pack stays exactly as it was.
+        assert!(plan_shim(ShimMode::Prepend, &host, &engine, &instance).is_none());
+        std::fs::create_dir_all(&dir).unwrap();
+        let plan = plan_shim(ShimMode::Prepend, &host, &engine, &instance).unwrap();
+        assert_eq!(plan.dir, dir);
+        assert_eq!(plan.log, instance.join("hapsim-shim.log"));
+        assert!(plan_shim(ShimMode::Off, &host, &engine, &instance).is_none());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn expanded_order_is_the_rendered_order_with_h_expanded() {
+        let host = Path::new("/pack/system");
+        let expanded = expand_library_search_path(host);
+        let rendered = library_search_path().replace("${H}", "/pack/system");
+        assert_eq!(expanded, rendered);
+        assert!(expanded.starts_with("/pack/system/lib64:"));
+        assert!(expanded.ends_with("/pack/system/lib64/module/ani"));
+        assert!(!expanded.contains("${"));
+        assert!(!expanded.contains("/ndk"));
+    }
+
+    #[test]
+    fn prepending_keeps_the_rest_of_the_order_and_is_idempotent() {
+        let shim = Path::new("/pack/host/lib64/hapsim/shims/x86_64");
+        assert_eq!(
+            prepend_library_path(shim, "/a:/b"),
+            "/pack/host/lib64/hapsim/shims/x86_64:/a:/b"
+        );
+        assert_eq!(
+            prepend_library_path(shim, ""),
+            "/pack/host/lib64/hapsim/shims/x86_64"
+        );
+        let once = prepend_library_path(shim, "/a:/b");
+        assert_eq!(prepend_library_path(shim, &once), once);
     }
 }
