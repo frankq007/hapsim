@@ -208,6 +208,29 @@ def main():
                                config_json(bundle="com.example.other"))]),
               1))
 
+    # 5c: names that only the strict per-component policy catches.  The zip
+    # crate accepts all four as ordinary names; preflight must refuse each
+    # with hap-zip-unsafe and its own detail.
+    write("empty-name.hap",
+          zip_bytes([entry("module.json", good),
+                     entry("", b"x", METHOD_STORED)]))
+    write("nul-name.hap",
+          zip_bytes([entry("module.json", good),
+                     entry("x\0y", b"x", METHOD_STORED)]))
+    write("backslash-name.hap",
+          zip_bytes([entry("module.json", good),
+                     entry("a\\b", b"x", METHOD_STORED)]))
+    write("drive-name.hap",
+          zip_bytes([entry("module.json", good),
+                     entry("C:evil", b"x", METHOD_STORED)]))
+
+    # 5d: more entries than the 4096 cap.  The scan rejects the declared
+    # count before walking the directory or constructing the zip crate.
+    write("too-many-entries.hap",
+          zip_bytes([entry("module.json", good)]
+                    + [entry("d%04d" % index, b"", METHOD_STORED)
+                       for index in range(4096)]))
+
     # 8: size limits.  huge-entry declares 2 MiB (> 1 MiB metadata cap);
     # zip-bomb lies (declares 1 KiB) but inflates to 2 MiB, so the inflater
     # must stop at the declared/limit size.

@@ -2279,6 +2279,16 @@ warning（目录级 `file=null`）。只有“一个可读 profile 都没有”�
 - HAP 预检拒绝 abc/API 不匹配的包，并给出版本要求；
 - 宿主运行时与 bootstrap.abc 必须同版本发布。
 
+### 11.4 验收清单
+
+- HAP 预检的每条 reason 判据至少 1 个单测 + 1 个黑盒用例；确实无法
+  黑盒的例外（64 MiB HAP 文件、central directory 4 MiB、ZIP64
+  哨兵/locator、多盘，以及暂无独立坏 JSON fixture 的
+  `hap-json-invalid`）必须在 README 的覆盖分层里注明“单测锁定”。
+- 纯冗余防御（无法被行为测试区分，例如 `ZipArchive::len()` 二次核对、
+  `read_text` 的 produced-vs-declared 与最终 1 MiB 复核）必须在代码
+  注释与 README 标注“冗余防御，代码审查确认”。
+
 ---
 
 ## 12. 实施阶段（P0–P15）

@@ -1567,9 +1567,23 @@ p4a_fail absolute "$hap_dir/absolute-path.hap" hap-zip-unsafe
 p4a_fail symlink "$hap_dir/symlink.hap" hap-zip-unsafe
 p4a_fail under-report-symlink "$hap_dir/under-report-symlink.hap" hap-zip-invalid
 p4a_fail under-report-mismatch "$hap_dir/under-report-mismatch.hap" hap-zip-invalid
+p4a_fail empty-name "$hap_dir/empty-name.hap" hap-zip-unsafe
+p4a_fail nul-name "$hap_dir/nul-name.hap" hap-zip-unsafe
+p4a_fail backslash-name "$hap_dir/backslash-name.hap" hap-zip-unsafe
+p4a_fail drive-name "$hap_dir/drive-name.hap" hap-zip-unsafe
+for p4a_case in 'empty-name:unsafe: empty name' \
+                'nul-name:unsafe: contains NUL' \
+                'backslash-name:unsafe: backslash separator' \
+                'drive-name:unsafe: drive-letter path'; do
+    p4a_name=${p4a_case%%:*}
+    p4a_detail=${p4a_case#*:}
+    grep -qF -- "$p4a_detail" "$tmp/p4a-$p4a_name.err" \
+        || { cat "$tmp/p4a-$p4a_name.err"; fail "P4-A $p4a_name: missing detail '$p4a_detail'"; }
+done
 p4a_fail huge "$hap_dir/huge-entry.hap" hap-entry-too-large
 p4a_fail bomb "$hap_dir/zip-bomb.hap" hap-entry-too-large
 p4a_fail total "$hap_dir/total-too-large.hap" hap-entry-too-large
+p4a_fail entry-count "$hap_dir/too-many-entries.hap" hap-entry-too-large
 p4a_fail encrypted "$hap_dir/encrypted.hap" hap-zip-unsupported
 p4a_fail not-zip "$hap_dir/not-zip.hap" hap-not-zip
 p4a_fail missing "$tmp/p4a-absent.hap" hap-missing

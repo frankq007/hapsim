@@ -93,6 +93,20 @@ fn scan_error(path: &Path, err: eocd::ScanError) -> Error {
     hap_error(path, token, err.detail)
 }
 
+/// Reject a metadata entry whose declared uncompressed size exceeds the
+/// 1 MiB cap.  Split out so the predicate is directly testable: the read
+/// path has a second, shadowing cap (see [`read_text`]).
+fn check_declared_metadata_size(path: &Path, name: &str, size: u64) -> Result<()> {
+    if size > MAX_METADATA_ENTRY_BYTES as u64 {
+        return Err(hap_error(
+            path,
+            reason::HAP_ENTRY_TOO_LARGE,
+            format!("entry {name:?} declares {size} bytes, over the 1 MiB metadata limit"),
+        ));
+    }
+    Ok(())
+}
+
 fn archive_error(path: &Path, err: ZipError) -> Error {
     let token = match &err {
         ZipError::UnsupportedArchive(_) => reason::HAP_ZIP_UNSUPPORTED,
@@ -179,14 +193,8 @@ pub fn preflight(path: &Path) -> Result<HapPreflight> {
                 "config.json" => Some(Target::Config),
                 _ => None,
             };
-            if target.is_some() && size > MAX_METADATA_ENTRY_BYTES as u64 {
-                return Err(hap_error(
-                    path,
-                    reason::HAP_ENTRY_TOO_LARGE,
-                    format!(
-                        "entry {name:?} declares {size} bytes, over the 1 MiB metadata limit"
-                    ),
-                ));
+            if target.is_some() {
+                check_declared_metadata_size(path, &name, size)?;
             }
             target
         };
@@ -342,6 +350,8 @@ fn read_text(path: &Path, archive: &mut Archive, index: usize, name: &str) -> Re
             format!("entry {name:?} inflates past its declared size"),
         ));
     }
+    // Defense in depth: an undersized output is normally rejected by the
+    // crate's CRC/EOF handling first; no current fixture distinguishes this.
     if bytes.len() as u64 != declared {
         return Err(hap_error(
             path,
@@ -352,6 +362,9 @@ fn read_text(path: &Path, archive: &mut Archive, index: usize, name: &str) -> Re
             ),
         ));
     }
+    // Redundant: `declared` is already <= 1 MiB (checked during the walk) and
+    // the produced size must equal it above, so this is fail-closed depth
+    // that no test can reach independently.
     if bytes.len() > MAX_METADATA_ENTRY_BYTES {
         return Err(hap_error(
             path,
@@ -679,6 +692,41 @@ mod tests {
             .unwrap()
     }
 
+    fn raw_eocd(entries: u16, cd_size: u32, cd_offset: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&eocd::SIG_EOCD.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&entries.to_le_bytes());
+        out.extend_from_slice(&entries.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    /// Insert a ZIP64 locator record immediately before the EOCD.  The scan
+    /// must refuse it before the zip crate is constructed.
+    fn with_zip64_locator(mut bytes: Vec<u8>) -> Vec<u8> {
+        let pos = bytes
+            .windows(4)
+            .rposition(|window| window == eocd::SIG_EOCD.to_le_bytes())
+            .unwrap();
+        let mut locator = Vec::new();
+        locator.extend_from_slice(&eocd::SIG_ZIP64_LOCATOR.to_le_bytes());
+        locator.extend_from_slice(&[0u8; 16]);
+        bytes.splice(pos..pos, locator);
+        bytes
+    }
+
+    /// Rewrite the compression method in both the local and central headers.
+    fn with_method(mut bytes: Vec<u8>, method: u16) -> Vec<u8> {
+        bytes[8..10].copy_from_slice(&method.to_le_bytes());
+        let central = central_signature_offset(&bytes);
+        bytes[central + 10..central + 12].copy_from_slice(&method.to_le_bytes());
+        bytes
+    }
+
     #[test]
     fn preflights_module_json_and_uses_the_declared_ability() {
         let bytes = zip_bytes(&[("module.json", GOOD_MODULE.as_bytes(), true)]);
@@ -874,6 +922,49 @@ mod tests {
         with_temp_hap("corrupt-crc", &bytes, |path| {
             let err = preflight(path).unwrap_err();
             assert_eq!(err.code(), reason::HAP_ZIP_INVALID);
+        });
+    }
+
+    #[test]
+    fn declared_metadata_size_limit_is_checked_directly() {
+        let path = Path::new("fixture.hap");
+        check_declared_metadata_size(path, "module.json", MAX_METADATA_ENTRY_BYTES as u64)
+            .unwrap();
+        let err = check_declared_metadata_size(
+            path,
+            "module.json",
+            MAX_METADATA_ENTRY_BYTES as u64 + 1,
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), reason::HAP_ENTRY_TOO_LARGE);
+        assert!(err.to_string().contains("1 MiB"), "{err}");
+    }
+
+    #[test]
+    fn zip64_locator_maps_to_zip_unsupported() {
+        let bytes = zip_bytes(&[("module.json", GOOD_MODULE.as_bytes(), true)]);
+        with_temp_hap("zip64-locator", &with_zip64_locator(bytes), |path| {
+            let err = preflight(path).unwrap_err();
+            assert_eq!(err.code(), reason::HAP_ZIP_UNSUPPORTED);
+        });
+    }
+
+    #[test]
+    fn excess_entry_count_maps_to_entry_too_large() {
+        // The scan rejects the declared count before any directory walk, so a
+        // bare EOCD is enough; nothing here reaches the zip crate.
+        with_temp_hap("too-many", &raw_eocd(5000, 0, 0), |path| {
+            let err = preflight(path).unwrap_err();
+            assert_eq!(err.code(), reason::HAP_ENTRY_TOO_LARGE);
+        });
+    }
+
+    #[test]
+    fn unknown_compression_method_maps_to_zip_unsupported() {
+        let bytes = zip_bytes(&[("module.json", GOOD_MODULE.as_bytes(), false)]);
+        with_temp_hap("method-12", &with_method(bytes, 12), |path| {
+            let err = preflight(path).unwrap_err();
+            assert_eq!(err.code(), reason::HAP_ZIP_UNSUPPORTED);
         });
     }
 
