@@ -71,7 +71,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 97 个：87 单元 + 10 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 108 个：92 单元 + 16 CLI 黑盒契约）+ `p1.sh` |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
 | OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并执行 bootstrap | 已实现（依赖本地镜像 sysroot） | `p3.sh` |
@@ -106,7 +106,7 @@ conf；config-only/dry-run 走 print-only）；`p1.sh` 的 held-lock 用例
 
 ```bash
 tests/integration/run-all.sh       # cargo test + engine/boot selftest + P1/P2 + P3
-cargo test                         # workspace 测试（98 个）
+cargo test                         # workspace 测试（108 个）
 native/engine/selftest.sh          # 配置/实例/param/锁
 node arkts/bootstrap/selftest.js   # SA 表/占位 id/消息净化（run-all 已包含）
 tests/integration/p1.sh            # P1/P2 验收
@@ -204,7 +204,14 @@ pack 检查其 `host/`、`sysroot/`、`host/bin/`，所以“开发树回退”�
 存活判定），自动派生 `<bundleName>-2`、`-3`…；显式 `--instance` 不派生：
 launch 模式指向存活实例时直接 exit 2，`--config-only`/`--dry-run` 则只
 打印、exit 0，且绝不覆盖该实例的 `launcher.conf`。数据根默认
-`$HAPSIM_HOME` 或 `~/.hapsim`。
+`$HAPSIM_HOME` 或 `~/.hapsim`。**`--data-root` 必须是专用目录**：不存在时
+以 0700 创建；已存在时必须为空，或只含 hapsim 布局的 `run/`、`packs/`、
+`profiles/`（且都是真实目录）。`--data-root` 本身是符号链接、含外来文件或
+白名单外的条目时 exit 2，`reason=data-root-not-dedicated`（`--json` 的
+`error` 对象带 `path`），**拒绝前不写文件、不改权限、不跟随符号链接**。
+已存在且通过校验的数据根与 `run/` 不会被 chmod；只有 hapsim 新建的目录才是
+0700（实例目录由 engine 收敛到 0700，是文档化的例外）。见 DESIGN §18.1
+第 14 项。
 
 真实 `run` 会写 conf、exec engine、等待退出并原样转发退出码；`--timeout`
 到点杀掉 engine 的整个进程组并返回 124。`--timeout` 上限为 365 天
@@ -521,7 +528,7 @@ RenderService/EGL/GPU；`selftest.sh` 校验 PNG 尺寸、颜色与文字像素�
   `p3.sh` 需要本机已提取的镜像 sysroot 才会运行，否则 `run-all.sh` 打印
   `P3 integration SKIPPED`。
 
-`tests/integration/run-all.sh` 一条命令跑完：`cargo test`（98 个）、
+`tests/integration/run-all.sh` 一条命令跑完：`cargo test`（108 个）、
 engine selftest、bootstrap selftest（node 不存在时 exit 2）、P1/P2 与
 （镜像 sysroot 存在时的）P3 集成测试。脚本用 bash `set -o pipefail`：
 任一子测试失败会立即停止，不会在失败后仍打印 OK。缺镜像 sysroot 时 P3

@@ -11,6 +11,9 @@ status=0
 "$here/build.sh" >/dev/null
 rm -rf "$tmp"
 mkdir -p "$tmp"
+# The CLI creates a missing data root 0700; the fixture mirrors that.  The
+# engine no longer tightens a pre-existing data root/run.
+chmod 700 "$tmp"
 
 fail() {
     echo "FAIL: $*" >&2
@@ -77,6 +80,8 @@ echo "ok: --check merged parameter table"
 # empty .lock: the probe may leave one behind, and the engine must still be
 # able to acquire, truncate and write its pid into it.
 mkdir -p "$tmp/run/selftest"
+# The CLI creates run/ 0700; the engine must not be what makes it private.
+chmod 700 "$tmp/run"
 : >"$tmp/run/selftest/.lock"
 set +e
 "$engine" "$tmp/live.conf" --bundle com.example --headless >"$out/log.txt" 2>&1
@@ -114,6 +119,18 @@ else
     [ ! -e "$dir/data/param/persist.para" ] || fail "fresh run wrote persist.para"
     echo "ok: instance tree and param seeding"
 fi
+
+# An existing data root and run/ keep their modes: only directories the engine
+# creates are 0700.  (The CLI owns the dedicated-data-root contract; a user's
+# chosen mode on a dedicated layout must survive a run.)
+chmod 750 "$tmp" "$tmp/run"
+set +e
+"$engine" "$tmp/live.conf" --bundle com.example --headless >"$out/log.txt" 2>&1
+set -e
+[ "$(stat -c %a "$tmp")" = 750 ] || fail "engine chmodded an existing data root"
+[ "$(stat -c %a "$tmp/run")" = 750 ] || fail "engine chmodded an existing run/"
+chmod 700 "$tmp" "$tmp/run"
+echo "ok: existing data root/run modes are preserved"
 
 # User values in persist.para are the highest layer and must survive a run.
 user_persist=$(printf 'hapsim.userKey=user\nconst.product.devicetype=watch\nconst.product.model=Persisted Model')

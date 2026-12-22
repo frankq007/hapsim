@@ -45,6 +45,18 @@ fn error_json(err: &Error) -> Json {
     let mut error = std::collections::BTreeMap::new();
     error.insert("code".to_string(), Json::Str(err.code().to_string()));
     error.insert("message".to_string(), Json::Str(err.to_string()));
+    // The data root rejection is a documented reason with the offending path,
+    // so an agent can fix the invocation without parsing the message.
+    if let Error::DataRootNotDedicated { path, .. } = err {
+        error.insert(
+            "reason".to_string(),
+            Json::Str("data-root-not-dedicated".to_string()),
+        );
+        error.insert(
+            "path".to_string(),
+            Json::Str(path.display().to_string()),
+        );
+    }
     let mut root = std::collections::BTreeMap::new();
     root.insert("schemaVersion".to_string(), Json::Num(1.0));
     root.insert("error".to_string(), Json::Obj(error));
@@ -102,7 +114,7 @@ RUN OPTIONS
   --hap FILE            P4 only; rejected (exit 2) until HAP preflight exists
   --instance NAME       data sandbox ~/.hapsim/run/NAME
   --fresh               clear app data (data/app, data/storage, cache)
-  --data-root DIR       override ~/.hapsim
+  --data-root DIR       override ~/.hapsim (must be a dedicated directory)
   --host DIR            host pack root (var.H); default $HAPSIM_HOST or ./host
   --sysroot DIR         image root (var.SYSROOT); default $HAPSIM_SYSROOT or ./sysroot
   --engine FILE         engine binary; default $HAPSIM_ENGINE or <host>/bin/hapsim_engine

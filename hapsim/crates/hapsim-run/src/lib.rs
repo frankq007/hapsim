@@ -228,6 +228,13 @@ pub fn execute(
     mode: Mode,
     events: EventStream,
 ) -> Result<Outcome> {
+    // The data root contract comes first: a non-dedicated directory must be
+    // rejected before the liveness probe or the write path can create anything
+    // or tighten its mode.  A missing root is created 0700 here.
+    ensure_dedicated_data_root(&plan.data_root)?;
+    // Create run/ up front: the lock probe below would otherwise create it as
+    // a side effect of create_dir_all with the umask default.
+    ensure_private_dir(&plan.instance_root)?;
     // Liveness is the instance flock.  Fail closed: an unreadable lock is an
     // error, never "not live" (that would allow a double start).
     let instance_dir = plan.instance_dir();
@@ -266,10 +273,9 @@ pub fn execute(
     let (conf_text, conf_written) = if instance_running {
         (hapsim_launch::render(&plan, paths), None)
     } else {
-        // The data root and run/ are user-private, including when the CLI
-        // creates them before the engine does.
-        ensure_private_dir(&plan.data_root)?;
-        ensure_private_dir(&plan.instance_root)?;
+        // The data root and run/ were already validated/created above; the
+        // instance dir is created by the lock path when missing.  Existing
+        // directories keep their modes.
         (
             hapsim_launch::generate(&plan, paths)?,
             Some(plan.launcher_conf.clone()),
@@ -338,15 +344,86 @@ pub fn execute(
     })
 }
 
-/// Create a directory (and its parents) and make it user-only.  Never leaves
-/// a data root or run/ at the umask default.
-fn ensure_private_dir(dir: &Path) -> Result<()> {
+/// The only entries a pre-existing data root may contain: `run/` (instances),
+/// `packs/` and `profiles/` (the implicit `HAPSIM_HOME` profile sources, see
+/// `hapsim-profile`'s `home_profile_dirs`).  Everything else is foreign.
+pub const DATA_ROOT_LAYOUT: [&str; 3] = ["packs", "profiles", "run"];
+
+/// Enforce the `--data-root` contract.  A missing root is created user-only;
+/// an existing one must be a real directory (never a symlink) whose entries
+/// are all hapsim layout directories.  The rejection path has no side
+/// effects: no mkdir, no chmod, no file writes, and no symlink traversal.
+fn ensure_dedicated_data_root(dir: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(dir) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => create_private_dir(dir),
+        Err(err) => Err(Error::io(dir, err)),
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(Error::data_root_not_dedicated(dir, "it is a symbolic link"));
+            }
+            if !meta.is_dir() {
+                return Err(Error::data_root_not_dedicated(dir, "it is not a directory"));
+            }
+            let entries = std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))?;
+            for entry in entries {
+                let entry = entry.map_err(|e| Error::io(dir, e))?;
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else {
+                    return Err(Error::data_root_not_dedicated(
+                        dir,
+                        "it contains an entry whose name is not valid UTF-8",
+                    ));
+                };
+                if !DATA_ROOT_LAYOUT.contains(&name) {
+                    return Err(Error::data_root_not_dedicated(
+                        dir,
+                        format!("it contains the unexpected entry '{name}'"),
+                    ));
+                }
+                let file_type = entry.file_type().map_err(|e| Error::io(dir, e))?;
+                if file_type.is_symlink() {
+                    return Err(Error::data_root_not_dedicated(
+                        dir,
+                        format!("its layout entry '{name}' is a symbolic link"),
+                    ));
+                }
+                if !file_type.is_dir() {
+                    return Err(Error::data_root_not_dedicated(
+                        dir,
+                        format!("its layout entry '{name}' is not a directory"),
+                    ));
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Create `dir` and missing parents with mode 0700.  Only used for
+/// directories hapsim creates itself.
+fn create_private_dir(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
-    let mut perms = std::fs::metadata(dir)
-        .map_err(|e| Error::io(dir, e))?
-        .permissions();
+    let meta = std::fs::symlink_metadata(dir).map_err(|e| Error::io(dir, e))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(Error::data_root_not_dedicated(dir, "it is not a real directory"));
+    }
+    let mut perms = meta.permissions();
     perms.set_mode(0o700);
     std::fs::set_permissions(dir, perms).map_err(|e| Error::io(dir, e))
+}
+
+/// Create `dir` (and parents) user-only when it is missing.  An existing
+/// directory is never chmodded: hapsim only tightens directories it created.
+fn ensure_private_dir(dir: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(Error::io(
+            dir,
+            io::Error::new(io::ErrorKind::AlreadyExists, "not a real directory"),
+        )),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => create_private_dir(dir),
+        Err(err) => Err(Error::io(dir, err)),
+    }
 }
 
 /// Take the instance flock without blocking.  `Ok(None)` means a live owner
@@ -818,6 +895,13 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
+    /// The dedicated data root used by every test.  Fixtures (engine scripts,
+    /// pid files) live beside it, never inside it: a foreign entry makes the
+    /// root non-dedicated by design.
+    fn data_root(root: &Path) -> std::path::PathBuf {
+        root.join("data")
+    }
+
     fn plan(root: &std::path::Path) -> Plan {
         Options {
             bundle: "com.example.app".into(),
@@ -832,11 +916,15 @@ mod tests {
             renderer: Renderer::Auto,
             audio: AudioBackend::Null,
             timeout_ms: None,
-            data_root: root.to_path_buf(),
+            data_root: data_root(root),
             want: Vec::new(),
         }
         .plan()
         .unwrap()
+    }
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
 
     fn paths(engine: Option<std::path::PathBuf>) -> LaunchPaths {
@@ -876,6 +964,8 @@ mod tests {
     #[test]
     fn config_only_writes_a_readable_conf() {
         let root = std::env::temp_dir().join(format!("hapsim-run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(!data_root(&root).exists(), "the data root starts missing");
         let outcome =
             execute(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off).unwrap();
         assert!(outcome.conf_text.contains("var.H"));
@@ -895,12 +985,13 @@ mod tests {
             & 0o777;
         assert_eq!(conf_mode, 0o600, "launcher.conf must be user-only");
         assert_eq!(dir_mode, 0o700, "instance dir must be user-only");
-        let mode = |path: &Path| {
-            std::fs::metadata(path).unwrap().permissions().mode() & 0o777
-        };
-        assert_eq!(mode(&root), 0o700, "hapsim data root must be user-only");
         assert_eq!(
-            mode(&root.join("run")),
+            mode(&data_root(&root)),
+            0o700,
+            "a data root hapsim created must be user-only"
+        );
+        assert_eq!(
+            mode(&data_root(&root).join("run")),
             0o700,
             "hapsim run/ must be user-only"
         );
@@ -912,10 +1003,132 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    fn set_mode(path: &Path, mode: u32) {
+        let mut perms = std::fs::metadata(path).unwrap().permissions();
+        perms.set_mode(mode);
+        std::fs::set_permissions(path, perms).unwrap();
+    }
+
+    fn entries(path: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(path)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn existing_empty_data_root_is_accepted_and_keeps_its_mode() {
+        let root = std::env::temp_dir().join(format!("hapsim-run-empty-{}", std::process::id()));
+        let data = data_root(&root);
+        std::fs::create_dir_all(&data).unwrap();
+        set_mode(&data, 0o755);
+        let outcome =
+            execute(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off).unwrap();
+        assert_eq!(outcome.exit_code, 0);
+        assert!(data.join("run/p1-run/launcher.conf").is_file());
+        assert_eq!(mode(&data), 0o755, "an existing empty root must not be chmodded");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn existing_layout_is_accepted_and_modes_are_preserved() {
+        let root = std::env::temp_dir().join(format!("hapsim-run-layout-{}", std::process::id()));
+        let data = data_root(&root);
+        execute(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off).unwrap();
+        // `packs/` and `profiles/` are the other hapsim-owned entries.
+        std::fs::create_dir_all(data.join("packs")).unwrap();
+        std::fs::create_dir_all(data.join("profiles")).unwrap();
+        set_mode(&data, 0o751);
+        set_mode(&data.join("run"), 0o750);
+        let outcome =
+            execute(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off).unwrap();
+        assert_eq!(outcome.exit_code, 0);
+        assert!(outcome.conf_written.is_some());
+        assert_eq!(mode(&data), 0o751, "an existing dedicated root must keep its mode");
+        assert_eq!(
+            mode(&data.join("run")),
+            0o750,
+            "an existing run/ must keep its mode"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn foreign_entry_rejects_the_data_root_without_side_effects() {
+        let root =
+            std::env::temp_dir().join(format!("hapsim-run-foreign-{}", std::process::id()));
+        let data = data_root(&root);
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("notes.txt"), "user notes\n").unwrap();
+        set_mode(&data, 0o751);
+        let before_entries = entries(&data);
+        let before_mode = mode(&data);
+        let before_mtime = std::fs::metadata(&data).unwrap().modified().unwrap();
+
+        let err = execute(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off)
+            .unwrap_err();
+        match &err {
+            Error::DataRootNotDedicated { path, .. } => assert_eq!(path, &data),
+            other => panic!("expected data-root-not-dedicated, got {other:?}"),
+        }
+        assert_eq!(err.exit_code(), 2);
+        assert_eq!(err.code(), "data-root-not-dedicated");
+        // Zero side effects: no run/, no chmod, no new entry, no mtime change.
+        assert!(!data.join("run").exists(), "the rejection created run/");
+        assert_eq!(entries(&data), before_entries, "the rejection added an entry");
+        assert_eq!(mode(&data), before_mode, "the rejection chmodded the root");
+        assert_eq!(
+            std::fs::metadata(&data).unwrap().modified().unwrap(),
+            before_mtime,
+            "the rejection touched the directory"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn symlinked_data_root_is_rejected_and_the_target_untouched() {
+        let root = std::env::temp_dir().join(format!("hapsim-run-link-{}", std::process::id()));
+        let target = root.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        set_mode(&target, 0o755);
+        std::os::unix::fs::symlink(&target, data_root(&root)).unwrap();
+        let before_mtime = std::fs::metadata(&target).unwrap().modified().unwrap();
+
+        let err = execute(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off)
+            .unwrap_err();
+        assert!(matches!(err, Error::DataRootNotDedicated { .. }));
+        assert_eq!(entries(&target), Vec::<String>::new(), "the link was followed");
+        assert_eq!(mode(&target), 0o755, "the target was chmodded");
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().modified().unwrap(),
+            before_mtime,
+            "the target was touched"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn layout_entries_that_are_symlinks_are_rejected() {
+        let root = std::env::temp_dir().join(format!("hapsim-run-linkrun-{}", std::process::id()));
+        let data = data_root(&root);
+        std::fs::create_dir_all(&data).unwrap();
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, data.join("run")).unwrap();
+        let err = execute(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off)
+            .unwrap_err();
+        assert!(matches!(err, Error::DataRootNotDedicated { .. }));
+        assert_eq!(entries(&outside), Vec::<String>::new(), "run/ was followed");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn config_only_on_a_live_instance_prints_without_overwriting() {
         let root = std::env::temp_dir().join(format!("hapsim-run-live-{}", std::process::id()));
-        let dir = root.join("run/p1-run");
+        let dir = data_root(&root).join("run/p1-run");
         std::fs::create_dir_all(&dir).unwrap();
         let sentinel = "SENTINEL: the live instance owns this file\n";
         std::fs::write(dir.join("launcher.conf"), sentinel).unwrap();
@@ -937,7 +1150,7 @@ mod tests {
     #[test]
     fn launch_on_a_live_instance_is_exit_2_and_keeps_the_conf() {
         let root = std::env::temp_dir().join(format!("hapsim-run-live2-{}", std::process::id()));
-        let dir = root.join("run/p1-run");
+        let dir = data_root(&root).join("run/p1-run");
         std::fs::create_dir_all(&dir).unwrap();
         let sentinel = "SENTINEL\n";
         std::fs::write(dir.join("launcher.conf"), sentinel).unwrap();
@@ -1004,7 +1217,7 @@ mod tests {
     fn fresh_reset_is_left_to_the_engine() {
         let root = std::env::temp_dir().join(format!("hapsim-run6-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        let marker = root.join("run/p1-run/data/app/marker");
+        let marker = data_root(&root).join("run/p1-run/data/app/marker");
         std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
         std::fs::write(&marker, "live").unwrap();
         // The engine can still see the marker: the CLI did not delete it
@@ -1386,7 +1599,7 @@ printf 'AFTER\n'",
     #[test]
     fn write_path_lock_is_exclusive() {
         let root = std::env::temp_dir().join(format!("hapsim-run-lock-{}", std::process::id()));
-        let dir = root.join("run/p1-run");
+        let dir = data_root(&root).join("run/p1-run");
         let lock = hold_lock(&dir);
         assert!(
             try_lock_instance(&dir).unwrap().is_none(),

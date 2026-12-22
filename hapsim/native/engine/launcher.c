@@ -210,29 +210,6 @@ static void mkdir_p_mode(const char *path, mode_t mode)
     free(copy);
 }
 
-/* Chmod a directory we own to a private mode.  A missing path is fine: the
- * caller may be tightening an ancestor it did not create. */
-static void tighten_dir(const char *path, mode_t mode)
-{
-    if (chmod(path, mode) != 0 && errno != ENOENT)
-        hapsim_die_reason("internal-error", "chmod %s: %s", path, strerror(errno));
-}
-
-/* Parent directory of an absolute path; NULL for "/" or no slash. */
-static char *parent_dir(const char *path)
-{
-    const char *slash = strrchr(path, '/');
-    if (slash == NULL || slash == path)
-        return NULL;
-    size_t n = (size_t)(slash - path);
-    char *out = malloc(n + 1);
-    if (out == NULL)
-        hapsim_die_reason("internal-error", "out of memory");
-    memcpy(out, path, n);
-    out[n] = '\0';
-    return out;
-}
-
 /* The param store is user-private.  The engine never writes persist.para (it
  * is user state), but it tightens any regular files already there so a
  * umask-created 0644 file cannot stay group/world readable. */
@@ -542,28 +519,35 @@ static void seed_params(ParamMap *params, const HapsimConf *conf,
 static void create_instance(const char *root, const char *instance, ParamMap *params,
                             const HapsimConf *conf, int fresh)
 {
+    /* Deep defence: the CLI owns the dedicated-data-root contract, but never
+     * follow a symlinked run/ or instance dir into a shared directory.  Check
+     * run/ *before* creating anything below it.  The engine also never chmods
+     * an existing run/ or data root: only directories it creates stay
+     * user-private (the instance dir below is the documented exception: it is
+     * a hapsim sandbox, not a user directory). */
+    struct stat st;
+    if (lstat(root, &st) == 0) {
+        if (!S_ISDIR(st.st_mode))
+            hapsim_die_reason("data-root-not-dedicated",
+                              "%s is not a real directory", root);
+    } else if (errno != ENOENT) {
+        hapsim_die_reason("internal-error", "lstat %s: %s", root, strerror(errno));
+    }
     char *rel = join_path(root, instance);
     mkdir_p_mode(rel, 0700);
+    if (lstat(rel, &st) != 0 || !S_ISDIR(st.st_mode))
+        hapsim_die_reason("data-root-not-dedicated",
+                          "%s is not a real directory", rel);
     /* Resolve once so the sdcard symlink target stays absolute even when the
      * conf's instance_root (or --data-root) was relative. */
     char *dir = absolute_path(rel);
     free(rel);
     /* Remembered for a failure event emitted after the tree exists. */
     g_instance_dir = xstrdup(dir);
-    /* The sandbox is user-private (0700); a pre-existing 0755 dir is fixed. */
+    /* The sandbox is user-private (0700); a pre-existing 0755 instance dir is
+     * tightened (see the exception above). */
     if (chmod(dir, 0700) != 0)
         hapsim_die_reason("internal-error", "chmod %s: %s", dir, strerror(errno));
-    /* The data root (~/.hapsim or --data-root) and run/ are private too.  A
-     * CLI that wrote launcher.conf before the engine ran created them with the
-     * umask default, so tighten whatever already exists. */
-    char *root_abs = absolute_path(root);
-    tighten_dir(root_abs, 0700);
-    char *data_root = parent_dir(root_abs);
-    if (data_root != NULL) {
-        tighten_dir(data_root, 0700);
-        free(data_root);
-    }
-    free(root_abs);
 
     /* Lock before touching any app data: --fresh must never delete a live
      * instance's data.  The lock fd lives for the process lifetime. */

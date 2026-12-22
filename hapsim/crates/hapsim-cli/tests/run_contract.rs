@@ -35,6 +35,12 @@ struct Run {
 }
 
 fn run(root: &Path, engine: &Path, extra: &[&str]) -> Run {
+    // Fixtures stay beside the data root: a root carrying an engine script or
+    // host/sysroot is (correctly) not dedicated.
+    run_with_data(root, &root.join("data"), engine, extra)
+}
+
+fn run_with_data(root: &Path, data_root: &Path, engine: &Path, extra: &[&str]) -> Run {
     let host = root.join("host");
     let sysroot = root.join("sysroot");
     std::fs::create_dir_all(&host).unwrap();
@@ -47,7 +53,7 @@ fn run(root: &Path, engine: &Path, extra: &[&str]) -> Run {
             "--instance",
             "it",
             "--data-root",
-            root.to_str().unwrap(),
+            data_root.to_str().unwrap(),
             "--host",
             host.to_str().unwrap(),
             "--sysroot",
@@ -493,6 +499,148 @@ exit 1",
     assert!(
         plain_exit.starts_with("HAPSIM-RUN exit status=1 "),
         "the plain exit event did not forward exit 1: {plain_exit}"
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+fn mode(path: &Path) -> u32 {
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    let mut perms = std::fs::metadata(path).unwrap().permissions();
+    perms.set_mode(mode);
+    std::fs::set_permissions(path, perms).unwrap();
+}
+
+fn entries(path: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(path)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn missing_data_root_is_created_private_and_used() {
+    let root = temp_dir("data-missing");
+    let engine = script(&root, "engine-noop", "exit 0");
+    let data = root.join("data");
+    assert!(!data.exists(), "the data root must start missing");
+    let run = run_with_data(&root, &data, &engine, &["--config-only"]);
+    assert_eq!(run.code, 0, "stderr:\n{}", run.stderr);
+    assert!(
+        data.join("run/it/launcher.conf").is_file(),
+        "the created root was not used: {}",
+        run.stdout
+    );
+    assert_eq!(mode(&data), 0o700, "a created data root must be 0700");
+    assert_eq!(mode(&data.join("run")), 0o700, "run/ must be 0700");
+    assert_eq!(mode(&data.join("run/it")), 0o700, "the instance dir must be 0700");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn existing_empty_data_root_is_accepted_without_chmod() {
+    let root = temp_dir("data-empty");
+    let engine = script(&root, "engine-noop", "exit 0");
+    let data = root.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    set_mode(&data, 0o755);
+    let run = run_with_data(&root, &data, &engine, &["--config-only"]);
+    assert_eq!(run.code, 0, "stderr:\n{}", run.stderr);
+    assert!(data.join("run/it/launcher.conf").is_file());
+    assert_eq!(mode(&data), 0o755, "an existing empty root must not be chmodded");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn existing_layout_is_accepted_and_modes_are_preserved() {
+    let root = temp_dir("data-layout");
+    let engine = script(&root, "engine-noop", "exit 0");
+    let data = root.join("data");
+    let first = run_with_data(&root, &data, &engine, &["--config-only"]);
+    assert_eq!(first.code, 0, "stderr:\n{}", first.stderr);
+    set_mode(&data, 0o751);
+    set_mode(&data.join("run"), 0o750);
+    let run = run_with_data(&root, &data, &engine, &["--config-only"]);
+    assert_eq!(run.code, 0, "stderr:\n{}", run.stderr);
+    assert_eq!(mode(&data), 0o751, "the data root mode changed");
+    assert_eq!(mode(&data.join("run")), 0o750, "the run/ mode changed");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn foreign_data_root_is_rejected_json_without_side_effects() {
+    let root = temp_dir("data-foreign");
+    let engine = script(&root, "engine-noop", "exit 0");
+    let data = root.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("notes.txt"), "user notes\n").unwrap();
+    set_mode(&data, 0o751);
+    let before_entries = entries(&data);
+    let before_mode = mode(&data);
+    let before_mtime = std::fs::metadata(&data).unwrap().modified().unwrap();
+
+    let run = run_with_data(&root, &data, &engine, &["--config-only", "--json"]);
+    assert_eq!(run.code, 2, "stderr:\n{}\nstdout:\n{}", run.stderr, run.stdout);
+    assert!(
+        run.stdout
+            .contains("\"code\": \"data-root-not-dedicated\""),
+        "the error code is missing: {}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("\"reason\": \"data-root-not-dedicated\""),
+        "the error reason is missing: {}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains(&format!("\"path\": \"{}\"", data.display())),
+        "the offending path is missing: {}",
+        run.stdout
+    );
+    assert!(run.stderr.starts_with("hapsim: "), "no human error: {}", run.stderr);
+    assert!(!data.join("run").exists(), "the rejection created run/");
+    assert_eq!(entries(&data), before_entries, "the rejection added an entry");
+    assert_eq!(mode(&data), before_mode, "the rejection chmodded the root");
+    assert_eq!(
+        std::fs::metadata(&data).unwrap().modified().unwrap(),
+        before_mtime,
+        "the rejection touched the directory"
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn symlinked_data_root_is_rejected_and_the_target_untouched() {
+    let root = temp_dir("data-link");
+    let engine = script(&root, "engine-noop", "exit 0");
+    let target = root.join("target");
+    std::fs::create_dir_all(&target).unwrap();
+    set_mode(&target, 0o755);
+    let data = root.join("data");
+    std::os::unix::fs::symlink(&target, &data).unwrap();
+    let before_mtime = std::fs::metadata(&target).unwrap().modified().unwrap();
+
+    let run = run_with_data(&root, &data, &engine, &["--config-only", "--json"]);
+    assert_eq!(run.code, 2, "stderr:\n{}\nstdout:\n{}", run.stderr, run.stdout);
+    assert!(
+        run.stdout
+            .contains("\"reason\": \"data-root-not-dedicated\""),
+        "the error reason is missing: {}",
+        run.stdout
+    );
+    assert_eq!(entries(&target), Vec::<String>::new(), "the link was followed");
+    assert_eq!(mode(&target), 0o755, "the target was chmodded");
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().modified().unwrap(),
+        before_mtime,
+        "the target was touched"
     );
     std::fs::remove_dir_all(&root).unwrap();
 }

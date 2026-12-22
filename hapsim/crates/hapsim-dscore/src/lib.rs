@@ -22,6 +22,10 @@ pub enum Error {
     ProfilesUnreadable(String),
     Config(String),
     Unsupported(String),
+    /// `--data-root` is not a dedicated hapsim directory.  Fail closed before
+    /// any mkdir, chmod or file write: the directory belongs to the user (or
+    /// someone else) and must never be tightened or populated.
+    DataRootNotDedicated { path: PathBuf, detail: String },
 }
 
 impl Error {
@@ -49,6 +53,13 @@ impl Error {
         Error::Unsupported(msg.into())
     }
 
+    pub fn data_root_not_dedicated(path: impl Into<PathBuf>, detail: impl Into<String>) -> Self {
+        Error::DataRootNotDedicated {
+            path: path.into(),
+            detail: detail.into(),
+        }
+    }
+
     pub fn io(path: impl Into<PathBuf>, source: io::Error) -> Self {
         Error::Io {
             path: path.into(),
@@ -66,6 +77,7 @@ impl Error {
             Error::ProfilesUnreadable(_) => "profiles-unreadable",
             Error::Config(_) => "config",
             Error::Unsupported(_) => "unsupported",
+            Error::DataRootNotDedicated { .. } => "data-root-not-dedicated",
         }
     }
 
@@ -76,6 +88,7 @@ impl Error {
             Error::Io { .. } | Error::Profile(_) | Error::Config(_) => 2,
             Error::ProfilesMissing(_) | Error::ProfilesUnreadable(_) => 2,
             Error::Unsupported(_) => 2,
+            Error::DataRootNotDedicated { .. } => 2,
         }
     }
 }
@@ -90,6 +103,11 @@ impl fmt::Display for Error {
             Error::ProfilesUnreadable(msg) => write!(f, "profiles: {msg}"),
             Error::Config(msg) => write!(f, "config: {msg}"),
             Error::Unsupported(msg) => write!(f, "{msg}"),
+            Error::DataRootNotDedicated { path, detail } => write!(
+                f,
+                "data root {} is not a dedicated hapsim directory: {detail}",
+                path.display()
+            ),
         }
     }
 }

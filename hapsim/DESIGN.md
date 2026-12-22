@@ -705,8 +705,12 @@ pack。
 └── mnt/expand/                             （创建，不写入；无挂载实现）
 ```
 
-实例目录本身是 0700；data root、`run/` 与实例目录都收紧到 0700；`.lock`、
-`launcher.conf`、`control.sock` 是 0600。`persist.para` 不在 engine 启动时
+权限原则：**只收紧 hapsim 自己新建的目录**。缺失的 data root 与 `run/` 以
+0700 创建；已存在的 data root 通过专用目录校验（§18.1 第 14 项）后**不再
+chmod**，已存在的 `run/` 同样保留其 mode。实例目录是唯一例外：新实例由
+CLI 以 0700 创建；engine 启动时仍把实例目录收敛到 0700，因为它是 hapsim
+沙箱而不是用户目录（`--config-only`/`--dry-run` 不触发 engine，不会收紧）。
+`.lock`、`launcher.conf`、`control.sock` 是 0600。`persist.para` 不在 engine 启动时
 创建，也不由 engine 写入（见 §7.10）；它由用户维护，engine 只读，但会把
 `data/param` 下已存在的常规文件（含 `persist.para`）收敛为 0600（见 §18.1
 第 7 项；owner 2026-12-22 批准的既定行为，旧的「engine 不改用户文件权限」
@@ -1555,6 +1559,7 @@ P1–P3 已实现）：
 |---|---:|---|
 | `usage-error` | 2 | engine argv 用法错误/未知选项 |
 | `config-error` | 2 | conf 解析/缺键/变量错误、实例名非法、`instance` 在 conf 里重复（`main` 的 `conf_count(&conf, "instance") > 1` 检查）、`--instance`/`--bundle` 不匹配 |
+| `data-root-not-dedicated` | 2 | `--data-root` 不是专用目录（CLI，在任何 mkdir/chmod/写文件之前；见 §18.1 第 14 项）；engine 的纵深防御也用它拒绝被符号链接替换的 `instance_root`/实例目录 |
 | `instance-locked` | 2 | 实例 `.lock` 的 flock 已被占用 |
 | `socket-error` | 2 | `control.sock` 路径过长、unlink/socket/bind 失败 |
 | `abc-missing` | 2 | `classpath_abc` 不存在或不可读 |
@@ -1567,6 +1572,20 @@ P1–P3 已实现）：
 | `bootstrap-entry-missing` | 2 | **P4 起**：`main_module`/`main_function` 指向的模块或导出不存在，或导出不是函数；`bootstrapOnly=false`。P1–P3 不解析这两个键的指向，因此不会产生该 token |
 | `runtime-stub` | 2 | host 构建无运行时 |
 | `internal-error` | 2 | OOM、getcwd、mkdir/chmod/unlink/lstat/opendir/rmdir/truncate/write、意外 flock 等内部失败 |
+
+`--data-root` 被拒时是 CLI 的参数错误，不是 engine 事件：exit 2，stderr
+一行 `hapsim: data root <DIR> is not a dedicated hapsim directory: <detail>`；
+`--json` 时 stdout 仍是单个文档，`error` 对象同时带 `code` 与 `reason`
+（同为 `data-root-not-dedicated`）、`message` 和 `path`：
+
+```json
+{"schemaVersion": 1, "error": {"code": "data-root-not-dedicated",
+ "message": "data root /srv/shared is not a dedicated hapsim directory: ...",
+ "path": "/srv/shared", "reason": "data-root-not-dedicated"}}
+```
+
+拒绝路径**零副作用**：不创建 `run/` 或实例目录、不 chmod、不写
+`launcher.conf`，也不跟随 `--data-root` 符号链接做任何写入。
 
 `--check` 成功的 fd 3 状态用 `config-check`，bootstrap **已验证**成功的用
 `ok`（正常运行时两者都是 exit 0，且不发 START-FAILED）。**exit 0 本身不
@@ -1716,6 +1735,7 @@ hapsim version
 | `--profile NAME\|FILE` | phone（默认）/phone-small/foldable/tablet/tv/wear/car/2in1/JSON |
 | `--device-type TYPE` | phone/tablet/2in1/tv/wear/car |
 | `--instance NAME` | 数据沙箱 `~/.hapsim/run/NAME`。省略时用 bundleName；若该名已被运行中的实例占用，则派生 `<bundleName>-2`、`-3`…，避免多个实例争用同一 launcher.conf/control.sock/.lock。显式给出时不派生：launch 对存活实例 exit 2，`--config-only`/`--dry-run` 只打印、exit 0 |
+| `--data-root DIR` | 数据根，默认 `$HAPSIM_HOME` 或 `~/.hapsim`。**必须是专用目录**：不存在则创建为 0700；已存在时必须为空，或只含 `run/`、`packs/`、`profiles/` 且都是真实目录；其它情况 exit 2（`reason=data-root-not-dedicated`），拒绝前不写文件、不改权限、不跟随符号链接（§18.1 第 14 项） |
 | `--hap FILE` | P4 前拒绝：exit 2（`HAPSIM-UNIMPL hap-preflight`） |
 | `--fresh` | 只清 `data/app`、`data/storage`、`cache`；保留 `data/bundles`、`data/param/persist.para` 与外部存储（`files`、`mnt`、`storage/emulated/0`、`sdcard` 链接） |
 | `--headless` / `--window` | 无窗口/强制窗口（P1–P3 接受但 inert：只设 `const.hapsim.headless`，发 `HAPSIM-WARN option-inert`） |
@@ -2263,7 +2283,8 @@ com.hapsim.fixture/
 > 入口 `main(args)`）。前两项是既定行为，第 11 项是 P4 目标契约；都不再
 > 是开放项。第 10 项（P5 native shim 注入方式）与第 12 项（schemas 不作为
 > 契约）也是同日裁决，一并追加在列表末尾。第 13 项（可选 JSNApi 符号缺失
-> 不得报 ok）同样是 2026-12-22 裁决，追加在列表末尾。
+> 不得报 ok）与第 14 项（`--data-root` 必须是专用目录）同样是 2026-12-22
+> 裁决，追加在列表末尾。
 
 1. **参数优先级**：`system.para` → `hapsim.para` → conf `param` →
    `persist.para`，`persist.para` 通常最高；它只存用户显式设过的键，派生值
@@ -2305,8 +2326,10 @@ com.hapsim.fixture/
    是否把这三类 exit 2（`runtime=stub|none|arkvm`）拆成独立码，P4 再
    评估。理由：“什么都没启动”绝不能被当成正常退出；P1–P3 已有三类，但
    仍用 `reason=` 区分，暂不需要新码。
-7. **沙箱权限**（owner 2026-12-22 批准，既定行为）：实例目录、data root
-   与 `run/` 为 0700；`.lock`、`launcher.conf`、`control.sock` 为 0600；
+7. **沙箱权限**（owner 2026-12-22 批准，既定行为；第 14 项修订了 data
+   root 部分）：实例目录、缺失时新建的 data root 与 `run/` 为 0700；已存在
+   且通过专用目录校验的 data root 与 `run/` 不再 chmod；`.lock`、
+   `launcher.conf`、`control.sock` 为 0600；
    **engine 启动时把 `data/param` 下已存在的普通文件（含用户提供的
    `persist.para`）收敛到 0600**（`launcher.c` 的 `tighten_param_files`）。
    这覆盖了旧的「engine 不改用户文件权限」口径，后者作废。engine 仍不
@@ -2371,6 +2394,31 @@ com.hapsim.fixture/
     bootstrap 成功，就不能报 ok；宁可显式降级也不假绿。代价：无法用
     “缺符号”直接失败的用户会看到 exit 0 + `failureReason=bootstrap-unverified`
     而不是非零退出码，必须读字段才知道成功未经证实。
+14. **`--data-root` 必须是专用目录**（owner 2026-12-22 裁决）：CLI 在写任何
+   东西前判定一次（`hapsim-run` 的 `ensure_dedicated_data_root`，判据只有
+   这一处）：
+   - **不存在** → 创建（0700）。
+   - **存在且为空** → 接受。
+   - **存在且非空** → 只允许布局白名单 `run/`、`packs/`、`profiles/`，且
+     每一项必须是真实目录（不是符号链接）。`run/` 放实例；`packs/` 与
+     `profiles/` 是 `hapsim-profile` 的隐式 `HAPSIM_HOME` profile 来源。
+     不引入额外的标记文件：布局条目本身就是标记。
+   - `--data-root` 本身是符号链接、不是目录、或含任何白名单外条目 → exit 2，
+     reason/code `data-root-not-dedicated`，`--json` 的 `error` 对象带
+     `path`；**拒绝前零副作用**：不 mkdir、不 chmod、不写 `launcher.conf`、
+     不跟随符号链接做写入。符号链接默认 fail-closed：把 `~/.hapsim` 软链到
+     别处的用户必须改成真实目录，或显式指向目标的真实路径。
+   已存在且通过校验的 data root 与 `run/` **不再 chmod**；只有 hapsim 新建
+   的目录才是 0700。实例目录是唯一例外：engine 启动时仍把它收敛到 0700
+   （hapsim 沙箱，不是用户共享目录；`--config-only`/`--dry-run` 不启动
+   engine，不会收紧）。engine 侧只做纵深防御：不再对已存在的 data root/run
+   chmod，并拒绝被符号链接替换的 `instance_root`/实例目录；专用性判定以
+   CLI 为准（engine 只拿到 `instance_root`，不从 conf 反推用户数据根）。
+   `path`/`instances` 是只读查询，不触发该判定。理由：旧实现会对用户用
+   `--data-root` 指向的任意已存在目录（例如 `~/Documents`）静默
+   `create_dir_all` + chmod 0700，这是对用户数据的破坏；fail-closed 比事后
+   猜测安全。代价：`--data-root` 只能指向空目录或专用/布局目录；旧的
+   自定义目录要迁移需手工清走外来文件；共享目录不能再当数据根。
 
 ### 18.2 仍未决
 
