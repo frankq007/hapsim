@@ -15,6 +15,7 @@
  *   module<TAB><ohm url>
  *   function<TAB><main_function>
  *   argc<TAB><n>
+ *   isnew<TAB><0|1>
  *   argv<TAB><element>
  *   ...
  *
@@ -30,6 +31,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -228,12 +230,12 @@ int stub_array_set(const void *vm, uintptr_t array, unsigned int index,
 static int g_pending;
 
 uintptr_t stub_call(void *self, const void *vm, uintptr_t this_obj,
-                    const uintptr_t *argv, int argc);
+                    const uintptr_t *argv, int argc, bool is_new);
 uintptr_t stub_call(void *self, const void *vm, uintptr_t this_obj,
-                    const uintptr_t *argv, int argc)
+                    const uintptr_t *argv, int argc, bool is_new)
     __asm__("_ZN5panda11FunctionRef4CallEPKNS_10ecmascript6EcmaVMENS_5LocalINS_10JSValueRefEEEPKS7_ib");
 uintptr_t stub_call(void *self, const void *vm, uintptr_t this_obj,
-                    const uintptr_t *argv, int argc)
+                    const uintptr_t *argv, int argc, bool is_new)
 {
     (void)self;
     (void)vm;
@@ -242,6 +244,9 @@ uintptr_t stub_call(void *self, const void *vm, uintptr_t this_obj,
     char count[32];
     snprintf(count, sizeof(count), "%d", argc);
     trace_line("argc\t%s\n", count, NULL);
+    /* FunctionRef::Call's sixth parameter is isNew; a wrong caller signature
+     * leaves this register undefined, so the trace makes the value visible. */
+    trace_line("isnew\t%s\n", is_new ? "1" : "0", NULL);
     for (int i = 0; i < g_args.len; i++)
         trace_line("argv\t%s\n", g_args.values[i] != NULL ? g_args.values[i] : "",
                    NULL);

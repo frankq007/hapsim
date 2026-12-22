@@ -255,13 +255,13 @@ layout 结果；真实 `@Entry` 页面首帧仍要等 P5/P6 的 ArkNativeEngine 
 `./spikes/p06/spike.sh libruntime`、`./spikes/p06/spike.sh arkui`、
 `./spikes/p06/selftest.sh`。
 
-## 4.7 P4：engine 调用 `main_module` / `main_function`（已验证）
+## 4.7 P4：engine 调用 `main_module` / `main_function`（正常路径已验证）
 
 `native/engine` 的 runtime 构建把 `classpath_abc`、`main_module`、
 `main_function` 与 Bootstrap argv 交给 `native/runtime-shim`。该层是仓内
 **唯一**直接使用 ArkVM ABI 的代码；engine 只看到
-`HapsimRuntimeConfig` / `HapsimRuntimeResult`。调用链（全部 mangled 符号
-已用 `nm -D` 核实）：
+`HapsimRuntimeConfig` / `HapsimRuntimeResult`。调用链（符号名由
+`nm -D` 核实，见下）：
 
 ```
 dlopen(ark_lib)
@@ -273,9 +273,28 @@ JSValueRef::IsFunction(vm, entry)                # 缺失/非函数 -> entry-mis
 StringRef::NewFromUtf8(vm, argv[i], -1)          # 每个元素一个 StringRef
 ArrayRef::New(vm, argc)
 ArrayRef::SetValueAt(vm, array, i, str)
-FunctionRef::Call(vm, entry, entry, {array}, 1)  # 单个 string[] 实参
+FunctionRef::Call(vm, entry, entry, {array}, 1, false)  # 单个 string[]，isNew=false
 HasPendingException(vm)                          # 缺失 -> unverified
 ```
+
+**证据边界**：`nm -D libark_jsruntime.so` 只证明上述 mangled 符号名存在，
+不证明参数个数/寄存器用途。`FunctionRef::Call` 的 C ABI 是 6 个参数
+（成员函数隐含 `this`，再加 `vm`、`thisObj`、`argv`、`argc`、`bool isNew`）；
+反汇编
+`.work/sysroot/system/lib64/platformsdk/libark_jsruntime.so` 的
+`_ZN5panda11FunctionRef4Call...`（`0x8ed100`）可见：
+
+```
+8ed111 mov %r8d,0x14(%rsp)   ; argc
+8ed145 mov %r9d,%ebx         ; isNew
+```
+
+因此 caller 必须传第六个参数；`runtime_shim.c` 传 `false`，fake VM 把收到
+的值写进 trace 的 `isnew` 行并由 selftest 断言为 0。真实镜像的**正常路径**
+由 `tests/integration/p3.sh` 覆盖：engine 通过
+`@bundle:com/hapsim/Bootstrap` 调用 `main(args)`，bootstrap 注册并查询 53 个
+SA，`HAPSIM-BOOTSTRAP-OK sas=53` / `HAPSIM-SA-QUERY-OK count=53` 均从这次
+调用产生。
 
 记录的对应关系：`main_module` 的 `.` 换成 `/` 就是 abc 记录名，ohm URL 为
 `@bundle:` + 该记录名。bootstrap 用
@@ -288,9 +307,10 @@ ExecuteModuleBufferSecure 路线不需要它。
 
 **已知限制（诚实记录）**：本镜像的 `GetExportObjectFromOhmUrl` 对不存在的
 具名导出也返回可调用的模块对象（§6 表），所以真镜像上无法证明“导出缺失”。
-`bootstrap-entry-missing` 的判定与验收由 `native/engine/tests/stub_runtime.c`
+`bootstrap-entry-missing` 的判定与验收**只在 fake VM 上可证**，由
+`native/engine/tests/stub_runtime.c`
 （可注入 `HAPSIM_STUB_ENTRY_MISSING` / `HAPSIM_STUB_ENTRY_NOT_FUNCTION`）
-覆盖；真镜像只保证正常入口与 `main` 抛异常两条路径。
+覆盖；真镜像只验证正常入口（p3.sh），不验证入口缺失。
 
 ## 5. 逆向到的 ABI（HarmonyOS 7.0.0 x86_64）
 

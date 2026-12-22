@@ -245,7 +245,8 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
   hap-signature`）、ABI/API/deviceTypes/资源检查、AppRunner。安装布局已由
   P4-B 第 1 轮实现（见 Step 2），但预检本身仍不写任何文件。
 
-以下为 P4-B 第 2 轮及以后的完整目标（尚未实现；安装本身见 Step 2）：
+以下为后续轮次（hapinfo/ABI/签名）的完整目标（尚未实现；安装见
+Step 2，入口见 Step 6）：
 
 `hapinfo` 解析 ZIP 中的：
 
@@ -340,10 +341,11 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
   launcher.conf 并 exec engine。host engine 仍是 stub
   （`runtime=stub appStarted=false`，exit 2），安装成功不得被报告为应用
   启动成功。
-- **仍不做（第 2 轮及以后）**：engine 的 `Bootstrap.main(args)` 与
-  `started` 事件、AppRunner；原生库解压到 `data/app/<bundle>-<hash>/lib/
+- **仍不做**：`started` 事件（等 owner A/B/C 裁决）、AppRunner；原生库
+  解压到 `data/app/<bundle>-<hash>/lib/
   x86_64/` 与可选 `ElfFixup`（RELR/RELA）；签名验证
-  （`--verify-signature` 继续拒绝，见 Step 1/§8）。
+  （`--verify-signature` 继续拒绝，见 Step 1/§8）。`Bootstrap.main(args)`
+  入口已在第 2 轮实现（Step 6）。
 
 ### Step 3 — 生成 launcher.conf
 
@@ -517,10 +519,11 @@ engine 解析导出符号（`dlsym`）：
 
 - ArkVM 标准库：**不加载**镜像的 `etsstdlib.abc`（静态 1.2 格式，1.1 运行时拒绝）；
   1.1 内建对象已编译在 `libark_jsruntime.so` 内；
-- **P1–P3 现状（只描述现状，不是 P4 目标）**：以 `classpath_abc` 为入口，
-  用 `JSNApi::Execute` 执行整个 abc；`bootstrap.js` 是一个 IIFE，没有
+- **第 2 轮前（历史，已删除）**：旧实现以 `classpath_abc` 为入口，用
+  `JSNApi::Execute` 执行整个 abc；`bootstrap.js` 是一个 IIFE，没有
   `main(args)` 入口，`main_module` / `main_function` 只出现在 conf 中并被
-  `conf_require` 检查存在性，engine 不据此查找模块或函数；
+  `conf_require` 检查存在性，engine 不据此查找模块或函数。第 2 轮起该
+  路径已删除，下面的实现是唯一入口；
 - **P4 已实现（第 2 轮，owner 2026-12-22 裁决，见 §18.1 第 11 项）**：调用 conf 中
   `main_module` / `main_function` 指定的入口 `com.hapsim.Bootstrap.main(args)`，
   启动参数以字符串数组 argv 传入。加载与传参路径：

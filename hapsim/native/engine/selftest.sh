@@ -307,6 +307,8 @@ grep -qx "$(printf 'module\t@bundle:com/hapsim/Bootstrap')" "$trace" \
 grep -qx "$(printf 'function\tmain')" "$trace" \
     || fail "entry trace: main_function was not main"
 grep -qx "$(printf 'argc\t1')" "$trace" || fail "entry trace: main got more than one argument"
+grep -qx "$(printf 'isnew\t0')" "$trace" \
+    || fail "entry trace: FunctionRef::Call isNew was not false"
 [ "$(awk -F'\t' '$1 == "argv" { n++ } END { print n + 0 }' "$trace")" -eq 7 ] \
     || fail "entry trace: argv array does not hold 7 elements"
 trace_argv=$(awk -F'\t' '$1 == "argv" { print $2 }' "$trace")
@@ -342,6 +344,8 @@ HAPSIM_STUB_TRACE_FILE=$trace run_runtime want3 "$tmp/live-ok.conf" \
     --ps k1 v1 --pi k2 42 --pb k3 true --psn k4 a,b --pp k5 '{"x":1}'
 [ "$run_code" -eq 0 ] || fail "want replay: expected exit 0, got $run_code"
 grep -qx "$(printf 'argc\t1')" "$trace" || fail "want replay: main got more than one argument"
+grep -qx "$(printf 'isnew\t0')" "$trace" \
+    || fail "want replay: FunctionRef::Call isNew was not false"
 [ "$(awk -F'\t' '$1 == "argv" { n++ } END { print n + 0 }' "$trace")" -eq 24 ] \
     || fail "want replay: argv array does not hold 24 elements"
 trace_argv=$(awk -F'\t' '$1 == "argv" { print $2 }' "$trace")

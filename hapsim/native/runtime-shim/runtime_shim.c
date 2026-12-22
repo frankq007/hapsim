@@ -35,7 +35,7 @@ typedef uintptr_t (*ArrayNewFn)(const void *vm, unsigned int length);
 typedef bool (*ArraySetFn)(const void *vm, uintptr_t array,
                            unsigned int index, uintptr_t value);
 typedef uintptr_t (*CallFn)(void *self, const void *vm, uintptr_t this_obj,
-                            const uintptr_t *argv, int argc);
+                            const uintptr_t *argv, int argc, bool is_new);
 typedef bool (*HasPendingFn)(const void *vm);
 typedef void (*EnableUncaughtFn)(void *vm);
 typedef void (*PrintExceptionFn)(const void *vm);
@@ -283,7 +283,7 @@ HapsimRuntimeResult hapsim_runtime_start(const HapsimRuntimeConfig *config)
     /* main(args).  The export object is the receiver; argv is one element
      * (the string array). */
     uintptr_t call_argv[1] = {args};
-    call((void *)entry, vm, entry, call_argv, 1);
+    call((void *)entry, vm, entry, call_argv, 1, false);
 
     HapsimRuntimeResult result;
     if (pending != NULL) {
