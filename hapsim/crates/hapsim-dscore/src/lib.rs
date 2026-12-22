@@ -35,6 +35,16 @@ pub enum Error {
         deleted: Vec<String>,
         remaining: Vec<String>,
     },
+    /// The fallback-derived engine target (`<host>/bin/hapsim_engine`) cannot
+    /// be exec'd safely.  Only that one file is checked, and only when the
+    /// path was derived from the host layer: an explicit `--engine` or
+    /// `$HAPSIM_ENGINE` is user intent and is exempt.  The reason is one of
+    /// the file-level tokens in [`reason`].
+    EngineTargetRefused {
+        path: PathBuf,
+        reason: &'static str,
+        detail: String,
+    },
 }
 
 impl Error {
@@ -90,6 +100,18 @@ impl Error {
         }
     }
 
+    pub fn engine_target_refused(
+        path: impl Into<PathBuf>,
+        reason: &'static str,
+        detail: impl Into<String>,
+    ) -> Self {
+        Error::EngineTargetRefused {
+            path: path.into(),
+            reason,
+            detail: detail.into(),
+        }
+    }
+
     /// Stable machine-readable class for the `--json` error document.
     pub fn code(&self) -> &'static str {
         match self {
@@ -102,6 +124,9 @@ impl Error {
             Error::Unsupported(_) => "unsupported",
             Error::DataRootNotDedicated { .. } => "data-root-not-dedicated",
             Error::FreshPartial { .. } => "fresh-partial",
+            // The engine-target refusal is machine-readable by its reason
+            // token, exactly like the data-root rejection.
+            Error::EngineTargetRefused { reason, .. } => reason,
         }
     }
 
@@ -113,6 +138,7 @@ impl Error {
             Error::ProfilesMissing(_) | Error::ProfilesUnreadable(_) => 2,
             Error::Unsupported(_) => 2,
             Error::DataRootNotDedicated { .. } => 2,
+            Error::EngineTargetRefused { .. } => 2,
             // The engine's own code is forwarded unchanged (DESIGN §7.13);
             // a failed --fresh exits 2.
             Error::FreshPartial { exit_code, .. } => *exit_code,
@@ -136,6 +162,15 @@ impl fmt::Display for Error {
                 path.display()
             ),
             Error::FreshPartial { message, .. } => write!(f, "{message}"),
+            Error::EngineTargetRefused {
+                path,
+                reason,
+                detail,
+            } => write!(
+                f,
+                "engine target {} cannot be executed: {detail} (reason={reason})",
+                path.display()
+            ),
         }
     }
 }
@@ -244,9 +279,9 @@ pub struct SourceSearch {
     pub skipped: Vec<SkippedSource>,
 }
 
-/// Stable WARN reason tokens shared by every implicit-source check.  The
-/// strings are part of the CLI contract (tests and docs match them verbatim);
-/// keep them in one place so the profile, launch and development-tree paths
+/// Stable reason tokens shared by the trust checks.  The strings are part of
+/// the CLI contract (tests and docs match them verbatim); keep them in one
+/// place so the profile, launch, development-tree and engine-target paths
 /// cannot drift (O3).
 pub mod reason {
     /// A directory that is itself a source or a source member is world-writable.
@@ -263,6 +298,15 @@ pub mod reason {
     /// A required development-tree or pack marker is missing.
     /// The `dir` reported with this reason is the candidate source directory.
     pub const UNMARKED: &str = "unmarked";
+    /// The fallback-derived engine target is writable by group or other
+    /// (`mode & 0o022 != 0`).  Unlike [`WORLD_WRITABLE`] this is a file-level
+    /// check on the one executable hapsim is about to run, not a directory
+    /// trust check.  Sticky does not apply to files; owner is not consulted.
+    pub const WORLD_WRITABLE_FILE: &str = "world-writable-file";
+    /// The fallback-derived engine target is a symbolic link or not a regular
+    /// file (directory, FIFO, socket, device).  Fail closed: only a real file
+    /// may be exec'd as the engine.
+    pub const ENGINE_NOT_REGULAR: &str = "engine-not-regular";
 }
 
 /// Why a candidate source was refused.  Every variant maps to exactly one
@@ -698,6 +742,13 @@ mod tests {
     fn exit_codes_are_stable() {
         assert_eq!(Error::usage("x").exit_code(), 2);
         assert_eq!(Error::unsupported("x").exit_code(), 2);
+        let refused = Error::engine_target_refused(
+            "/h/bin/hapsim_engine",
+            reason::WORLD_WRITABLE_FILE,
+            "mode 0777",
+        );
+        assert_eq!(refused.exit_code(), 2);
+        assert_eq!(refused.code(), "world-writable-file");
     }
 
     /// N11: both executable layouts (`<pack>/bin` and

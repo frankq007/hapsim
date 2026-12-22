@@ -5,6 +5,10 @@
 #            healthy sources still list, but missing data and a broken
 #            requested profile stay non-zero (never a green empty list);
 #   S1     - only marked executable ancestors are profile sources;
+#   FWR    - the fallback-derived engine file itself must be a regular file
+#            with no group/other write bits (world-writable-file /
+#            engine-not-regular), refused before exec; explicit --engine is
+#            exempt;
 #   D7     - --verify-signature is explicitly rejected (HAPSIM-UNIMPL),
 #            never accepted as a no-op.
 set -eu
@@ -925,6 +929,132 @@ grep -q 'cannot locate the host pack: pass --host or set HAPSIM_HOST' "$tmp/v1b.
 grep -q "HAPSIM-WARN pack-source-skipped dir=\"$v1b_pack/host/bin\" reason=\"world-writable\"" \
     "$tmp/v1b.err" \
     || { cat "$tmp/v1b.err"; fail "F2: host/bin refusal was not reported"; }
+
+# FWR: the final exec target itself is checked, independently of its parent
+# directory.  `<pack>/host/bin` stays 0755 here, so none of the directory rules
+# above can catch this: only the file mode can.  A fallback-derived engine with
+# mode & 0022 is refused before spawn (`world-writable-file`, exit 2), a normal
+# 0755 engine runs, a symlink is fail-closed (`engine-not-regular`), and an
+# explicit --engine is exempt (user intent, DESIGN §18.1 第 17 项).
+#
+# The probe engine writes a marker.  Rejection must leave the marker absent,
+# and the existing flow (which validates the data root and writes the conf
+# before run_engine) must not gain any extra writes.
+echo "== FWR fallback engine file mode: 0777 refused before exec"
+fwr_base=$tmp/fwr
+fwr_pack=$fwr_base/pack
+fwr_engine=$fwr_pack/host/bin/hapsim_engine
+fwr_marker=$fwr_base/ENGINE-EXECUTED
+mkdir -p "$fwr_pack/bin" "$fwr_pack/host/bin" "$fwr_pack/sysroot"
+cp "$cli" "$fwr_pack/bin/hapsim"
+chmod 0755 "$fwr_pack" "$fwr_pack/host" "$fwr_pack/host/bin" "$fwr_pack/sysroot"
+cat >"$fwr_engine" <<EOF
+#!/bin/sh
+: >"$fwr_marker"
+exit 0
+EOF
+chmod 0777 "$fwr_engine"
+[ -n "$(find "$fwr_engine" -maxdepth 0 -perm -0022 2>/dev/null)" ] \
+    || fail "FWR: fixture engine is not group/other writable"
+
+set +e
+env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT -u HAPSIM_ENGINE \
+    HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
+    "$fwr_pack/bin/hapsim" run com.example.app --headless --timeout 1 \
+    --instance fwr --data-root "$fwr_base/data" --profile phone \
+    >"$tmp/fwr.out" 2>"$tmp/fwr.err"
+fwr_code=$?
+set -e
+[ "$fwr_code" -eq 2 ] \
+    || { cat "$tmp/fwr.out" "$tmp/fwr.err"; fail "FWR: expected exit 2, got $fwr_code"; }
+if [ -e "$fwr_marker" ]; then
+    fail "FWR: a group/other-writable engine was executed"
+fi
+grep -q "engine target $fwr_engine cannot be executed: mode 0777" "$tmp/fwr.err" \
+    || { cat "$tmp/fwr.err"; fail "FWR: no mode evidence for the refused engine"; }
+grep -q 'reason=world-writable-file' "$tmp/fwr.err" \
+    || { cat "$tmp/fwr.err"; fail "FWR: no world-writable-file reason"; }
+# Existing flow writes the data root, run/ and the instance conf before
+# run_engine; the refusal must add nothing else.  In particular no engine
+# output and no half-spawned children.
+fwr_instance=$fwr_base/data/run/fwr
+[ -f "$fwr_instance/launcher.conf" ] \
+    || fail "FWR: expected the existing flow to have written launcher.conf"
+[ "$(cd "$fwr_base/data" && ls -A | tr '\n' ' ')" = "run " ] \
+    || { ls -laR "$fwr_base/data"; fail "FWR: refusal wrote outside run/"; }
+[ "$(cd "$fwr_instance" && ls -A | sort | tr '\n' ' ')" = ".lock launcher.conf " ] \
+    || { ls -la "$fwr_instance"; fail "FWR: refusal left unexpected instance entries"; }
+
+echo "== FWR fallback engine 0755 runs"
+chmod 0755 "$fwr_engine"
+set +e
+env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT -u HAPSIM_ENGINE \
+    HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
+    "$fwr_pack/bin/hapsim" run com.example.app --headless --timeout 1 \
+    --instance fwr-ok --data-root "$fwr_base/data-ok" --profile phone \
+    >"$tmp/fwr-ok.out" 2>"$tmp/fwr-ok.err"
+fwr_ok_code=$?
+set -e
+[ "$fwr_ok_code" -eq 0 ] \
+    || { cat "$tmp/fwr-ok.out" "$tmp/fwr-ok.err"; fail "FWR: normal 0755 engine: expected exit 0, got $fwr_ok_code"; }
+[ -e "$fwr_marker" ] \
+    || { cat "$tmp/fwr-ok.out" "$tmp/fwr-ok.err"; fail "FWR: the normal 0755 engine did not run"; }
+if grep -q 'world-writable-file\|engine-not-regular' "$tmp/fwr-ok.err"; then
+    cat "$tmp/fwr-ok.err"
+    fail "FWR: a normal 0755 engine was refused"
+fi
+
+echo "== FWR symlink engine is fail-closed"
+rm -f "$fwr_engine" "$fwr_marker"
+fwr_real=$fwr_pack/host/bin/real-engine
+cat >"$fwr_real" <<EOF
+#!/bin/sh
+: >"$fwr_marker"
+exit 0
+EOF
+chmod 0755 "$fwr_real"
+ln -s real-engine "$fwr_engine"
+set +e
+env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT -u HAPSIM_ENGINE \
+    HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
+    "$fwr_pack/bin/hapsim" run com.example.app --headless --timeout 1 \
+    --json --instance fwr-link --data-root "$fwr_base/data-link" --profile phone \
+    >"$tmp/fwr-link.out" 2>"$tmp/fwr-link.err"
+fwr_link_code=$?
+set -e
+[ "$fwr_link_code" -eq 2 ] \
+    || { cat "$tmp/fwr-link.out" "$tmp/fwr-link.err"; fail "FWR symlink: expected exit 2, got $fwr_link_code"; }
+if [ -e "$fwr_marker" ]; then
+    fail "FWR symlink: a symlinked engine was executed"
+fi
+grep -q '"reason": "engine-not-regular"' "$tmp/fwr-link.out" \
+    || { cat "$tmp/fwr-link.out"; fail "FWR symlink: --json reason is not engine-not-regular"; }
+grep -q "\"path\": \"$fwr_engine\"" "$tmp/fwr-link.out" \
+    || { cat "$tmp/fwr-link.out"; fail "FWR symlink: --json path is missing"; }
+grep -q 'symbolic link' "$tmp/fwr-link.err" \
+    || { cat "$tmp/fwr-link.err"; fail "FWR symlink: no symlink evidence"; }
+
+echo "== FWR explicit --engine is exempt from the file check"
+rm -f "$fwr_engine"
+cat >"$fwr_engine" <<EOF
+#!/bin/sh
+: >"$fwr_marker"
+exit 0
+EOF
+chmod 0777 "$fwr_engine"
+set +e
+env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT -u HAPSIM_ENGINE \
+    HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
+    "$fwr_pack/bin/hapsim" run com.example.app --headless --timeout 1 \
+    --instance fwr-explicit --data-root "$fwr_base/data-explicit" \
+    --profile phone --engine "$fwr_engine" \
+    >"$tmp/fwr-explicit.out" 2>"$tmp/fwr-explicit.err"
+fwr_explicit_code=$?
+set -e
+[ "$fwr_explicit_code" -eq 0 ] \
+    || { cat "$tmp/fwr-explicit.out" "$tmp/fwr-explicit.err"; fail "FWR explicit: expected exit 0, got $fwr_explicit_code"; }
+[ -e "$fwr_marker" ] \
+    || { cat "$tmp/fwr-explicit.out" "$tmp/fwr-explicit.err"; fail "FWR explicit: the explicit engine did not run"; }
 
 # V2: the same for the nested DESIGN §6.2 layer.  A 0755 pack with a 0777
 # `<pack>/lib/hapsim` must be refused, so the `layer != pack` branch is

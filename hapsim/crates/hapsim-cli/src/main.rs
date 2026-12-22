@@ -57,6 +57,12 @@ fn error_json(err: &Error) -> Json {
             Json::Str(path.display().to_string()),
         );
     }
+    // An unsafe fallback-derived engine target is rejected before exec, with
+    // its reason token and the offending path (DESIGN §7.13).
+    if let Error::EngineTargetRefused { path, reason, .. } = err {
+        error.insert("reason".to_string(), Json::Str((*reason).to_string()));
+        error.insert("path".to_string(), Json::Str(path.display().to_string()));
+    }
     // A --fresh reset that could not finish is not atomic: the document names
     // exactly which subtrees are gone and which remain (DESIGN §7.13).
     if let Error::FreshPartial {

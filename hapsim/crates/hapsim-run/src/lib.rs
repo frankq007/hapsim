@@ -741,6 +741,11 @@ fn str_prefix(s: &str, max: usize) -> &str {
 /// blank the fields.
 fn run_engine(plan: &Plan, paths: &LaunchPaths, events: EventStream) -> Result<EngineRun> {
     let engine = paths.engine_binary();
+    // File-level check of the fallback-derived target, before any spawn.  An
+    // explicit --engine/$HAPSIM_ENGINE is exempt (user intent).  A missing
+    // fallback target still falls through to the documented "engine not
+    // found" error below.
+    paths.verify_engine_target()?;
     if !engine.is_file() {
         return Err(Error::config(format!(
             "engine not found: {} (build native/engine/build.sh, or pass --engine)",

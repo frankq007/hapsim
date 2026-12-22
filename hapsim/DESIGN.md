@@ -203,6 +203,14 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
 - 镜像与宿主 so：`tools/image/extract_sysroot.py manifest` 能生成 SHA-256
   闭包清单，`verify-runtime.sh` 用清单校验；但 hapsim 的安装/启动路径
   **当前不校验** sysroot、host 或 so 的 SHA/来源。见 §15。
+- engine exec 目标：**只**对回退推导出的最终目标
+  `<host>/bin/hapsim_engine` 做文件级检查（§18.1 第 17 项），在 spawn
+  之前拒绝：符号链接或非规则文件 fail-closed（`engine-not-regular`）；
+  `mode & 0o022 != 0`（组或他人写位，不区分 owner）拒绝
+  （`world-writable-file`）。exit 2，stderr 带路径与 mode 证据。**不查
+  属主**，**不遍历**依赖库/sysroot，父目录判据仍由上面的目录检查负责；
+  显式 `--engine`/`$HAPSIM_ENGINE` 按用户意图豁免（与
+  `--host`/`--sysroot`/`HAPSIM_PROFILES` 同谱系）。
 - profile 来源：只把两类目录当来源——显式 `HAPSIM_PROFILES`、
   `HAPSIM_HOME` 下的 packs/profiles，以及**带标记**的可执行文件祖先
   （开发树 `Cargo.toml`+`config/profiles`，或 pack `host/`+`sysroot/`）。
@@ -1611,6 +1619,8 @@ P1–P3 已实现）：
 | `config-error` | 2 | conf 解析/缺键/变量错误、实例名非法、`instance` 在 conf 里重复（`main` 的 `conf_count(&conf, "instance") > 1` 检查）、`--instance`/`--bundle` 不匹配 |
 | `data-root-not-dedicated` | 2 | `--data-root` 不是专用目录（CLI，在任何 mkdir/chmod/写文件之前；见 §18.1 第 14 项）；engine 的纵深防御也用它拒绝被符号链接替换的 `instance_root`/实例目录 |
 | `fresh-partial` | 2 | `--fresh` 有子树未完全删除：逐个报告 `freshDeleted`/`freshRemaining`，不建目录树、不启动 bootstrap（§18.1 第 15 项）；成功路径不产生该 token |
+| `world-writable-file` | 2 | 回退推导的最终 exec 目标（`<host>/bin/hapsim_engine`）`mode & 0022 != 0`：CLI 在 spawn 前拒绝，不 exec；stderr 打印路径与 mode 证据（§18.1 第 17 项）。显式 `--engine`/`$HAPSIM_ENGINE` 豁免 |
+| `engine-not-regular` | 2 | 同一目标是符号链接或非规则文件（目录/FIFO/socket/设备）：fail-closed，不 exec（§18.1 第 17 项） |
 | `instance-locked` | 2 | 实例 `.lock` 的 flock 已被占用 |
 | `socket-error` | 2 | `control.sock` 路径过长、unlink/socket/bind 失败 |
 | `abc-missing` | 2 | `classpath_abc` 不存在或不可读 |
@@ -1637,6 +1647,14 @@ P1–P3 已实现）：
 
 拒绝路径**零副作用**：不创建 `run/` 或实例目录、不 chmod、不写
 `launcher.conf`，也不跟随 `--data-root` 符号链接做任何写入。
+
+engine 目标拒绝（`world-writable-file`/`engine-not-regular`）同样发生在
+spawn 之前，但它在既有 launch 流程中更靠后：data root、`run/`、实例目录
+与 `launcher.conf` 已由前面的步骤准备。拒绝**不 exec**、不产生 engine
+事件、不写其它文件；stderr 一行
+`hapsim: engine target <path> cannot be executed: <detail> (reason=<token>)`，
+`--json` 的 `error` 对象带 `code`/`reason`（同为该 token）、`message` 与
+`path`。
 
 `--check` 成功的 fd 3 状态用 `config-check`，bootstrap **已验证**成功的用
 `ok`（正常运行时两者都是 exit 0，且不发 START-FAILED）。**exit 0 本身不
@@ -2321,7 +2339,10 @@ com.hapsim.fixture/
   `tools/image/extract_sysroot.py manifest` 能生成 SHA-256 闭包清单，
   `spikes/p0/verify-runtime.sh` 能按清单校验，但这些是开发/打包工具，
   hapsim 自身不会在运行前执行它们。pack 分发时的 SHA-256 校验（§11.2）
-  仍属分发计划，不是当前行为。
+  仍属分发计划，不是当前行为。**唯一例外**是回退推导的 engine 目标
+  `<host>/bin/hapsim_engine`：它只做文件级 mode/类型检查
+  （`world-writable-file`/`engine-not-regular`，§18.1 第 17 项），
+  **不**校验内容 SHA，也不检查依赖库。
 - 因此 hapsim **不适合**作为安全边界或签名/来源可信性证据；安全相关结论
   必须回到真机/模拟器。
 
@@ -2374,7 +2395,8 @@ com.hapsim.fixture/
 > 不得报 ok）与第 14 项（`--data-root` 必须是专用目录）同样是 2026-12-22
 > 裁决，追加在列表末尾。第 15 项（`--fresh` 非原子语义）同样是 2026-12-22
 > 裁决，追加在列表末尾。第 16 项（sticky 只防替换不防新增）同样是
-> 2026-12-22 裁决，追加在列表末尾。
+> 2026-12-22 裁决，追加在列表末尾。第 17 项（最终 exec 目标的文件级
+> 检查）同样是 2026-12-22 裁决，追加在列表末尾。
 
 1. **参数优先级**：`system.para` → `hapsim.para` → conf `param` →
    `persist.para`，`persist.para` 通常最高；它只存用户显式设过的键，派生值
@@ -2545,6 +2567,36 @@ com.hapsim.fixture/
     残余风险：能写该 1777 容器的本地用户仍可新建来源（例如投放一个更高
     版本 pack 或新的 `<home>/profiles`），该告警只是让行为可观测，不是
     阻止。
+17. **最终 exec 目标的文件级检查**（owner 2026-12-22 裁决）：只对
+    **回退推导**的最终 exec 目标 `<host>/bin/hapsim_engine` 在 spawn 前
+    取文件状态，检查范围**只有这一个文件**：
+    - `symlink_metadata` 判类型；符号链接或非规则文件（目录/FIFO/socket/
+      设备）→ fail-closed 拒绝，reason `engine-not-regular`；
+    - `mode & 0o022 != 0`（组或他人写位）→ 拒绝，reason
+      `world-writable-file`；**不查属主**（早前的属主判据已被本条取代），
+      sticky 对文件无意义；
+    - exit 2（“无法启动”），不进入 exec；stderr 打印路径与 mode 证据。
+    - **父目录判据不变**：`pack`/`host/`/`host/bin/` 等目录仍由既有
+      `world-writable`/`world-writable-ancestor` 规则处理（本项只补
+      “目录 0755 但文件本身 0777/0775”这一缺口）。
+    - **不遍历依赖**：不查 `lib64`、sysroot 或任何被 exec 目标间接加载的
+      文件；它们仍无 SHA/来源校验（§15）。
+    - **显式 `--engine`/`$HAPSIM_ENGINE` 豁免**：与
+      `--host`/`--sysroot`/`HAPSIM_PROFILES` 同谱系，按用户意图信任；
+      文档化的“显式路径不做来源检查”不因本项改变。`p1.sh` 的显式
+      engine 因此不受影响。
+    - 缺失的回退目标**不**产生新 reason：仍走既有的 "engine not found"
+      config 错误（未构建的开发 engine 保留原提示）。
+    理由：目录判据看不见“0755 的 `host/bin` 里放一个 0777 的 engine”；
+    组/他人可写的可执行文件可以被另一个账号替换（不需要 owner 身份），
+    而 hapsim 正要 exec 它。只查最终目标、只在回退路径上查，成本固定且
+    不误伤显式指定的开发/测试 engine。代价：用户自己 `chmod g+w` 的
+    engine 也会被拒（需去掉组/他人写位，或用显式 `--engine`）；用符号
+    链接指向 engine 的 pack 布局被 fail-closed 拒绝（显式 `--engine`
+    可绕过）；拒绝时 data root/`run/`/实例目录/`launcher.conf` 已由既有
+    流程创建，拒绝只保证**不 exec、不写其它文件**，不是“零副作用”。
+    残余风险：属主/root 仍可替换该文件；依赖库、sysroot 与其它 pack 文件
+    仍未按 mode 或 SHA 检查。
 
 ### 18.2 仍未决
 

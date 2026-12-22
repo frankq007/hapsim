@@ -71,7 +71,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 115 个：96 单元 + 19 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 119 个：100 单元 + 19 CLI 黑盒契约）+ `p1.sh` |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
 | OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并执行 bootstrap | 已实现（依赖本地镜像 sysroot） | `p3.sh` |
@@ -311,6 +311,14 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
   闭包清单，`spikes/p0/verify-runtime.sh` 用清单校验，但两者都是开发/
   打包工具，不会在 `hapsim run` 前自动运行。分发时的 pack SHA-256 校验
   仍属 §11.2 计划。
+- **engine exec 目标（文件级）**：只对**回退推导**的最终目标
+  `<host>/bin/hapsim_engine` 在 exec 前检查**这一个文件**——符号链接或
+  非规则文件 fail-closed 拒绝（`engine-not-regular`），mode 含组/他人
+  写位（`mode & 0022`，不区分 owner）拒绝（`world-writable-file`），
+  exit 2 且不 spawn；stderr 给出路径与 mode 证据。不查属主，不遍历
+  依赖库或 sysroot，父目录判据仍由上面的目录检查负责。显式
+  `--engine`/`$HAPSIM_ENGINE` 按用户意图豁免（与
+  `--host`/`--sysroot`/`HAPSIM_PROFILES` 同谱系）。
 - **profile 来源**：只有显式 `HAPSIM_PROFILES`、`HAPSIM_HOME` 下的
   packs/profiles，以及带标记的可执行文件祖先（开发树 `Cargo.toml` +
   `config/profiles`，或 pack `host/` + `sysroot/`）被当作来源；无标记

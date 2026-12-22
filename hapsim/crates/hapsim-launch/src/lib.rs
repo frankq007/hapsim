@@ -156,6 +156,66 @@ impl LaunchPaths {
             .clone()
             .unwrap_or_else(|| self.host.join("bin/hapsim_engine"))
     }
+
+    /// File-level check of the engine hapsim is about to exec (owner
+    /// 2026-12-22, DESIGN §18.1 第 17 项).
+    ///
+    /// Scope is deliberately narrow: only the **fallback-derived** target
+    /// `<host>/bin/hapsim_engine` is inspected, and only that one file.  An
+    /// explicit `--engine` or `$HAPSIM_ENGINE` is user intent, trusted the
+    /// same way as `--host`/`--sysroot`/`HAPSIM_PROFILES`, so it is exempt.
+    /// Dependencies (shared libraries, the sysroot) are not walked.
+    ///
+    /// Fail closed:
+    /// * a symbolic link or non-regular file is refused (`engine-not-regular`);
+    /// * `mode & 0o022 != 0` is refused (`world-writable-file`), regardless of
+    ///   owner — a group/other writable executable can be replaced by another
+    ///   account;
+    /// * owner is **not** checked.
+    ///
+    /// A missing target is *not* handled here: the caller keeps its documented
+    /// "engine not found" error, so a not-yet-built development engine still
+    /// produces the existing advice.
+    pub fn verify_engine_target(&self) -> Result<()> {
+        if self.engine.is_some() {
+            return Ok(());
+        }
+        let path = self.engine_binary();
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(Error::io(&path, err)),
+        };
+        let file_type = meta.file_type();
+        if file_type.is_symlink() {
+            return Err(Error::engine_target_refused(
+                &path,
+                hapsim_dscore::reason::ENGINE_NOT_REGULAR,
+                "it is a symbolic link",
+            ));
+        }
+        if !file_type.is_file() {
+            let kind = if file_type.is_dir() {
+                "it is a directory"
+            } else {
+                "it is not a regular file"
+            };
+            return Err(Error::engine_target_refused(
+                &path,
+                hapsim_dscore::reason::ENGINE_NOT_REGULAR,
+                kind,
+            ));
+        }
+        let mode = meta.permissions().mode() & 0o7777;
+        if mode & 0o022 != 0 {
+            return Err(Error::engine_target_refused(
+                &path,
+                hapsim_dscore::reason::WORLD_WRITABLE_FILE,
+                format!("mode {mode:04o} is writable by group or other (mode & 0022 != 0)"),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// True when the executable-derived fallback must supply this path: no
@@ -488,6 +548,7 @@ pub fn generate(plan: &Plan, paths: &LaunchPaths) -> Result<String> {
 mod tests {
     use super::*;
     use hapsim_plan::{AudioBackend, Options, Renderer};
+    use std::os::unix::fs::PermissionsExt;
 
     fn plan(root: &Path) -> Plan {
         Options {
@@ -667,6 +728,123 @@ mod tests {
         }
         assert!(text.contains("com.example.app\\nparam const.hapsim.injected=1"));
         assert!(text.contains("ability       = Entry=Ability"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A complete fallback layout: `<root>/host/bin/hapsim_engine` with the
+    /// requested mode.  Returns the paths and the engine path.
+    fn fallback_engine(root: &Path, mode: u32) -> (LaunchPaths, PathBuf) {
+        let host = root.join("host");
+        let engine = host.join("bin/hapsim_engine");
+        std::fs::create_dir_all(engine.parent().unwrap()).unwrap();
+        std::fs::write(&engine, "#!/bin/sh\nexit 0\n").unwrap();
+        set_mode(&engine, mode);
+        (
+            LaunchPaths {
+                host,
+                sysroot: root.join("sysroot"),
+                api_version: "26".into(),
+                engine: None,
+            },
+            engine,
+        )
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        let mut perms = std::fs::metadata(path).unwrap().permissions();
+        perms.set_mode(mode);
+        std::fs::set_permissions(path, perms).unwrap();
+    }
+
+    /// Owner is not consulted: 0777 and 0775 are both refused, 0755 passes.
+    #[test]
+    fn engine_target_rejects_group_or_other_write_bits() {
+        let root =
+            std::env::temp_dir().join(format!("hapsim-launch-engine-mode-{}", std::process::id()));
+        for (mode, accepted) in [
+            (0o755, true),
+            (0o775, false),
+            (0o757, false),
+            (0o777, false),
+            (0o702, false),
+        ] {
+            let _ = std::fs::remove_dir_all(&root);
+            let (paths, engine) = fallback_engine(&root, mode);
+            let verdict = paths.verify_engine_target();
+            assert_eq!(
+                verdict.is_ok(),
+                accepted,
+                "mode {mode:04o} on {}: expected accepted={accepted}, got {verdict:?}",
+                engine.display()
+            );
+            if !accepted {
+                let err = verdict.unwrap_err();
+                assert_eq!(err.code(), hapsim_dscore::reason::WORLD_WRITABLE_FILE);
+                assert_eq!(err.exit_code(), 2);
+                assert!(
+                    err.to_string().contains(&format!("{mode:04o}")),
+                    "refusal must carry the mode as evidence: {err}"
+                );
+            }
+        }
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A symlink is refused even when it resolves to a regular file, and a
+    /// non-regular target (directory) is refused; both fail closed.
+    #[test]
+    fn engine_target_rejects_symlink_and_non_regular_files() {
+        let root =
+            std::env::temp_dir().join(format!("hapsim-launch-engine-type-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let (paths, engine) = fallback_engine(&root, 0o755);
+        let real = engine.with_file_name("real-engine");
+        std::fs::rename(&engine, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &engine).unwrap();
+        let err = paths.verify_engine_target().unwrap_err();
+        assert_eq!(err.code(), hapsim_dscore::reason::ENGINE_NOT_REGULAR);
+        assert!(err.to_string().contains("symbolic link"), "{err}");
+
+        std::fs::remove_file(&engine).unwrap();
+        std::fs::create_dir(&engine).unwrap();
+        let err = paths.verify_engine_target().unwrap_err();
+        assert_eq!(err.code(), hapsim_dscore::reason::ENGINE_NOT_REGULAR);
+        assert!(err.to_string().contains("directory"), "{err}");
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Explicit --engine/$HAPSIM_ENGINE is user intent: the file check is
+    /// skipped, matching the documented exemption for --host/--sysroot.
+    #[test]
+    fn explicit_engine_is_exempt_from_the_file_check() {
+        let root = std::env::temp_dir().join(format!(
+            "hapsim-launch-engine-explicit-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let (mut paths, engine) = fallback_engine(&root, 0o777);
+        paths.engine = Some(engine);
+        paths.verify_engine_target().unwrap();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A missing fallback target is left to the caller's "engine not found"
+    /// error, so a not-yet-built development engine keeps that message.
+    #[test]
+    fn missing_engine_target_is_not_a_file_refusal() {
+        let root = std::env::temp_dir().join(format!(
+            "hapsim-launch-engine-missing-{}",
+            std::process::id()
+        ));
+        let paths = LaunchPaths {
+            host: root.join("host"),
+            sysroot: root.join("sysroot"),
+            api_version: "26".into(),
+            engine: None,
+        };
+        paths.verify_engine_target().unwrap();
         std::fs::remove_dir_all(&root).ok();
     }
 }
