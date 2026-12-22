@@ -77,7 +77,13 @@ shim_src=$root/native/shims/out/x86_64
 "$root/arkts/bootstrap/build.sh" "$sysroot/system/framework/hapsim-bootstrap.abc" >/dev/null
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/hapsim-p5.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
+# HAPSIM_P5_KEEP=1 keeps the scratch directory so the shim logs quoted in a
+# review can be inspected; the scenarios themselves are unchanged.
+if [ "${HAPSIM_P5_KEEP:-0}" = "1" ]; then
+    echo "p5: keeping scratch at $tmp" >&2
+else
+    trap 'rm -rf "$tmp"' EXIT
+fi
 
 # A dev pack layer with the real image closure and the shims in the installed
 # location: <layer>/host/lib64/hapsim/shims/<arch>/.  lib64 entries are
