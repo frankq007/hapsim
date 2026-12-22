@@ -408,8 +408,11 @@ EOCD 的 `cd_size` 作为遍历终点，也不使用未重定位的 `cd_offset`�
 `eocd - start` 判定（`hap-entry-too-large`），不只看声明的 `cd_size`：谎报
 小值不能绕过 crate 真实解析/遍历的资源上限。条目之后允许一条恰好结束于
 EOCD 的 central-directory digital signature record，其余多余字节拒绝。
-前置字节归档按相对 `cd_offset` 支持（crate 会加重定位）；写绝对偏移的
-前置归档由 crate 自身拒绝，这不是本实现的回归。
+遍历起点由 crate 的 `central_directory_start()` 给出，已含前置数据的
+archive-offset 重定位；相对 `cd_offset` 的前置写法可用。绝对 `cd_offset`
+形态不额外拒绝、也不承诺支持，行为以 crate 为准：local header offset
+同样写成绝对且自洽时被接受，仍为相对值时 crate 解析本地头失败并报
+`hap-zip-invalid`。
 `preflight` 里 `ZipArchive::len()` 与真实条目数的二次核对是冗余防御：
 不一致已在遍历被拒绝，行为测试无法单独命中它，由代码审查确认。
 

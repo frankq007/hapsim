@@ -209,9 +209,14 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
   `eocd - start` 判定（`hap-entry-too-large`），而不是只信 EOCD 的
   `cd_size`：谎报小值不能绕过 crate 实际解析/遍历的资源上限。条目之后
   允许一条恰好结束于 EOCD 的 central-directory digital signature record，
-  其余多余字节拒绝。前置数据归档仅支持相对 `cd_offset` 写法（crate 会按
-  archive offset 重定位）；绝对偏移 + 前置字节会被 crate 拒绝，这不是本
-  实现的回归。`lib.rs` 里 `ZipArchive::len()` 的二次核对是冗余防御：
+  其余多余字节拒绝。遍历起点取自 crate 的 `central_directory_start()`，
+  已包含 crate 对前置数据的 archive-offset 重定位。前置数据 + 相对
+  `cd_offset`（python zipfile 写法）可用；绝对 `cd_offset` 形态本实现
+  不额外拒绝、也不承诺支持，接受与否完全以 crate 为准：若各中央记录的
+  local header offset 也按绝对位置自洽，crate 重定位为 0 后照常接受；若
+  local header offset 仍是相对值，crate 解析本地头失败并报
+  `hap-zip-invalid`（`Could not find EOCD`）。`lib.rs` 里
+  `ZipArchive::len()` 的二次核对是冗余防御：
   不一致已被遍历拒绝，行为测试无法单独命中，由代码审查确认。
 - **元数据**：构建后的 HAP 携带编译后的 `module.json`（**`module.json5`
   是源码形态**；P4-A 不解析 JSON5/源码，也不读 `pack.info`）。stage 模型
