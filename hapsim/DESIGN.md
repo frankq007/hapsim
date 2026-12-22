@@ -328,7 +328,10 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
   树，再 `rename` 到版本目录；目标已存在时先把旧目录改名为
   `.old-<version>-<pid>-<n>`，新树激活后再删除。构建失败删除临时树；
   激活失败把旧目录改回；回滚本身失败 → `install-atomic`，错误文本注明
-  旧安装留在何处。任何失败都不留半安装的版本目录。
+  旧安装留在何处。第三个结局是**新树已激活、删除旧树失败**：新版本保持
+  active，返回 `install-atomic`，错误文本给出残留的 `.old-*` 路径，且
+  **不打印** `HAPSIM-BUNDLE-INSTALLED`（重试仍是幂等的）。版本目录本身
+  从不是半安装状态；唯一的失败残留是上述 `.old-*` 树。
 - **幂等**：同 bundle+version 重装产生内容与权限等价（0600/0700）的目录，
   可重复；不同版本共存。锁被其它进程占用时不触碰 bundle 目录，exit 2
   `install-locked`；I/O/权限失败 → `install-io`。
@@ -554,7 +557,8 @@ engine 解析导出符号（`dlsym`）：
     同形），按 CLI 出现顺序排列。
   引擎与运行时不对元素做拼接、转义或重排；
 - CLI 传给 engine 的 argv 是：`--instance`、`--bundle`、`--module`、
-  `[--ability]`、`[--headless]`、`[--fresh]`、`[--hap]`（当前被 CLI 拒绝）
+  `[--ability]`、`[--headless]`、`[--fresh]`、`[--hap]`（真实 `run --hap`
+  会传已安装的 HAP 路径；engine 解析但目前忽略，安装由 CLI 完成）
   以及 want 参数；这是 engine 的 argv，与上面传给 Bootstrap 的 argv 是
   **两份不同的契约**（`--fresh`/`--hap` 等 engine 私有项不进入 Bootstrap
   argv）；
@@ -1377,8 +1381,21 @@ HAP，`Bootstrap.main(args)`/`started`、AppRunner 与 ABI/API/签名门禁仍
 `.tmp-<version>-<pid>-<n>` 构建整棵树再 `rename`；已有版本先改名为
 `.old-<version>-<pid>-<n>`，新树激活后删除，激活失败则改回
 （`install-atomic` 报告失败状态）。`install-io` 覆盖创建/写入/权限失败，
-`install-locked` 覆盖实例锁被其它进程持有。安装只写 `data/bundles`，
-不写 `data/app`、`data/storage`、`data/param`。
+`install-locked` 覆盖实例锁被其它进程持有。若新树已激活但删除旧树失败，
+返回 `install-atomic`：新版本保持 active，错误文本给出残留的 `.old-*`
+路径，且不打印 `HAPSIM-BUNDLE-INSTALLED`；重试幂等。安装只写
+`data/bundles`，不写 `data/app`、`data/storage`、`data/param`。
+
+已知边界（诚实限制）：
+
+- 安装锁是**实例级**的：两个不同实例名并发安装同一 bundle 到同一 data
+  root 会竞争；最后写入者胜，失败的一方可能报 `install-atomic` 并留下
+  `.old-*` 残留树。
+- 归档内重复条目名时后一个覆盖前一个；两个条目都计入 `entryCount`。
+- HAP 自身含顶层 `bundle.json` 或 `base.hap` 时以 `install-io` 拒绝
+  （清单与原始归档副本不会被覆盖）。
+- `ensure_bundle_dir` 接受已存在的 `data/bundles/<bundle>` 且不做符号
+  链接检查；前提是 data root 可写，同用户访问不在当前信任边界内。
 
 以下仍属 P4-B 第 2 轮及以后目标：
 
