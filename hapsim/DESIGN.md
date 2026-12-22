@@ -75,7 +75,7 @@ hapsim 复刻 apksim 的产品形态，但把 Android 技术栈替换为 OpenHar
    - 所有未实现入口统一打 `HAPSIM-UNIMPL`；
    - `capabilities`/`--trace-sa` 明确列出空壳服务与默认返回值。
 6. **可分发**
-   - Rust CLI 零外部依赖；宿主库/abc/sysroot 打包为版本化 pack；
+   - Rust CLI 外部依赖全部 vendored（`zip` + `flate2`，见 §11.1），可离线构建；宿主库/abc/sysroot 打包为版本化 pack；
    - 通过 DevEco/ohpm/CLI 按需下载，SHA-256 校验。
 
 ---
@@ -109,7 +109,7 @@ hapsim 复刻 apksim 的产品形态，但把 Android 技术栈替换为 OpenHar
 │ ① DevEco CLI / ohpm / 独立二进制                                       │
 │    薄包装：定位 pack → 校验平台 → exec lib/hapsim/tools/hapsim        │
 ├──────────────────────────────────────────────────────────────────────┤
-│ ② hapsim CLI（Rust，零外部依赖）                                      │
+│ ② hapsim CLI（Rust，依赖 vendored）                                   │
 │    crates: hapsim(cli/run/plan/pm/instances)、launch(conf)、           │
 │    hapinfo(module.json5/pack.info/preflight/unpack)、zip、json5、      │
 │    sha256、regex、shlex、ctl(client/cmds)、hdc(daemon/transport/       │
@@ -180,14 +180,16 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
 不写 data root、不 exec、不校验签名**。范围如下（数值与拒绝判据由
 `p4.sh` 的 fixture 与 crate 单测锁定）：
 
-- **ZIP**：解析 EOCD + central directory；只信任 central directory 的
-  压缩/未压缩大小与 local header offset。支持 stored(0) 与 deflate(8)；
-  ZIP64、多盘、加密条目（flag bit 0/6）、其它压缩方法 →
-  `hap-zip-unsupported`；结构损坏/截断/CRC-32 不符/重复元数据条目 →
-  `hap-zip-invalid`；没有 EOCD → `hap-not-zip`。
-- **inflate**：自实现 DEFLATE（stored/fixed/dynamic Huffman），输出以
-  “声明大小 ∩ 1 MiB”封顶；任何非法/截断流 → 明确 reason，不 panic、
-  不越界。
+- **ZIP**：条目解析与 DEFLATE 由 vendored `zip` 2.4.2（内部 `flate2`
+  1.1.11）完成；本 crate 只做 EOCD 最小预扫（签名、多盘、ZIP64
+  locator/哨兵、条目数与 central directory 大小上限）与安全策略，不做
+  条目级自解析。支持 stored(0) 与 deflate(8)；ZIP64、多盘、加密条目、
+  其它压缩方法 → `hap-zip-unsupported`；结构损坏/截断/CRC-32 不符/重复
+  元数据条目 → `hap-zip-invalid`；没有 EOCD → `hap-not-zip`。
+- **inflate**：解压由 `flate2` 完成；只读 `module.json`/`config.json`，
+  用 `Read::take(声明大小 + 1)` 封顶（另受 1 MiB 上限约束），输出超过
+  声明 → `hap-entry-too-large`，不无限解压；任何非法/截断流 → 明确
+  reason，不 panic、不越界。
 - **路径安全**：拒绝空名、NUL、绝对路径（`/` 开头或盘符）、反斜杠、
   任一 `.`/`..` 组件；拒绝符号链接条目（external attrs 的 `S_IFLNK`）；
   目录条目可存在但被忽略。全部 → `hap-zip-unsafe`。
@@ -819,7 +821,7 @@ exit 2 退出，不会删除活实例的数据；config-only/dry-run 只打印�
 | `hapsim-plan` | profile/instance/ability/want 参数解析，生成启动计划 |
 | `hapsim-pm` | install/uninstall/list/reset/path |
 | `hapsim-instances` | 实例枚举、锁、大小、running（`.lock` 的 flock 存活） |
-| `hapsim-hap` | **P4-A 已实现**：零依赖 ZIP/central directory + DEFLATE，读 `module.json`/`config.json` 并调用 `hap_meta` 校验；不安装 |
+| `hapsim-hap` | **P4-A 已实现**：`zip` crate（central directory + DEFLATE）读取，读 `module.json`/`config.json` 并调用 `hap_meta` 校验；不安装 |
 | `hapsim-hapinfo` | P4-B+ 目标：`pack.info`、签名块、ABI/API 检查、解包 |
 | `hapsim-launch` | launcher.conf 模板/变量替换/env/param 生成 |
 | `hapsim-profile` | 内建 profile、用户 profile、参数派生 |
@@ -1246,7 +1248,8 @@ fallback 表完全一致（缺失/多余分别报告）；未设置时打印使�
 ### 7.6 Bundle 管理与安装
 
 **P4-A 现状（2026-12-22）**：HAP **预检**已实现（`hapsim-hap`，见 §5
-Step 1）：`hapsim <hap>` 与 `run <bundle> --hap FILE` 读取 ZIP 的
+Step 1）：`hapsim <hap>` 与 `run <bundle> --hap FILE` 用 vendored
+`zip` crate 读取 ZIP 的
 `module.json`/`config.json`，校验元数据后以
 `HAPSIM-HAP-PREFLIGHT-OK` 结束。**安装仍未实现**：不写 `bundle.json`、
 不解包、不生成安装布局、不跑 AppRunner；engine 不读 HAP，也没有
@@ -2214,6 +2217,12 @@ warning（目录级 `file=null`）。只有“一个可读 profile 都没有”�
 ### 11.1 构建
 
 - **Rust CLI**：`cargo build --release`，vendored 依赖，静态链接。
+  P4-A 起使用 `zip = 2.4.2`（`default-features = false`，只开
+  `deflate`）及其 `flate2 = 1.1.11`（`rust_backend`）后端；`cargo vendor`
+  生成的 [vendor/](vendor/) 与 [.cargo/config.toml](.cargo/config.toml)
+  的 crates-io source replacement 一并提交，`CARGO_NET_OFFLINE=true
+  cargo build --locked` 可离线构建。`zip` 2.4.2 要求 Rust 1.73，故
+  workspace `rust-version = "1.73"`。
 - **C++ engine/presenter**：CMake 或 GN；只依赖 libc/libdl/pthread。
   P0.6 已验证离屏首帧可以完全用镜像自带的 Rosen/Skia 完成
   （`RSRecordCmdUtils` 录制 + `SkiaSurface` CPU 回放 + PNG 编码），
@@ -2275,7 +2284,7 @@ warning（目录级 `file=null`）。只有“一个可读 profile 都没有”�
 | P1 | engine + launcher.conf + 实例/param | `--config-only` 生成可读配置；`--dry-run` 通过 ✅；`hapsim_engine` 解析 argv/conf，先建实例目录并持 `.lock`，再建目录树、`control.sock`，按 system.para → hapsim.para → conf param → persist.para 灌参（persist 通常最高，保留键只读，不回写）；CLI exec engine 并转发退出码/`--timeout`（124）；host 构建报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 |
 | P2 | CLI run/plan/profile/instances | `hapsim profiles`、`instances`、`path`、`completion`、`run --headless`（含 `--fresh`、`--engine`）✅；HAP 预检/安装仍属 P4 |
 | P3 | Bootstrap + SamgrHost + SA 注册表 | 53 个注册项（2 个手写 SA + 51 个空壳）注册并逐个查询通过，bootstrap 在镜像 ArkVM 上由 engine 执行 ✅；手写 SA 是 semantic/registry-local，native samgr/ipc 同 SONAME shim（拦截 framework 调用）留到 P5 |
-| P4-A | HAP 预检：ZIP（EOCD/central directory）+ 自实现 DEFLATE + `module.json`/`config.json` 元数据校验 | ✅ 2026-12-22：`hapsim <hap>` 与 `run --hap` 只预检；ZIP64/多盘/加密/未知压缩/路径逃逸/符号链接/zip-bomb 全部 fail-closed；`validate_metadata` 已接线；不安装、不写 data root、不 exec。`cargo test` + `p4.sh` 覆盖（详见 §5 Step 1 与下方 P4 前置验收） |
+| P4-A | HAP 预检：`zip` crate（central directory + DEFLATE）+ `module.json`/`config.json` 元数据校验 | ✅ 2026-12-22：`hapsim <hap>` 与 `run --hap` 只预检；ZIP64/多盘/加密/未知压缩/路径逃逸/符号链接/zip-bomb 全部 fail-closed；`validate_metadata` 已接线；不安装、不写 data root、不 exec。`cargo test` + `p4.sh` 覆盖（详见 §5 Step 1 与下方 P4 前置验收） |
 | P4-B | BundleDb + 安装 + AppRunner + Bootstrap 入口改 `main(args)` | 安装/卸载/列表/去重；错误码正确；bootstrap 按 `main_module`/`main_function` 调用 `com.hapsim.Bootstrap.main(args)`，argv 顺序与内容原样透传；缺键/指向不存在目标明确失败；P1–P3 的 IIFE 路径保持现状（详见下方 P4 入口验收） |
 | P5 | AbilityHost + 入口解析（镜像运行时；`libruntime.z.so`/`libappkit_native.z.so`/`libabilityms.z.so`，samgr/ipc native shim 先行） | UIAbility onCreate/onForeground 被调用 |
 | P6 | ArkUI（`libace_compatible.z.so`）+ 离屏 surface + 首帧 | 最小页面渲染，`window-first-frame` 事件 |
@@ -2702,7 +2711,9 @@ com.hapsim.fixture/
 18. **P4-A：只做 HAP 预检，不安装、不运行**（owner 2026-12-22 裁决）：
     P4 拆成两批。P4-A 范围固定为“ZIP 读取 + DEFLATE + 元数据校验 +
     预检输出”：
-    - `hapsim-hap` 零第三方依赖（workspace 仍无 vendor）；ZIP 只信任
+    - 第三方依赖只有 `zip` 2.4.2（`flate2` 1.1.11 后端），由 `cargo
+      vendor` 落在 `vendor/` 并用 `.cargo/config.toml` 做 source
+      replacement；`hapsim-hap` 只信任
       central directory 的压缩/未压缩大小与 local offset；只接受
       stored(0)/deflate(8)；ZIP64、多盘、加密条目、其它压缩方法以
       `hap-zip-unsupported` 拒绝；结构错误/CRC 不符为 `hap-zip-invalid`。

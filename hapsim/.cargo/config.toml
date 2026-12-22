@@ -1,0 +1,6 @@
+# DESIGN §11.1: build from the checked-in vendor tree, never the network.
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"

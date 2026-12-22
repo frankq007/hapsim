@@ -23,6 +23,12 @@ SIG_EOCD = 0x06054B50
 METHOD_STORED = 0
 METHOD_DEFLATE = 8
 
+# "Version made by": high byte is the creator OS (3 = Unix), low byte the
+# spec version.  Unix matters: the zip crate only reports `unix_mode()` (and
+# therefore `is_symlink()`) for entries whose creator OS is Unix.
+VERSION_MADE_BY = 0x0314
+VERSION_NEEDED = 20
+
 
 def deflate(data):
     """Raw DEFLATE (no zlib wrapper), as a ZIP entry stores it."""
@@ -61,8 +67,8 @@ def zip_bytes(entries):
         central += struct.pack(
             "<IHHHHHHIIIHHHHHII",
             SIG_CENTRAL,
-            20,
-            20,
+            VERSION_MADE_BY,
+            VERSION_NEEDED,
             flags,
             method,
             0,

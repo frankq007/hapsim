@@ -5,37 +5,52 @@
 //! so `hapsim <hap>` and `run <bundle> --hap FILE` can fail closed on a bad
 //! archive or unsafe metadata before any write or exec.
 //!
+//! ZIP parsing and DEFLATE are delegated to the [`zip`] crate (which uses
+//! `flate2`).  This crate keeps only the policy around it: limits, name
+//! rules, symlink refusal, encryption refusal and a minimal EOCD pre-scan
+//! for the central-directory limits the crate does not expose.
+//!
 //! Limits (all enforced in [`preflight`], documented in README/DESIGN):
 //!
 //! * HAP file: at most 64 MiB;
 //! * central directory: at most 4096 entries and 4 MiB;
-//! * `module.json` / `config.json`: at most 1 MiB uncompressed each; inflate
-//!   stops the moment the output exceeds the declared size or that cap;
+//! * `module.json` / `config.json`: at most 1 MiB uncompressed each; reads
+//!   stop the moment the output exceeds the declared size or that cap;
 //! * the sum of declared uncompressed sizes: at most 64 MiB.
 //!
-//! ZIP constraints: stored (0) and deflate (8) only; ZIP64, multi-disk,
-//! encrypted entries and any other compression method are refused with
-//! `hap-zip-unsupported`.  Entry names must be relative, use `/`, contain no
-//! NUL, `\`, `.`/`..` component or drive letter; symbolic-link entries are
+//! ZIP constraints: ZIP64, multi-disk and encrypted entries are refused with
+//! `hap-zip-unsupported`; other compression methods are refused by the crate
+//! and mapped the same way.  Entry names must be relative, use `/`, contain
+//! no NUL, `\`, `.`/`..` component or drive letter; symbolic-link entries are
 //! refused.  All of these are `hap-zip-unsafe`.  Malformed structures and bad
 //! CRC-32 are `hap-zip-invalid`; a file without an EOCD is `hap-not-zip`.
 //!
 //! `module.json5` is the source form; a built HAP carries the compiled
 //! `module.json`, which is what P4-A reads.
 
-mod inflate;
-mod zip;
+mod eocd;
 
+use std::io::{Cursor, Read};
 use std::path::Path;
 
 use hapsim_dscore::{reason, Error, Result};
 use hapsim_plan::hap_meta::{self, HapMetadata};
 use hapsim_profile::json::{self, Json};
+use zip::result::ZipError;
+use zip::ZipArchive;
 
-pub use zip::{
-    MAX_CENTRAL_DIR_BYTES, MAX_ENTRIES, MAX_HAP_BYTES, MAX_METADATA_ENTRY_BYTES,
-    MAX_TOTAL_UNCOMPRESSED_BYTES,
-};
+/// Largest accepted HAP file.
+pub const MAX_HAP_BYTES: u64 = 64 * 1024 * 1024;
+/// Largest accepted number of central-directory entries.
+pub const MAX_ENTRIES: usize = 4096;
+/// Largest accepted central directory.
+pub const MAX_CENTRAL_DIR_BYTES: u64 = 4 * 1024 * 1024;
+/// Largest accepted uncompressed metadata entry (`module.json`/`config.json`).
+pub const MAX_METADATA_ENTRY_BYTES: usize = 1024 * 1024;
+/// Largest accepted sum of declared uncompressed sizes across all entries.
+pub const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
+
+type Archive = ZipArchive<Cursor<Vec<u8>>>;
 
 /// Which metadata file supplied the preflight result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,25 +83,133 @@ fn hap_error(path: &Path, reason: &'static str, detail: impl Into<String>) -> Er
     Error::hap(path.to_path_buf(), reason, detail)
 }
 
-fn zip_error(path: &Path, err: zip::ZipError) -> Error {
+fn scan_error(path: &Path, err: eocd::ScanError) -> Error {
     let token = match err.problem {
-        zip::Problem::NotZip => reason::HAP_NOT_ZIP,
-        zip::Problem::Unsupported => reason::HAP_ZIP_UNSUPPORTED,
-        zip::Problem::Unsafe => reason::HAP_ZIP_UNSAFE,
-        zip::Problem::Invalid => reason::HAP_ZIP_INVALID,
-        zip::Problem::TooLarge => reason::HAP_ENTRY_TOO_LARGE,
+        eocd::Problem::NotZip => reason::HAP_NOT_ZIP,
+        eocd::Problem::Unsupported => reason::HAP_ZIP_UNSUPPORTED,
+        eocd::Problem::Invalid => reason::HAP_ZIP_INVALID,
+        eocd::Problem::TooLarge => reason::HAP_ENTRY_TOO_LARGE,
     };
     hap_error(path, token, err.detail)
+}
+
+fn archive_error(path: &Path, err: ZipError) -> Error {
+    let token = match &err {
+        ZipError::UnsupportedArchive(_) => reason::HAP_ZIP_UNSUPPORTED,
+        _ => reason::HAP_ZIP_INVALID,
+    };
+    hap_error(path, token, err.to_string())
 }
 
 /// Read and validate one HAP's metadata.  No file is created or modified.
 pub fn preflight(path: &Path) -> Result<HapPreflight> {
     let data = read_hap(path)?;
-    let entries = zip::read_central_directory(&data).map_err(|err| zip_error(path, err))?;
+    let declared_entries = eocd::scan(&data).map_err(|err| scan_error(path, err))?;
+    let mut archive =
+        ZipArchive::new(Cursor::new(data)).map_err(|err| archive_error(path, err))?;
+    if archive.len() != declared_entries {
+        return Err(hap_error(
+            path,
+            reason::HAP_ZIP_INVALID,
+            format!(
+                "EOCD declares {declared_entries} entries but the central directory has {}",
+                archive.len()
+            ),
+        ));
+    }
 
-    let module_entry = entries.iter().find(|entry| entry.name == "module.json");
-    let config_entry = entries.iter().find(|entry| entry.name == "config.json");
-    if module_entry.is_none() && config_entry.is_none() {
+    let mut module_index: Option<usize> = None;
+    let mut config_index: Option<usize> = None;
+    let mut total_uncompressed: u64 = 0;
+
+    #[derive(Clone, Copy)]
+    enum Target {
+        Module,
+        Config,
+    }
+
+    for index in 0..archive.len() {
+        let target = {
+            let file = archive
+                .by_index(index)
+                .map_err(|err| archive_error(path, err))?;
+            let name = file.name().to_string();
+            validate_name(path, &name)?;
+            if file.enclosed_name().is_none() {
+                return Err(hap_error(
+                    path,
+                    reason::HAP_ZIP_UNSAFE,
+                    format!("entry name {name:?} is unsafe: escapes the archive root"),
+                ));
+            }
+            if file.is_symlink() {
+                return Err(hap_error(
+                    path,
+                    reason::HAP_ZIP_UNSAFE,
+                    format!("entry {name:?} is a symbolic link"),
+                ));
+            }
+            if file.is_dir() {
+                continue;
+            }
+            let size = file.size();
+            total_uncompressed = total_uncompressed
+                .checked_add(size)
+                .ok_or_else(|| {
+                    hap_error(
+                        path,
+                        reason::HAP_ENTRY_TOO_LARGE,
+                        "declared uncompressed sizes overflow",
+                    )
+                })?;
+            if total_uncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES {
+                return Err(hap_error(
+                    path,
+                    reason::HAP_ENTRY_TOO_LARGE,
+                    "declared uncompressed total exceeds the 64 MiB limit",
+                ));
+            }
+            let target = match name.as_str() {
+                "module.json" => Some(Target::Module),
+                "config.json" => Some(Target::Config),
+                _ => None,
+            };
+            if target.is_some() && size > MAX_METADATA_ENTRY_BYTES as u64 {
+                return Err(hap_error(
+                    path,
+                    reason::HAP_ENTRY_TOO_LARGE,
+                    format!(
+                        "entry {name:?} declares {size} bytes, over the 1 MiB metadata limit"
+                    ),
+                ));
+            }
+            target
+        };
+
+        match target {
+            Some(Target::Module) => {
+                if module_index.replace(index).is_some() {
+                    return Err(hap_error(
+                        path,
+                        reason::HAP_ZIP_INVALID,
+                        "duplicate module.json entry",
+                    ));
+                }
+            }
+            Some(Target::Config) => {
+                if config_index.replace(index).is_some() {
+                    return Err(hap_error(
+                        path,
+                        reason::HAP_ZIP_INVALID,
+                        "duplicate config.json entry",
+                    ));
+                }
+            }
+            None => {}
+        }
+    }
+
+    if module_index.is_none() && config_index.is_none() {
         return Err(hap_error(
             path,
             reason::HAP_ENTRY_MISSING,
@@ -94,12 +217,12 @@ pub fn preflight(path: &Path) -> Result<HapPreflight> {
         ));
     }
 
-    let module_text = match module_entry {
-        Some(entry) => Some(read_text(path, &data, entry)?),
+    let module_text = match module_index {
+        Some(index) => Some(read_text(path, &mut archive, index, "module.json")?),
         None => None,
     };
-    let config_text = match config_entry {
-        Some(entry) => Some(read_text(path, &data, entry)?),
+    let config_text = match config_index {
+        Some(index) => Some(read_text(path, &mut archive, index, "config.json")?),
         None => None,
     };
 
@@ -160,7 +283,6 @@ fn read_hap(path: &Path) -> Result<Vec<u8>> {
             ),
         ));
     }
-    use std::io::Read;
     let mut file = std::fs::File::open(path).map_err(|err| {
         hap_error(
             path,
@@ -189,19 +311,96 @@ fn read_hap(path: &Path) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-fn read_text(
-    path: &Path,
-    data: &[u8],
-    entry: &zip::CentralEntry,
-) -> Result<String> {
-    let bytes = zip::extract(data, entry).map_err(|err| zip_error(path, err))?;
+/// Read one metadata entry, capped by both its declared size and the 1 MiB
+/// metadata limit.  Reading one byte past the declaration turns a lying
+/// "small" entry into `hap-entry-too-large` instead of unbounded output.
+fn read_text(path: &Path, archive: &mut Archive, index: usize, name: &str) -> Result<String> {
+    let mut file = archive
+        .by_index(index)
+        .map_err(|err| archive_error(path, err))?;
+    let declared = file.size();
+    let mut bytes = Vec::with_capacity(declared.min(MAX_METADATA_ENTRY_BYTES as u64) as usize);
+    file.by_ref()
+        .take(declared.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|err| {
+            hap_error(
+                path,
+                reason::HAP_ZIP_INVALID,
+                format!("{name}: {err}"),
+            )
+        })?;
+    if bytes.len() as u64 > declared {
+        return Err(hap_error(
+            path,
+            reason::HAP_ENTRY_TOO_LARGE,
+            format!("entry {name:?} inflates past its declared size"),
+        ));
+    }
+    if bytes.len() as u64 != declared {
+        return Err(hap_error(
+            path,
+            reason::HAP_ZIP_INVALID,
+            format!(
+                "entry {name:?} produced {} bytes but declares {declared}",
+                bytes.len()
+            ),
+        ));
+    }
+    if bytes.len() > MAX_METADATA_ENTRY_BYTES {
+        return Err(hap_error(
+            path,
+            reason::HAP_ENTRY_TOO_LARGE,
+            format!("entry {name:?} exceeds the 1 MiB metadata limit"),
+        ));
+    }
     String::from_utf8(bytes).map_err(|_| {
         hap_error(
             path,
             reason::HAP_JSON_INVALID,
-            format!("{}: not valid UTF-8", entry.name),
+            format!("{name}: not valid UTF-8"),
         )
     })
+}
+
+/// Reject names that could escape the extraction root or alias a parent.
+/// The `zip` crate's [`enclosed_name`](zip::read::ZipFile::enclosed_name) is
+/// checked as well, but this stricter policy is what the reason token and
+/// tests describe.
+fn validate_name(path: &Path, name: &str) -> Result<()> {
+    let unsafe_name = |why: &str| {
+        hap_error(
+            path,
+            reason::HAP_ZIP_UNSAFE,
+            format!("entry name {name:?} is unsafe: {why}"),
+        )
+    };
+    if name.is_empty() {
+        return Err(unsafe_name("empty name"));
+    }
+    if name.bytes().any(|byte| byte == 0) {
+        return Err(unsafe_name("contains NUL"));
+    }
+    if name.starts_with('/') {
+        return Err(unsafe_name("absolute path"));
+    }
+    if name.contains('\\') {
+        return Err(unsafe_name("backslash separator"));
+    }
+    let bytes = name.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(unsafe_name("drive-letter path"));
+    }
+    let trimmed = name.strip_suffix('/').unwrap_or(name);
+    for component in trimmed.split('/') {
+        if component.is_empty() {
+            return Err(unsafe_name("empty path component"));
+        }
+        if component == "." || component == ".." {
+            return Err(unsafe_name("'.' or '..' component"));
+        }
+    }
+    Ok(())
 }
 
 struct ParsedMeta {
@@ -412,104 +611,39 @@ fn validate(
     Ok(())
 }
 
-/// Test-only helpers shared by the unit tests.
 #[cfg(test)]
-pub(crate) mod tests {
-    /// A valid raw DEFLATE stream made of stored blocks.  The unit tests need
-    /// to exercise the zip reader without pulling in a compressor; stored
-    /// blocks are accepted by the inflater and by every real unzip.
-    pub(crate) fn deflate(data: &[u8]) -> Vec<u8> {
-        let mut out = Vec::new();
-        if data.is_empty() {
-            out.push(0x01);
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(&(!0u16).to_le_bytes());
-            return out;
-        }
-        let chunks: Vec<&[u8]> = data.chunks(0xFFFF).collect();
-        for (index, chunk) in chunks.iter().enumerate() {
-            let last = index + 1 == chunks.len();
-            out.push(if last { 0x01 } else { 0x00 });
-            out.extend_from_slice(&(chunk.len() as u16).to_le_bytes());
-            out.extend_from_slice(&(!(chunk.len() as u16)).to_le_bytes());
-            out.extend_from_slice(chunk);
-        }
-        out
-    }
-
+mod tests {
     use super::*;
+    use std::io::Write;
     use std::path::PathBuf;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
 
-    fn zip_bytes(entries: &[(&str, &[u8], u16, u32)]) -> Vec<u8> {
-        let mut body = Vec::new();
-        let mut central = Vec::new();
-        for (name, data, method, attrs) in entries {
-            let offset = body.len() as u32;
-            let payload = if *method == zip::METHOD_DEFLATE {
-                deflate(data)
-            } else {
-                data.to_vec()
-            };
-            let crc = crc32(data);
-            let name_bytes = name.as_bytes();
-            body.extend_from_slice(&zip::SIG_LOCAL.to_le_bytes());
-            body.extend_from_slice(&20u16.to_le_bytes());
-            body.extend_from_slice(&0u16.to_le_bytes());
-            body.extend_from_slice(&method.to_le_bytes());
-            body.extend_from_slice(&0u16.to_le_bytes());
-            body.extend_from_slice(&0u16.to_le_bytes());
-            body.extend_from_slice(&crc.to_le_bytes());
-            body.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-            body.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            body.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-            body.extend_from_slice(&0u16.to_le_bytes());
-            body.extend_from_slice(name_bytes);
-            body.extend_from_slice(&payload);
-
-            central.extend_from_slice(&zip::SIG_CENTRAL.to_le_bytes());
-            central.extend_from_slice(&20u16.to_le_bytes());
-            central.extend_from_slice(&20u16.to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes());
-            central.extend_from_slice(&method.to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes());
-            central.extend_from_slice(&crc.to_le_bytes());
-            central.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes());
-            central.extend_from_slice(&attrs.to_le_bytes());
-            central.extend_from_slice(&offset.to_le_bytes());
-            central.extend_from_slice(name_bytes);
+    const GOOD_MODULE: &str = r#"{
+        "app": {"bundleName": "com.example.app"},
+        "module": {
+            "name": "entry",
+            "type": "entry",
+            "mainElement": "EntryAbility",
+            "abilities": [{"name": "EntryAbility"}, {"name": "Other$Ability"}]
         }
-        let cd_offset = body.len() as u32;
-        let cd_size = central.len() as u32;
-        let mut out = body;
-        out.extend_from_slice(&central);
-        out.extend_from_slice(&zip::SIG_EOCD.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-        out.extend_from_slice(&cd_size.to_le_bytes());
-        out.extend_from_slice(&cd_offset.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out
+    }"#;
+
+    fn options(deflate: bool) -> SimpleFileOptions {
+        SimpleFileOptions::default().compression_method(if deflate {
+            CompressionMethod::Deflated
+        } else {
+            CompressionMethod::Stored
+        })
     }
 
-    fn crc32(bytes: &[u8]) -> u32 {
-        let mut crc: u32 = 0xFFFF_FFFF;
-        for &byte in bytes {
-            crc ^= byte as u32;
-            for _ in 0..8 {
-                let mask = (crc & 1).wrapping_neg();
-                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-            }
+    fn zip_bytes(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, data, deflate) in entries {
+            writer.start_file(*name, options(*deflate)).unwrap();
+            writer.write_all(data).unwrap();
         }
-        !crc
+        writer.finish().unwrap().into_inner()
     }
 
     fn temp_hap(name: &str, bytes: &[u8]) -> PathBuf {
@@ -527,29 +661,30 @@ pub(crate) mod tests {
         path
     }
 
-    const GOOD_MODULE: &str = r#"{
-        "app": {"bundleName": "com.example.app"},
-        "module": {
-            "name": "entry",
-            "type": "entry",
-            "mainElement": "EntryAbility",
-            "abilities": [{"name": "EntryAbility"}, {"name": "Other$Ability"}]
-        }
-    }"#;
+    fn with_temp_hap<T>(name: &str, bytes: &[u8], f: impl FnOnce(&Path) -> T) -> T {
+        let path = temp_hap(name, bytes);
+        let result = f(&path);
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+        result
+    }
+
+    fn central_signature_offset(data: &[u8]) -> usize {
+        data.windows(4)
+            .rposition(|window| window == 0x0201_4b50u32.to_le_bytes())
+            .unwrap()
+    }
 
     #[test]
     fn preflights_module_json_and_uses_the_declared_ability() {
-        let path = temp_hap(
-            "good",
-            &zip_bytes(&[("module.json", GOOD_MODULE.as_bytes(), zip::METHOD_DEFLATE, 0)]),
-        );
-        let pf = preflight(&path).unwrap();
-        assert_eq!(pf.bundle_name, "com.example.app");
-        assert_eq!(pf.module_name, "entry");
-        assert_eq!(pf.ability.as_deref(), Some("EntryAbility"));
-        assert_eq!(pf.module_type, "entry");
-        assert_eq!(pf.entry, HapEntry::ModuleJson);
-        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+        let bytes = zip_bytes(&[("module.json", GOOD_MODULE.as_bytes(), true)]);
+        with_temp_hap("good", &bytes, |path| {
+            let pf = preflight(path).unwrap();
+            assert_eq!(pf.bundle_name, "com.example.app");
+            assert_eq!(pf.module_name, "entry");
+            assert_eq!(pf.ability.as_deref(), Some("EntryAbility"));
+            assert_eq!(pf.module_type, "entry");
+            assert_eq!(pf.entry, HapEntry::ModuleJson);
+        });
     }
 
     #[test]
@@ -562,42 +697,36 @@ pub(crate) mod tests {
                 "abilities": [{"name": "MainAbility"}]
             }
         }"#;
-        let path = temp_hap(
-            "config",
-            &zip_bytes(&[("config.json", config.as_bytes(), zip::METHOD_STORED, 0)]),
-        );
-        let pf = preflight(&path).unwrap();
-        assert_eq!(pf.bundle_name, "com.example.fa");
-        assert_eq!(pf.module_type, "fa");
-        assert_eq!(pf.ability.as_deref(), Some("MainAbility"));
-        assert_eq!(pf.entry, HapEntry::ConfigJson);
-        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+        let bytes = zip_bytes(&[("config.json", config.as_bytes(), false)]);
+        with_temp_hap("config", &bytes, |path| {
+            let pf = preflight(path).unwrap();
+            assert_eq!(pf.bundle_name, "com.example.fa");
+            assert_eq!(pf.module_type, "fa");
+            assert_eq!(pf.ability.as_deref(), Some("MainAbility"));
+            assert_eq!(pf.entry, HapEntry::ConfigJson);
+        });
     }
 
     #[test]
     fn module_json_wins_and_config_bundle_must_match() {
         let config = r#"{"app": {"bundleName": "com.example.other"}}"#;
-        let path = temp_hap(
-            "mismatch",
-            &zip_bytes(&[
-                ("module.json", GOOD_MODULE.as_bytes(), zip::METHOD_DEFLATE, 0),
-                ("config.json", config.as_bytes(), zip::METHOD_DEFLATE, 0),
-            ]),
-        );
-        let err = preflight(&path).unwrap_err();
-        assert_eq!(err.code(), reason::HAP_METADATA_MISMATCH);
-        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+        let bytes = zip_bytes(&[
+            ("module.json", GOOD_MODULE.as_bytes(), true),
+            ("config.json", config.as_bytes(), true),
+        ]);
+        with_temp_hap("mismatch", &bytes, |path| {
+            let err = preflight(path).unwrap_err();
+            assert_eq!(err.code(), reason::HAP_METADATA_MISMATCH);
+        });
     }
 
     #[test]
     fn missing_both_entries_is_entry_missing() {
-        let path = temp_hap(
-            "missing",
-            &zip_bytes(&[("ets/modules.abc", b"abc", zip::METHOD_DEFLATE, 0)]),
-        );
-        let err = preflight(&path).unwrap_err();
-        assert_eq!(err.code(), reason::HAP_ENTRY_MISSING);
-        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+        let bytes = zip_bytes(&[("ets/modules.abc", b"abc", true)]);
+        with_temp_hap("missing", &bytes, |path| {
+            let err = preflight(path).unwrap_err();
+            assert_eq!(err.code(), reason::HAP_ENTRY_MISSING);
+        });
     }
 
     #[test]
@@ -616,43 +745,39 @@ pub(crate) mod tests {
                 GOOD_MODULE.replace("Other$Ability", "Other/Ability"),
             ),
         ] {
-            let path = temp_hap(
-                "bad-meta",
-                &zip_bytes(&[("module.json", json.as_bytes(), zip::METHOD_DEFLATE, 0)]),
-            );
-            let err = preflight(&path).unwrap_err();
-            assert_eq!(err.code(), reason::HAP_METADATA_INVALID, "{field}");
-            assert!(
-                err.to_string().contains(field),
-                "{field} not in error: {err}"
-            );
-            std::fs::remove_dir_all(path.parent().unwrap()).ok();
+            let bytes = zip_bytes(&[("module.json", json.as_bytes(), true)]);
+            with_temp_hap("bad-meta", &bytes, |path| {
+                let err = preflight(path).unwrap_err();
+                assert_eq!(err.code(), reason::HAP_METADATA_INVALID, "{field}");
+                assert!(
+                    err.to_string().contains(field),
+                    "{field} not in error: {err}"
+                );
+            });
         }
     }
 
     #[test]
     fn invalid_json_is_json_invalid() {
-        let path = temp_hap(
-            "bad-json",
-            &zip_bytes(&[("module.json", b"{not json", zip::METHOD_DEFLATE, 0)]),
-        );
-        let err = preflight(&path).unwrap_err();
-        assert_eq!(err.code(), reason::HAP_JSON_INVALID);
-        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+        let bytes = zip_bytes(&[("module.json", b"{not json", true)]);
+        with_temp_hap("bad-json", &bytes, |path| {
+            let err = preflight(path).unwrap_err();
+            assert_eq!(err.code(), reason::HAP_JSON_INVALID);
+        });
     }
 
     #[test]
     fn hap_file_over_the_size_limit_is_refused() {
-        let path = temp_hap("huge-file", b"");
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .unwrap();
-        file.set_len(MAX_HAP_BYTES + 1).unwrap();
-        drop(file);
-        let err = preflight(&path).unwrap_err();
-        assert_eq!(err.code(), reason::HAP_ENTRY_TOO_LARGE);
-        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+        with_temp_hap("huge-file", b"", |path| {
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap();
+            file.set_len(MAX_HAP_BYTES + 1).unwrap();
+            drop(file);
+            let err = preflight(path).unwrap_err();
+            assert_eq!(err.code(), reason::HAP_ENTRY_TOO_LARGE);
+        });
     }
 
     #[test]
@@ -663,51 +788,99 @@ pub(crate) mod tests {
 
     #[test]
     fn non_zip_file_is_hap_not_zip() {
-        let path = temp_hap("not-zip", b"hello, not a zip");
-        let err = preflight(&path).unwrap_err();
-        assert_eq!(err.code(), reason::HAP_NOT_ZIP);
-        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+        with_temp_hap("not-zip", b"hello, not a zip", |path| {
+            let err = preflight(path).unwrap_err();
+            assert_eq!(err.code(), reason::HAP_NOT_ZIP);
+        });
     }
 
     #[test]
     fn unsafe_entry_name_is_refused() {
-        let path = temp_hap(
-            "slip",
-            &zip_bytes(&[
-                ("module.json", GOOD_MODULE.as_bytes(), zip::METHOD_DEFLATE, 0),
-                ("../evil", b"x", zip::METHOD_STORED, 0),
-            ]),
-        );
-        let err = preflight(&path).unwrap_err();
-        assert_eq!(err.code(), reason::HAP_ZIP_UNSAFE);
-        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+        let bytes = zip_bytes(&[
+            ("module.json", GOOD_MODULE.as_bytes(), true),
+            ("../evil", b"x", false),
+        ]);
+        with_temp_hap("slip", &bytes, |path| {
+            let err = preflight(path).unwrap_err();
+            assert_eq!(err.code(), reason::HAP_ZIP_UNSAFE);
+        });
+    }
+
+    #[test]
+    fn absolute_entry_name_is_refused() {
+        let bytes = zip_bytes(&[
+            ("module.json", GOOD_MODULE.as_bytes(), true),
+            ("/etc/passwd", b"x", false),
+        ]);
+        with_temp_hap("absolute", &bytes, |path| {
+            let err = preflight(path).unwrap_err();
+            assert_eq!(err.code(), reason::HAP_ZIP_UNSAFE);
+        });
     }
 
     #[test]
     fn symlink_entry_is_refused() {
-        let path = temp_hap(
-            "symlink",
-            &zip_bytes(&[
-                ("module.json", GOOD_MODULE.as_bytes(), zip::METHOD_DEFLATE, 0),
-                ("link", b"/etc/passwd", zip::METHOD_STORED, 0o120777 << 16),
-            ]),
-        );
-        let err = preflight(&path).unwrap_err();
-        assert_eq!(err.code(), reason::HAP_ZIP_UNSAFE);
-        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        writer.start_file("module.json", options(true)).unwrap();
+        writer.write_all(GOOD_MODULE.as_bytes()).unwrap();
+        writer
+            .add_symlink("link", "/etc/passwd", SimpleFileOptions::default())
+            .unwrap();
+        let bytes = writer.finish().unwrap().into_inner();
+        with_temp_hap("symlink", &bytes, |path| {
+            let err = preflight(path).unwrap_err();
+            assert_eq!(err.code(), reason::HAP_ZIP_UNSAFE);
+        });
+    }
+
+    #[test]
+    fn encrypted_entry_is_unsupported() {
+        let mut bytes = zip_bytes(&[("module.json", GOOD_MODULE.as_bytes(), false)]);
+        // Set the "encrypted" general-purpose bit in both headers.  The crate
+        // refuses the entry before reading any data.
+        bytes[6] |= 0x01;
+        let central = central_signature_offset(&bytes);
+        bytes[central + 8] |= 0x01;
+        with_temp_hap("encrypted", &bytes, |path| {
+            let err = preflight(path).unwrap_err();
+            assert_eq!(err.code(), reason::HAP_ZIP_UNSUPPORTED);
+        });
+    }
+
+    #[test]
+    fn corrupt_central_directory_is_invalid() {
+        let mut bytes = zip_bytes(&[("module.json", GOOD_MODULE.as_bytes(), true)]);
+        let central = central_signature_offset(&bytes);
+        bytes[central] ^= 0xFF;
+        with_temp_hap("corrupt-central", &bytes, |path| {
+            let err = preflight(path).unwrap_err();
+            assert_eq!(err.code(), reason::HAP_ZIP_INVALID);
+        });
+    }
+
+    #[test]
+    fn corrupt_crc_is_invalid() {
+        let mut bytes = zip_bytes(&[("module.json", GOOD_MODULE.as_bytes(), false)]);
+        let data_at = bytes
+            .windows(GOOD_MODULE.len())
+            .position(|window| window == GOOD_MODULE.as_bytes())
+            .unwrap();
+        bytes[data_at + 8] ^= 0x01;
+        with_temp_hap("corrupt-crc", &bytes, |path| {
+            let err = preflight(path).unwrap_err();
+            assert_eq!(err.code(), reason::HAP_ZIP_INVALID);
+        });
     }
 
     #[test]
     fn oversize_metadata_entry_is_too_large_before_inflating() {
-        // Declares (and stores) 2 MiB under the target name: the central
-        // directory size alone refuses it, before any inflate.
+        // Declares (and stores) 2 MiB under the target name: the declared
+        // size alone refuses it, before any inflate.
         let big = vec![b'a'; 2 * 1024 * 1024];
-        let path = temp_hap(
-            "too-large",
-            &zip_bytes(&[("module.json", &big, zip::METHOD_DEFLATE, 0)]),
-        );
-        let err = preflight(&path).unwrap_err();
-        assert_eq!(err.code(), reason::HAP_ENTRY_TOO_LARGE);
-        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+        let bytes = zip_bytes(&[("module.json", &big, true)]);
+        with_temp_hap("too-large", &bytes, |path| {
+            let err = preflight(path).unwrap_err();
+            assert_eq!(err.code(), reason::HAP_ENTRY_TOO_LARGE);
+        });
     }
 }

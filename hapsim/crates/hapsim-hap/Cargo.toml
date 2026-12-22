@@ -10,3 +10,4 @@ description = "HAP preflight: ZIP/DEFLATE reader and metadata validation (DESIGN
 hapsim-dscore = { workspace = true }
 hapsim-plan = { workspace = true }
 hapsim-profile = { workspace = true }
+zip = { workspace = true }

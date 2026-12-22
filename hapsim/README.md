@@ -46,7 +46,8 @@ tools/                                  tools/
 | [tools/image/extract_sysroot.py](tools/image/extract_sysroot.py) | 从模拟器 ext2 镜像提取 sysroot / 解析 DT_NEEDED 闭包 |
 | [Cargo.toml](Cargo.toml) | workspace：`crates/hapsim-{dscore,profile,plan,launch,run,hap,cli}` |
 | [crates/hapsim-cli/](crates/hapsim-cli/) | `hapsim` 命令：`run`（含 P4-A `--hap` 预检）、`<hap>`、`profiles`、`instances`、`path`、`completion`、`version`（workspace 七个 crate） |
-| [crates/hapsim-hap/](crates/hapsim-hap/) | P4-A HAP 预检：零依赖 ZIP（central directory）+ DEFLATE（stored/fixed/dynamic）、路径/符号链接/大小上限、`module.json`/`config.json` 提取与 `hap_meta` 校验 |
+| [crates/hapsim-hap/](crates/hapsim-hap/) | P4-A HAP 预检：ZIP/DEFLATE 读取用 vendored `zip` 2.4.2（内部 `flate2` 1.1.11）；路径/符号链接/大小上限、`module.json`/`config.json` 提取与 `hap_meta` 校验 |
+| [vendor/](vendor/) + [.cargo/config.toml](.cargo/config.toml) | `cargo vendor` 生成的 Rust 依赖源码树与 crates-io source replacement（离线构建；版本见「Rust 依赖与离线构建」） |
 | [tests/hap/](tests/hap/) | P4-A 提交为二进制的 `.hap` fixture 与离线生成脚本 `make_fixtures.py`（测试运行不依赖 Python） |
 | [crates/hapsim-profile/](crates/hapsim-profile/) | profile JSON 解析/校验、参数派生 |
 | [crates/hapsim-plan/](crates/hapsim-plan/) | 启动计划：profile/instance/ability/want |
@@ -76,7 +77,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 158 个：139 单元 + 19 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 147 个：128 单元 + 19 CLI 黑盒契约）+ `p1.sh` |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
 | OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并执行 bootstrap | 已实现（依赖本地镜像 sysroot） | `p3.sh` |
@@ -86,7 +87,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 | GPU 渲染、宿主音频 | 未实现；`--renderer gpu` / `--audio host` exit 2（`HAPSIM-UNIMPL`） | `p1.sh` |
 | 退出码 1 | 已实现转发：bootstrap 执行期未捕获异常（`bootstrap-failed`），CLI 原样保留子进程退出码，不改号 | `cargo test`：`crates/hapsim-cli/tests/run_contract.rs` 的 `bootstrap_failure_exit_one_is_forwarded_verbatim`（fake engine）；production 路径是 `launcher.c` 的 `run_bootstrap` bootstrap-failed 分支，需 OHOS 构建/手工复现 |
 | 退出码 3 | 已实现：JSVM/运行时初始化失败（缺 JSNApi 符号、`CreateJSVM` 失败），是 exit 2 的诊断子码，agent 按“无法启动”处理；没有 Android 式 ANR | `p1.sh`（fake engine 断言 exit 3） |
-| HAP 预检（P4-A）：ZIP/central directory/自实现 DEFLATE，取 `module.json`/`config.json`，`hap_meta::validate_metadata` 已接线 | 已实现；只预检，不安装、不写 data root、不 exec、不校验签名 | `cargo test`（`hapsim-hap` 单测）+ `p4.sh`（16 个 fixture：两种压缩、FA/stage、缺条目、坏元数据、zip-slip/绝对路径/符号链接、超大/zip-bomb、非 ZIP、加密、bundle 不一致） |
+| HAP 预检（P4-A）：`zip` crate（central directory + DEFLATE），取 `module.json`/`config.json`，`hap_meta::validate_metadata` 已接线 | 已实现；只预检，不安装、不写 data root、不 exec、不校验签名 | `cargo test`（`hapsim-hap` 单测）+ `p4.sh`（16 个 fixture：两种压缩、FA/stage、缺条目、坏元数据、zip-slip/绝对路径/符号链接、超大/zip-bomb、非 ZIP、加密、bundle 不一致） |
 | HAP 安装 / AppRunner / 签名校验 | 未实现（P4-B+）；`--hap` 只预检 | — |
 | AbilityRuntime / ArkUI / 首帧 / dump-views / 输入 | 未实现（P5–P8）；只有 P0.6 的离屏绘制 spike 证据 | `spikes/p06/` |
 | native `libsamgr_proxy` / `libipc_single` 同 SONAME shim | 未实现（P5） | — |
@@ -101,6 +102,21 @@ CLI 侧“启动前拒绝存活实例”（`hapsim-run` 的 `instance_alive`）�
 `cargo test` 的 unit 用例（持锁时 `Mode::Launch` 返回 exit 2 且不覆盖
 conf；config-only/dry-run 走 print-only）；`p1.sh` 的 held-lock 用例
 覆盖的是 engine 持锁后 `--fresh` 不删除活实例数据。
+
+### Rust 依赖与离线构建
+
+P4-A 起 workspace 使用 vendored 第三方依赖：
+
+- `zip = 2.4.2`（精确锁定；`default-features = false`，只启用 `deflate`）
+- 其 DEFLATE 后端 `flate2 = 1.1.11`（`rust_backend` → `miniz_oxide`）
+- 二者的传递依赖（`crc32fast`、`adler2`、`simd-adler32`、`thiserror`、
+  `indexmap` 等）同样在 [vendor/](vendor/)。
+
+`vendor/` 由 `cargo vendor` 生成，[.cargo/config.toml](.cargo/config.toml)
+把 `crates-io` 替换为 `vendored-sources`；`Cargo.lock` 与 vendor 一并提交，
+因此 `CARGO_NET_OFFLINE=true cargo build --locked` 不需要网络或本地
+crates.io 缓存。`zip` 2.4.2 的 MSRV 把 workspace `rust-version` 提升到
+Rust 1.73（其余 crate 仍按 edition 2021 构建）。
 
 ## P1–P3 快速验证
 
@@ -657,8 +673,8 @@ RenderService/EGL/GPU；`selftest.sh` 校验 PNG 尺寸、颜色与文字像素�
   `p3.sh` 需要本机已提取的镜像 sysroot 才会运行，否则 `run-all.sh` 打印
   `P3 integration SKIPPED`。
 - **P4-A**：`hapsim <hap>` 与 `run <bundle> --hap FILE` 只预检元数据：
-  零依赖 ZIP（EOCD/central directory）+ 自实现 DEFLATE（stored/fixed/
-  dynamic），拒绝 ZIP64/多盘/加密/未知压缩方法、路径逃逸/绝对路径/
+  ZIP/DEFLATE 读取用 vendored `zip` 2.4.2（内部 `flate2` 1.1.11），
+  自研部分只剩安全策略与 EOCD 最小预扫；拒绝 ZIP64/多盘/加密/未知压缩方法、路径逃逸/绝对路径/
   符号链接条目与 zip-bomb，读取 `module.json`（优先）/`config.json` 后
   对 bundle/module/main ability/abilities 逐项调用
   `hap_meta::validate_metadata`。不安装、不写 data root、不 exec；
