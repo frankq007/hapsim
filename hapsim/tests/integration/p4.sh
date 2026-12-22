@@ -790,6 +790,49 @@ grep -q "HAPSIM-WARN pack-source-skipped dir=\"$v1_pack/host\" reason=\"world-wr
     "$tmp/v1.err" \
     || { cat "$tmp/v1.err"; fail "V1: host/ refusal was not reported"; }
 
+# F2/M4: `host/bin/` is checked independently of `host/`.  V1 only makes
+# `host/` itself world-writable, so dropping `host/bin` from the installed-pack
+# list would stay green end to end without this case.
+echo "== V1/F2 world-writable host/bin/ refuses the pack, engine never runs"
+v1b_base=$tmp/v1b-hostbin
+v1b_pack=$v1b_base/pack
+v1b_marker=$v1b_base/ENGINE-EXECUTED
+mkdir -p "$v1b_pack/bin" "$v1b_pack/config/profiles" "$v1b_pack/host/bin" \
+    "$v1b_pack/sysroot"
+cp "$cli" "$v1b_pack/bin/hapsim"
+# No Cargo.toml: the same tree must not be re-accepted as a development tree.
+sed 's/"model": "hapsim Phone"/"model": "PACK-FORGE"/' \
+    "$profiles_src/phone.json" >"$v1b_pack/config/profiles/phone.json"
+cat >"$v1b_pack/host/bin/hapsim_engine" <<EOF
+#!/bin/sh
+: >"$v1b_marker"
+exit 0
+EOF
+chmod 0755 "$v1b_pack/host/bin/hapsim_engine"
+chmod 0755 "$v1b_pack" "$v1b_pack/host" "$v1b_pack/sysroot"
+chmod 0777 "$v1b_pack/host/bin"
+[ -n "$(find "$v1b_pack/host/bin" -maxdepth 0 -perm -0002 2>/dev/null)" ] \
+    || fail "F2: fixture host/bin is not world-writable"
+
+set +e
+env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT \
+    HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
+    "$v1b_pack/bin/hapsim" run com.example.app --headless --timeout 1 \
+    --instance v1b --data-root "$v1b_base/data" --profile phone \
+    >"$tmp/v1b.out" 2>"$tmp/v1b.err"
+v1b_code=$?
+set -e
+[ "$v1b_code" -eq 2 ] \
+    || { cat "$tmp/v1b.out" "$tmp/v1b.err"; fail "F2: expected exit 2 (cannot locate the host pack), got $v1b_code"; }
+if [ -e "$v1b_marker" ]; then
+    fail "F2: the planted engine under a world-writable host/bin was executed"
+fi
+grep -q 'cannot locate the host pack: pass --host or set HAPSIM_HOST' "$tmp/v1b.err" \
+    || { cat "$tmp/v1b.err"; fail "F2: no documented host-pack failure"; }
+grep -q "HAPSIM-WARN pack-source-skipped dir=\"$v1b_pack/host/bin\" reason=\"world-writable\"" \
+    "$tmp/v1b.err" \
+    || { cat "$tmp/v1b.err"; fail "F2: host/bin refusal was not reported"; }
+
 # V2: the same for the nested DESIGN §6.2 layer.  A 0755 pack with a 0777
 # `<pack>/lib/hapsim` must be refused, so the `layer != pack` branch is
 # exercised end to end (the unit tests cover the flat and nested cases too).
@@ -905,6 +948,63 @@ grep -q '"code": "profiles-missing"' "$tmp/wc-pack.json" \
 grep -q "HAPSIM-WARN profile-source-skipped dir=\"$wc_home/packs/0.1.0/hapsim/lib/hapsim/config/profiles\" reason=\"world-writable\"" \
     "$tmp/wc-pack.err" \
     || { cat "$tmp/wc-pack.err"; fail "W-C: the pack directory itself was not reported"; }
+
+# Y1: the ancestor chain of an implicit HAPSIM_HOME profile source does not
+# stop at the pack root.  A world-writable intermediate directory between the
+# pack root and `profiles/` (`config` flat, `lib` nested) is refused as
+# `world-writable-ancestor`, and the only source left is none: profiles-missing.
+echo "== Y1 world-writable intermediate <pack>/config refuses the profile (flat)"
+y1_flat_home=$tmp/y1-flat
+y1_flat_pack=$y1_flat_home/packs/0.1.0/hapsim
+mkdir -p "$y1_flat_pack/config/profiles"
+sed 's/"model": "hapsim Phone"/"model": "PACK-FORGE"/' \
+    "$profiles_src/phone.json" >"$y1_flat_pack/config/profiles/phone.json"
+chmod 0777 "$y1_flat_pack/config"
+[ -n "$(find "$y1_flat_pack/config" -maxdepth 0 -perm -0002 2>/dev/null)" ] \
+    || fail "Y1 flat: fixture <pack>/config is not world-writable"
+set +e
+env -u HAPSIM_PROFILES HAPSIM_HOME="$y1_flat_home" HOME="$tmp/home2" \
+    "$installed/bin/hapsim" profiles --names --json \
+    >"$tmp/y1-flat.json" 2>"$tmp/y1-flat.err"
+y1_flat_code=$?
+set -e
+[ "$y1_flat_code" -eq 2 ] \
+    || { cat "$tmp/y1-flat.err"; fail "Y1 flat: expected exit 2 (no usable source), got $y1_flat_code"; }
+grep -q '"code": "profiles-missing"' "$tmp/y1-flat.json" \
+    || { cat "$tmp/y1-flat.json"; fail "Y1 flat: code is not profiles-missing"; }
+grep -q "HAPSIM-WARN profile-source-skipped dir=\"$y1_flat_pack/config/profiles\" reason=\"world-writable-ancestor\"" \
+    "$tmp/y1-flat.err" \
+    || { cat "$tmp/y1-flat.err"; fail "Y1 flat: world-writable <pack>/config was not reported"; }
+if grep -q 'PACK-FORGE' "$tmp/y1-flat.json"; then
+    fail "Y1 flat: the profile behind a world-writable intermediate was adopted"
+fi
+
+echo "== Y1 world-writable intermediate <pack>/lib refuses the profile (nested §6.2)"
+y1_nested_home=$tmp/y1-nested-lib
+y1_nested_pack=$y1_nested_home/packs/0.1.0/hapsim
+y1_nested_src=$y1_nested_pack/lib/hapsim/config/profiles
+mkdir -p "$y1_nested_src"
+sed 's/"model": "hapsim Phone"/"model": "PACK-FORGE"/' \
+    "$profiles_src/phone.json" >"$y1_nested_src/phone.json"
+chmod 0777 "$y1_nested_pack/lib"
+[ -n "$(find "$y1_nested_pack/lib" -maxdepth 0 -perm -0002 2>/dev/null)" ] \
+    || fail "Y1 nested: fixture <pack>/lib is not world-writable"
+set +e
+env -u HAPSIM_PROFILES HAPSIM_HOME="$y1_nested_home" HOME="$tmp/home2" \
+    "$installed/bin/hapsim" profiles --names --json \
+    >"$tmp/y1-nested.json" 2>"$tmp/y1-nested.err"
+y1_nested_code=$?
+set -e
+[ "$y1_nested_code" -eq 2 ] \
+    || { cat "$tmp/y1-nested.err"; fail "Y1 nested: expected exit 2 (no usable source), got $y1_nested_code"; }
+grep -q '"code": "profiles-missing"' "$tmp/y1-nested.json" \
+    || { cat "$tmp/y1-nested.json"; fail "Y1 nested: code is not profiles-missing"; }
+grep -q "HAPSIM-WARN profile-source-skipped dir=\"$y1_nested_src\" reason=\"world-writable-ancestor\"" \
+    "$tmp/y1-nested.err" \
+    || { cat "$tmp/y1-nested.err"; fail "Y1 nested: world-writable <pack>/lib was not reported"; }
+if grep -q 'PACK-FORGE' "$tmp/y1-nested.json"; then
+    fail "Y1 nested: the profile behind a world-writable intermediate was adopted"
+fi
 
 # Owner decision (2026-12-22): HAPSIM_PROFILES is explicit, so it stays trusted
 # even when world-writable — the same rule as --host/--sysroot.

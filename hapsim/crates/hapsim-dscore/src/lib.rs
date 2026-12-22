@@ -862,6 +862,41 @@ mod tests {
         );
     }
 
+    /// W-A/F2: every runtime subdirectory of a marked development tree is
+    /// checked independently, not just `host/`.  Dropping `sysroot` or
+    /// `host/bin` from the list leaves one of these shapes accepted and turns
+    /// this test red.
+    #[test]
+    fn dev_tree_walk_refuses_each_world_writable_runtime_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_dir("dev-runtime");
+        for (i, bad_sub) in ["host", "sysroot", "host/bin"].iter().enumerate() {
+            let dev = root.join(format!("dev{i}"));
+            std::fs::create_dir_all(dev.join("config/profiles")).unwrap();
+            std::fs::write(dev.join("Cargo.toml"), "[workspace]\n").unwrap();
+            for sub in ["host", "sysroot", "host/bin"] {
+                std::fs::create_dir_all(dev.join(sub)).unwrap();
+            }
+            let bad = dev.join(bad_sub);
+            std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o777)).unwrap();
+            let search = dev_repo_root_search(&[dev.clone()]);
+            assert_eq!(
+                search.root, None,
+                "{bad_sub}/ 0777 must refuse the development tree"
+            );
+            assert_eq!(
+                search.skipped,
+                vec![SkippedSource {
+                    dir: bad.clone(),
+                    reason: "world-writable"
+                }],
+                "{bad_sub}: {:?}",
+                search.skipped
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// U1: a pack whose root is world-writable is refused even with both
     /// markers; the search reports it instead of returning the layer.
     #[test]

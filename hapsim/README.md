@@ -71,7 +71,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 95 个：85 单元 + 10 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 97 个：87 单元 + 10 CLI 黑盒契约）+ `p1.sh` |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
 | OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并执行 bootstrap | 已实现（依赖本地镜像 sysroot） | `p3.sh` |
@@ -106,7 +106,7 @@ conf；config-only/dry-run 走 print-only）；`p1.sh` 的 held-lock 用例
 
 ```bash
 tests/integration/run-all.sh       # cargo test + engine/boot selftest + P1/P2 + P3
-cargo test                         # workspace 测试（95 个）
+cargo test                         # workspace 测试（97 个）
 native/engine/selftest.sh          # 配置/实例/param/锁
 node arkts/bootstrap/selftest.js   # SA 表/占位 id/消息净化（run-all 已包含）
 tests/integration/p1.sh            # P1/P2 验收
@@ -147,8 +147,10 @@ profile 目录在**运行期**解析（不依赖编译期仓库路径），顺�
 因为 sticky 禁止非 owner rename/unlink 他人条目。来源目录自身世界可写
 仍一律拒绝，**不**豁免 sticky。`$HAPSIM_HOME/packs/*` 与
 `$HAPSIM_HOME/profiles` 是**隐式**来源（没人显式指定），其中任一目录
-（含 `<version>/hapsim` 与候选目录）世界可写时同样跳过并告警，并检查
-`$HAPSIM_HOME/packs`、`$HAPSIM_HOME` 及其祖先链；显式 `HAPSIM_PROFILES`
+（含 `<version>/hapsim` 与候选目录）世界可写时同样跳过并告警，并从候选
+profiles 目录一路 stat 到文件系统根——`$HAPSIM_HOME/packs`、`$HAPSIM_HOME`
+及以上，也包括 pack 内部的 `config`、`lib`、`lib/hapsim` 等中间目录；
+显式 `HAPSIM_PROFILES`
 则按用户意图信任，与 `--host`/`--sysroot` 同口径，世界可写也照用。该检查
 仅在 unix 上有意义。标记只用于
 **排除误命中**：标记文件与 `config/profiles` 同处一个目录，能写该目录的

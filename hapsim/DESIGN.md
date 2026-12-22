@@ -1683,8 +1683,11 @@ Want 参数（`--` 之后）：
    该检查仅在 unix 上有意义（非 unix 平台没有这些 mode 位）；
 3. `HAPSIM_HOME/packs/*/hapsim`（**最高版本优先**）：先
    `lib/hapsim/config/profiles`，再 `config/profiles`；`packs/*` 条目、
-   pack 目录 (`<version>/hapsim`) 或候选目录世界可写时拒绝该来源并告警，
-   祖先链（`<home>/packs`、`<home>` 及以上）按同一 sticky 规则检查。
+   pack 目录 (`<version>/hapsim`) 或候选目录世界可写时拒绝该来源并告警；
+   从候选目录到文件系统根的整条链按同一 sticky 规则检查——既包括
+   `<home>/packs`、`<home>` 及以上，也包括 pack 内部的 `config`、`lib`、
+   `lib/hapsim` 等中间目录（世界可写且无 sticky 时为
+   `world-writable-ancestor`）。
    `locate` 取第一个存在的文件，因此高版本 pack 优先于低版本。版本排序
    规则：解析开头的数字点分段（允许后缀，如 `0.1.0-rc1` 按 `0.1.0` 比较），
    逐段数值比较（`0.10.0` > `0.9.0`）；不可解析的名字（`latest`）排在所有

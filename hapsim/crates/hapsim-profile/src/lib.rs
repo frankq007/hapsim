@@ -435,7 +435,29 @@ fn home_profile_dirs(root: &Path) -> (Vec<PathBuf>, Vec<SkippedSource>) {
                             push_skipped(&mut skipped, source, refusal.problem.reason());
                         }
                     }
-                    None => push_unique(&mut dirs, source),
+                    None => {
+                        // Y1: `checked` starts at the glob entry, so the
+                        // directories between the pack root and the candidate
+                        // (`config`, `lib`, `lib/hapsim`, ...) are never
+                        // walked.  Re-run the predicate with the candidate as
+                        // `own[0]` so its whole real ancestor chain is
+                        // stat'ed to the filesystem root; a non-sticky
+                        // world-writable intermediate refuses the source as
+                        // `world-writable-ancestor`.  The glob entry and pack
+                        // were already checked above without the sticky
+                        // exemption, so this only adds the missing interior.
+                        match hapsim_dscore::source_problem(
+                            &[source.as_path()],
+                            hapsim_dscore::SourceMarker::None,
+                        ) {
+                            Some(refusal) => {
+                                if source.is_dir() {
+                                    push_skipped(&mut skipped, source, refusal.problem.reason());
+                                }
+                            }
+                            None => push_unique(&mut dirs, source),
+                        }
+                    }
                 }
             }
         }
@@ -560,7 +582,7 @@ fn ancestor_profile_dirs(ancestors: &[PathBuf]) -> (Vec<PathBuf>, Vec<SkippedSou
                 if candidate.is_dir() {
                     skipped.push(SkippedSource {
                         dir: candidate,
-                        reason: "unmarked",
+                        reason: hapsim_dscore::reason::UNMARKED,
                     });
                 }
             }
@@ -1322,6 +1344,51 @@ mod tests {
             "the candidate directory itself must be checked: {skipped:?}"
         );
         chmod_dir(&source, 0o755);
+    }
+
+    /// Y1: the walk from a candidate reaches the filesystem root even through
+    /// the pack's own interior.  A 0777 non-sticky `lib/` (nested layout) or
+    /// `config/` (flat layout) between the pack root and the profiles
+    /// directory refuses the source as `world-writable-ancestor`; restoring
+    /// 0755 makes the same layout usable again.
+    #[test]
+    fn world_writable_pack_intermediate_dirs_refuse_the_source() {
+        // Nested DESIGN §6.2 layout: only `<pack>/lib` is world-writable.
+        let home = temp_dir("ww-pack-lib");
+        let nested = install_version(&home, "0.1.0");
+        let nested_pack = home.join("packs/0.1.0/hapsim");
+        chmod_dir(&nested_pack.join("lib"), 0o777);
+        let (dirs, skipped) = home_profile_dirs(&home);
+        assert!(!dirs.contains(&nested), "{dirs:?}");
+        assert!(
+            skipped
+                .iter()
+                .any(|s| s.dir == nested && s.reason == "world-writable-ancestor"),
+            "the intermediate <pack>/lib was not walked: {skipped:?}"
+        );
+        chmod_dir(&nested_pack.join("lib"), 0o755);
+        let (dirs, skipped) = home_profile_dirs(&home);
+        assert!(dirs.contains(&nested), "{dirs:?}");
+        assert!(skipped.is_empty(), "{skipped:?}");
+
+        // Flat layout: only `<pack>/config` is world-writable.
+        let home = temp_dir("ww-pack-config");
+        let flat = home.join("packs/0.1.0/hapsim/config/profiles");
+        std::fs::create_dir_all(&flat).unwrap();
+        let flat_pack = home.join("packs/0.1.0/hapsim");
+        chmod_dir(&flat_pack.join("config"), 0o777);
+        let (dirs, skipped) = home_profile_dirs(&home);
+        assert!(!dirs.contains(&flat), "{dirs:?}");
+        assert!(
+            skipped
+                .iter()
+                .any(|s| s.dir == flat && s.reason == "world-writable-ancestor"),
+            "the intermediate <pack>/config was not walked: {skipped:?}"
+        );
+        chmod_dir(&flat_pack.join("config"), 0o755);
+        let (dirs, skipped) = home_profile_dirs(&home);
+        assert!(dirs.contains(&flat), "{dirs:?}");
+        assert!(skipped.is_empty(), "{skipped:?}");
     }
 
     /// W-B/W-D: `<home>/packs` and `<home>` are ancestors of the implicit
