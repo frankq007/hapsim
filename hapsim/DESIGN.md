@@ -206,12 +206,14 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
 - profile 来源：只把两类目录当来源——显式 `HAPSIM_PROFILES`、
   `HAPSIM_HOME` 下的 packs/profiles，以及**带标记**的可执行文件祖先
   （开发树 `Cargo.toml`+`config/profiles`，或 pack `host/`+`sysroot/`）。
-  无标记祖先里植入的 `config/profiles` 不会参与搜索；世界可写且非本人
-  所有的祖先即使带标记也不接受（§9.1）。但标记只用于排除误命中，**不**
-  构成对同机低权限用户的防线：标记文件与 profile 数据同处一个目录，能写
-  该目录的对手也能伪造标记。不要把可执行文件放在 `/tmp`、`/var/tmp`、
-  `/dev/shm` 等世界可写目录下运行。profile 内容本身没有签名/来源摘要，
-  因此仍不应把 profile 当作可信输入。
+  无标记祖先里植入的 `config/profiles` 不会参与搜索；世界可写
+  （`S_IWOTH`，**不区分 owner**）的祖先即使带标记也不接受；effective uid
+  读不到时按 `uid-unknown` 拒绝（fail-closed，不用可执行文件 owner 顶替）。
+  见 §9.1。但标记只用于排除误命中，**不**构成对同机低权限用户的防线：
+  标记文件与 profile 数据同处一个目录，能写该目录的对手也能伪造标记。
+  不要把可执行文件放在 `/tmp`、`/var/tmp`、`/dev/shm` 等世界可写目录下
+  运行。profile 内容本身没有签名/来源摘要，因此仍不应把 profile 当作
+  可信输入。
 
 ### Step 2 — 安装/暂存
 
@@ -595,10 +597,20 @@ hapsim/                                总大小目标 ≤ 900 MB
 扁平布局（直接放在 `<pack>/` 下）。`bin/hapsim -> ../lib/hapsim/tools/hapsim`
 会先规范化，再按 `bin/` 或 `lib/hapsim/tools/` 定位 pack 根。返回的“基路径”
 是**实际带 `host/`+`sysroot/` 的那一层**：本节布局为 `<pack>/lib/hapsim`，
-扁平布局为 `<pack>`。`hapsim` 的 launch 回退（未给 `--host`/`--sysroot`、
-未设 `HAPSIM_HOST`/`HAPSIM_SYSROOT` 时）在这一层上 join `host`、`sysroot`
-和默认 engine `host/bin/hapsim_engine`（§6.1），因此 §6.2 安装无需任何
-环境变量即可启动。只有一层标记（只有 `host/` 或只有 `sysroot/`）不算 pack。
+扁平布局为 `<pack>`；两层同时带标记时扁平层优先（早期布局，避免植入的
+嵌套层遮住已安装的扁平 pack）。`hapsim` 的 launch 回退（未给
+`--host`/`--sysroot`、未设 `HAPSIM_HOST`/`HAPSIM_SYSROOT` 时）在这一层上
+join `host`、`sysroot` 和默认 engine `host/bin/hapsim_engine`（§6.1），
+因此 §6.2 安装无需任何环境变量即可启动。**回退同样执行信任检查**：pack
+根或开发树祖先若世界可写（`S_IWOTH`，不区分 owner）或 euid 不可得，则该
+候选被丢弃，绝不从中推导 `var.H`/`var.SYSROOT` 或执行其
+`host/bin/hapsim_engine`；CLI 对每个被拒候选向 stderr 发
+`HAPSIM-WARN pack-source-skipped dir="<path>" reason="world-writable"`（或
+`reason="uid-unknown"`）。
+所有候选都被拒时按既有错误失败：exit 2 +
+`cannot locate the host pack: pass --host or set HAPSIM_HOST`，绝不静默
+执行别人放好的二进制。只有一层标记（只有 `host/` 或只有 `sysroot/`）不算
+pack。
 
 ### 6.3 运行时实例
 
@@ -1629,9 +1641,11 @@ Want 参数（`--` 之后）：
    （`<pack>/bin/hapsim` 或 `<pack>/lib/hapsim/tools/hapsim`）。无标记
    祖先即使存在 `config/profiles` 也不会参与搜索，并向 stderr 发
    `HAPSIM-WARN profile-source-skipped dir="<path>" reason="unmarked"`（这条
-   WARN 只在候选目录真实存在时出现）；祖先世界可写（`S_IWOTH`）且
-   owner≠euid 时，先于标记判断直接跳过，`reason="world-writable"`，带标记
-   也不接受；
+   WARN 只在候选目录真实存在时出现）；祖先世界可写（`S_IWOTH`，**不区分
+   owner**）时，先于标记判断直接跳过，`reason="world-writable"`，带标记也
+   不接受；effective uid 读不到时同样先于标记判断跳过，
+   `reason="uid-unknown"`（fail-closed，不用可执行文件 owner 顶替）。该检查
+   仅在 unix 上有意义（非 unix 平台没有这些 mode 位）；
 3. `HAPSIM_HOME/packs/*/hapsim`（逐版本排序）：先
    `lib/hapsim/config/profiles`，再 `config/profiles`；
 4. `HAPSIM_HOME/profiles`。
@@ -1639,9 +1653,10 @@ Want 参数（`--` 之后）：
 标记校验只能**排除误命中**：把二进制复制到没有标记的临时目录、再在旁边
 植入 `config/profiles/phone.json` 不会生效。它不是安全边界——标记文件与
 profile 数据同处一个目录，能写该目录的对手同样能伪造标记，所以不要把它
-当成对同机低权限用户的防线。世界可写且非本人所有的祖先会被跳过并告警；
-不要把可执行文件放在 `/tmp`、`/var/tmp`、`/dev/shm` 等世界可写目录下
-运行。标准安装（`$HOME` 下、owner 为本人）不受此规则影响。显式
+当成对同机低权限用户的防线。世界可写（不区分 owner）的祖先会被跳过并
+告警，euid 不可得时同样拒绝（`uid-unknown`）；不要把可执行文件放在
+`/tmp`、`/var/tmp`、`/dev/shm` 等世界可写目录下运行。标准安装（`$HOME`
+下、`mkdir` 默认 0755）不受此规则影响。显式
 `HAPSIM_PROFILES` 仍是最高优先级的**显式**来源，不受标记限制。
 
 不使用编译期仓库路径。安装布局 `~/.hapsim/packs/<version>/hapsim` 下

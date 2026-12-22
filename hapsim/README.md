@@ -71,8 +71,8 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 81 个：71 单元 + 10 CLI 黑盒契约）+ `p1.sh` |
-| `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界） |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 85 个：75 单元 + 10 CLI 黑盒契约）+ `p1.sh` |
+| `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；以 root 运行时 S1-R 用例跳过并打印 `HAPSIM-P4-S1R-SKIPPED reason=root` |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
 | OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并执行 bootstrap | 已实现（依赖本地镜像 sysroot） | `p3.sh` |
 | SA 注册表：53 项 = 2 个手写 + 51 个空壳 | 已实现；手写 SA 是 semantic/registry-local，非 wire-compatible | `p3.sh`（`sas=53` / `count=53` / `HAPSIM-SA-HANDWRITTEN-OK` / `HAPSIM-SA-CAPS`）+ `arkts/bootstrap/selftest.js` |
@@ -106,7 +106,7 @@ conf；config-only/dry-run 走 print-only）；`p1.sh` 的 held-lock 用例
 
 ```bash
 tests/integration/run-all.sh       # cargo test + engine/boot selftest + P1/P2 + P3
-cargo test                         # workspace 测试（81 个）
+cargo test                         # workspace 测试（85 个）
 native/engine/selftest.sh          # 配置/实例/param/锁
 node arkts/bootstrap/selftest.js   # SA 表/占位 id/消息净化（run-all 已包含）
 tests/integration/p1.sh            # P1/P2 验收
@@ -132,12 +132,14 @@ profile 目录在**运行期**解析（不依赖编译期仓库路径），顺�
 （`Cargo.toml` + `config/profiles`）或 pack 标记（`host/` + `sysroot/`）
 时才参与搜索；否则即使它下面有 `config/profiles` 也会被跳过，并在 stderr
 打印 `HAPSIM-WARN profile-source-skipped dir="<path>" reason="unmarked"`。
-世界可写（`mode & S_IWOTH`）且 owner 不是当前 euid 的祖先一律跳过，即使
-带标记也不接受，打印同样的行、`reason="world-writable"`。标记只用于
+世界可写（`mode & S_IWOTH`，**不区分 owner**）的祖先一律跳过，即使带标记
+也不接受，打印同样的行、`reason="world-writable"`；effective uid 读不到时
+同样拒绝，`reason="uid-unknown"`（fail-closed，不会用可执行文件 owner
+顶替）。该检查仅在 unix 上有意义。标记只用于
 **排除误命中**：标记文件与 `config/profiles` 同处一个目录，能写该目录的
 对手也能伪造标记，所以它不是对同机低权限用户的防线。不要把可执行文件
 放在 `/tmp`、`/var/tmp`、`/dev/shm` 等世界可写目录下运行；标准安装
-（`$HOME` 下、owner 为本人）不受影响。安装布局
+（`$HOME` 下、`mkdir` 默认 0755）不受影响。安装布局
 `~/.hapsim/packs/<version>/hapsim` 下 `profiles --names` /
 `profiles --json` 正常返回。
 
@@ -162,10 +164,17 @@ exit 2，`--json` 下给
 布局定位已安装 pack 的基路径 → 开发仓库根。pack 同时接受两种深度：
 `<pack>/host`+`<pack>/sysroot`（扁平，基路径 `<pack>`）和 DESIGN §6.2 的
 `<pack>/lib/hapsim/host`+`<pack>/lib/hapsim/sysroot`（嵌套，基路径
-`<pack>/lib/hapsim`）；`bin/hapsim` 的符号链接会先规范化再判断。命中
+`<pack>/lib/hapsim`）；两层同时带标记时扁平层优先；`bin/hapsim` 的符号
+链接会先规范化再判断。命中
 哪一层，`var.H`/`var.SYSROOT` 和默认 engine（`host/bin/hapsim_engine`）
-就以哪一层为基路径。开发仓库下默认 `host/`、`sysroot/`，P1–P3 的
-`--config-only`/`--dry-run` 不要求它们存在。
+就以哪一层为基路径。**回退也做世界可写检查**：pack 根或开发树祖先世界
+可写（不区分 owner）或 euid 不可得时，该候选被丢弃，绝不从中推导
+`var.H`/`var.SYSROOT` 或执行其 engine；CLI 对每个被拒候选发
+`HAPSIM-WARN pack-source-skipped dir="<path>" reason="world-writable"`（或
+`reason="uid-unknown"`）。所有候选都被拒时按既有错误失败：exit 2 +
+`cannot locate the host pack: pass --host or set HAPSIM_HOST`。开发仓库下
+默认 `host/`、`sysroot/`，P1–P3 的 `--config-only`/`--dry-run` 不要求它们
+存在。
 `--instance` 缺省取 bundleName，若同名实例的 `.lock` 仍被持有（flock
 存活判定），自动派生 `<bundleName>-2`、`-3`…；显式 `--instance` 不派生：
 launch 模式指向存活实例时直接 exit 2，`--config-only`/`--dry-run` 则只
@@ -232,15 +241,20 @@ stdout 无输出，stderr 以 `hapsim:` 开头；解析阶段就返回，不会�
   换行/反斜杠/注入拒绝（单测固定）。P1–P3 不解析 HAP，**P4 的 HAP 预检
   必须调用它**后才能把元数据写进 conf。
 - **镜像与 so**：hapsim 的安装/启动路径**当前不校验** sysroot、host、so
-  的 SHA 或来源。`tools/image/extract_sysroot.py manifest` 会生成 SHA-256
+  的 SHA；路径来源的可信度只做最低限度检查——从可执行文件布局推导的 pack
+  根和开发树祖先必须非世界可写（euid 不可得则 fail-closed），否则 launch
+  回退拒绝用它推导 `var.H`/`var.SYSROOT`/engine（见上），但显式
+  `--host`/`--sysroot`/`HAPSIM_*` 仍按用户输入信任，也不校验 so 来源摘要。
+  `tools/image/extract_sysroot.py manifest` 会生成 SHA-256
   闭包清单，`spikes/p0/verify-runtime.sh` 用清单校验，但两者都是开发/
   打包工具，不会在 `hapsim run` 前自动运行。分发时的 pack SHA-256 校验
   仍属 §11.2 计划。
 - **profile 来源**：只有显式 `HAPSIM_PROFILES`、`HAPSIM_HOME` 下的
   packs/profiles，以及带标记的可执行文件祖先（开发树 `Cargo.toml` +
   `config/profiles`，或 pack `host/` + `sysroot/`）被当作来源；无标记
-  祖先里植入的 `config/profiles` 会被跳过并告警，世界可写且非本人所有的
-  祖先即使带标记也会被跳过并告警。标记只用于排除误命中，**不**构成对
+  祖先里植入的 `config/profiles` 会被跳过并告警，世界可写（不区分
+  owner）的祖先即使带标记也会被跳过并告警，euid 不可得时按
+  `uid-unknown` 拒绝。标记只用于排除误命中，**不**构成对
   同机低权限用户的防线：能写标记目录的对手也能伪造标记。
   profile 内容本身没有签名/来源摘要，仍不应视为可信输入。
 - `capabilities` 命令尚未实现（P8+）；实现时必须如实列出以上未校验项，

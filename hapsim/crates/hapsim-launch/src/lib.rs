@@ -84,6 +84,15 @@ impl LaunchPaths {
     /// executable (`<pack>/bin/hapsim` or `<pack>/lib/hapsim/tools/hapsim`),
     /// then a development checkout found at run time.  No compile-time
     /// manifest path is consulted.
+    ///
+    /// Executable-derived packs are subject to the same trust rule as profile
+    /// sources (S1-R/U1): a pack root or development tree that is
+    /// world-writable (or whose euid cannot be determined) is discarded, never
+    /// used to derive `var.H`, `var.SYSROOT` or the default engine.  If every
+    /// candidate is refused this returns the documented "cannot locate the
+    /// pack" error, so a planted `host/bin/hapsim_engine` is never executed.
+    /// The CLI reports the refused candidates via
+    /// [`hapsim_dscore::skipped_pack_sources`].
     pub fn resolve(
         host: Option<PathBuf>,
         sysroot: Option<PathBuf>,

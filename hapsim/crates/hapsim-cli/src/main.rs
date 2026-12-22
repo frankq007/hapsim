@@ -184,13 +184,29 @@ fn with_warnings(document: Json, warnings: &[ProfileWarning]) -> Json {
 }
 
 /// `HAPSIM-WARN profile-source-skipped` for every existing ancestor profile
-/// directory that was refused (unmarked, or world-writable and foreign).
+/// directory that was refused (unmarked, world-writable, or an unknown euid).
 /// Values are double-quoted and escaped so a path with spaces cannot split
 /// the line into extra tokens (S5); `--json` carries the same data unquoted.
 fn warn_skipped_profile_sources() {
     for source in hapsim_profile::skipped_sources() {
         eprintln!(
             "HAPSIM-WARN profile-source-skipped dir={} reason={}",
+            hapsim_dscore::json_string(&source.dir.display().to_string()),
+            hapsim_dscore::json_string(source.reason)
+        );
+    }
+}
+
+/// `HAPSIM-WARN pack-source-skipped` for every executable-derived host pack
+/// refused because its tree is world-writable (or the euid is unknown) (U1).
+/// The launch fallback will not exec an engine out of such a tree; if every
+/// candidate is refused, path resolution fails with the documented
+/// "cannot locate the host pack" error.  Emitted before resolution so the
+/// warning survives that failure.  Values use the same quoting as S5.
+fn warn_skipped_pack_sources() {
+    for source in hapsim_dscore::skipped_pack_sources() {
+        eprintln!(
+            "HAPSIM-WARN pack-source-skipped dir={} reason={}",
             hapsim_dscore::json_string(&source.dir.display().to_string()),
             hapsim_dscore::json_string(source.reason)
         );
@@ -697,6 +713,7 @@ fn run_cmd(args: &[String]) -> Result<u8> {
         want: parsed.want,
     };
     let plan = options.plan()?;
+    warn_skipped_pack_sources();
     let paths = LaunchPaths::resolve(parsed.host, parsed.sysroot, parsed.engine)?;
     let mode = if parsed.config_only {
         hapsim_run::Mode::ConfigOnly

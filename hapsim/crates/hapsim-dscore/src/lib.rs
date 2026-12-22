@@ -158,6 +158,10 @@ pub fn is_pack_root(dir: &Path) -> bool {
 /// return the layer that actually carries the markers, so callers join
 /// `host`, `sysroot` and `bin` onto the right base.  `None` when neither
 /// depth (or only one of the two markers) exists.
+///
+/// When both depths carry the markers the flat layer wins; that is the older,
+/// more specific pack root and keeps an attacker from adding a nested pair to
+/// shadow an installed flat pack.
 pub fn pack_layer(pack: &Path) -> Option<PathBuf> {
     let flat = pack.to_path_buf();
     if is_pack_root(&flat) {
@@ -170,12 +174,73 @@ pub fn pack_layer(pack: &Path) -> Option<PathBuf> {
     None
 }
 
+/// A candidate source directory that the trust rule refused.  Callers report
+/// these on stderr; the library never prints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedSource {
+    pub dir: PathBuf,
+    /// Stable reason token (`world-writable`, `uid-unknown`).
+    pub reason: &'static str,
+}
+
+/// Result of a pack-source search: at most one accepted root plus every
+/// candidate that carried markers but was refused because of where it lives.
+#[derive(Debug, Default)]
+pub struct SourceSearch {
+    pub root: Option<PathBuf>,
+    pub skipped: Vec<SkippedSource>,
+}
+
+/// Why a candidate is not a trusted source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Untrusted {
+    /// `mode & S_IWOTH`; any world-writable directory, regardless of owner.
+    WorldWritable,
+    /// The effective uid could not be determined, so the rule cannot be
+    /// evaluated; fail closed (U3).
+    UidUnknown,
+}
+
+impl Untrusted {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Untrusted::WorldWritable => "world-writable",
+            Untrusted::UidUnknown => "uid-unknown",
+        }
+    }
+}
+
 /// Repository root during development, located at run time by walking up from
 /// the executable until a directory carries the checkout markers (see
 /// [`is_dev_tree`]).  Returns `None` for installed binaries.  Never uses the
 /// compile-time manifest directory.
 pub fn dev_repo_root() -> Option<PathBuf> {
-    exe_ancestors(8).into_iter().find(|dir| is_dev_tree(dir))
+    dev_repo_root_search(&exe_ancestors(8)).root
+}
+
+/// [`dev_repo_root`] plus the marked ancestors that were refused because they
+/// are world-writable (or the uid is unknown).  Longest-prefix order preserved.
+pub fn dev_repo_root_reporting() -> SourceSearch {
+    dev_repo_root_search(&exe_ancestors(8))
+}
+
+fn dev_repo_root_search(ancestors: &[PathBuf]) -> SourceSearch {
+    let mut search = SourceSearch::default();
+    for dir in ancestors {
+        match untrusted_source(dir) {
+            Some(untrusted) => {
+                if is_dev_tree(dir) {
+                    push_skipped(&mut search.skipped, dir, untrusted.reason());
+                }
+            }
+            None if is_dev_tree(dir) => {
+                search.root = Some(dir.clone());
+                break;
+            }
+            None => {}
+        }
+    }
+    search
 }
 
 /// Installed pack base layer, derived from the executable layout:
@@ -185,15 +250,23 @@ pub fn dev_repo_root() -> Option<PathBuf> {
 /// `<pack>/lib/hapsim` for the DESIGN §6.2 layout.
 /// `None` when the executable does not live in a marked pack tree.
 pub fn installed_pack_root() -> Option<PathBuf> {
-    let exe = env::current_exe().ok()?;
-    let exe = exe.canonicalize().unwrap_or(exe);
-    installed_pack_root_for(&exe)
+    installed_pack_root_reporting().root
 }
 
-/// Split out so the layout rules are unit-testable without controlling the
-/// test binary's own location.
-fn installed_pack_root_for(exe: &Path) -> Option<PathBuf> {
-    let dir = exe.parent()?;
+/// [`installed_pack_root`] plus the pack roots that were refused because they
+/// (or the resolved layer) are world-writable.
+pub fn installed_pack_root_reporting() -> SourceSearch {
+    let Some(exe) = env::current_exe().ok() else {
+        return SourceSearch::default();
+    };
+    let exe = exe.canonicalize().unwrap_or(exe);
+    installed_pack_root_for_reporting(&exe)
+}
+
+fn installed_pack_root_for_reporting(exe: &Path) -> SourceSearch {
+    let Some(dir) = exe.parent() else {
+        return SourceSearch::default();
+    };
     let mut candidates = Vec::new();
     if dir.ends_with("lib/hapsim/tools") {
         if let Some(pack) = dir.parent().and_then(Path::parent).and_then(Path::parent) {
@@ -205,7 +278,53 @@ fn installed_pack_root_for(exe: &Path) -> Option<PathBuf> {
             candidates.push(pack.to_path_buf());
         }
     }
-    candidates.into_iter().find_map(|pack| pack_layer(&pack))
+    let mut search = SourceSearch::default();
+    for pack in candidates {
+        // Marker checks are pure path tests; only a tree that really is a
+        // pack is worth reporting as a refused source.
+        let Some(layer) = pack_layer(&pack) else {
+            continue;
+        };
+        if let Some(untrusted) = untrusted_source(&pack) {
+            push_skipped(&mut search.skipped, &pack, untrusted.reason());
+            continue;
+        }
+        if layer != pack {
+            if let Some(untrusted) = untrusted_source(&layer) {
+                push_skipped(&mut search.skipped, &layer, untrusted.reason());
+                continue;
+            }
+        }
+        search.root = Some(layer);
+        return search;
+    }
+    search
+}
+
+/// Every candidate the launch fallback would refuse, from both the installed
+/// pack layout and the development checkout walk.  Deduplicated so a single
+/// directory is reported once.  The CLI emits one
+/// `HAPSIM-WARN pack-source-skipped` per entry before resolving paths, so the
+/// warning is visible even when every candidate is refused and resolution
+/// fails.
+pub fn skipped_pack_sources() -> Vec<SkippedSource> {
+    let mut skipped = installed_pack_root_reporting().skipped;
+    for source in dev_repo_root_reporting().skipped {
+        push_skipped(&mut skipped, &source.dir, source.reason);
+    }
+    skipped
+}
+
+fn push_skipped(list: &mut Vec<SkippedSource>, dir: &Path, reason: &'static str) {
+    if !list
+        .iter()
+        .any(|seen| seen.dir == dir && seen.reason == reason)
+    {
+        list.push(SkippedSource {
+            dir: dir.to_path_buf(),
+            reason,
+        });
+    }
 }
 
 /// Effective uid of this process, or `None` when it cannot be determined.
@@ -223,37 +342,45 @@ fn effective_uid() -> Option<u32> {
     None
 }
 
-/// True when `path` is world-writable (`mode & S_IWOTH`) and owned by a uid
-/// other than the effective uid.  Such an ancestor can be prepared by a
-/// different local user and is refused as a profile source (S1-R).  A
-/// world-writable directory owned by the current user is not refused, so
-/// ordinary `mktemp -d`-style ancestors and self-owned pack trees still work.
-pub fn foreign_world_writable(path: &Path) -> bool {
+/// Trust verdict for a candidate source directory (S1-R, U2, U3).
+///
+/// On unix a directory with `mode & S_IWOTH` is refused **regardless of its
+/// owner** (owner 2026-12-22 decision): a self-owned 0777 tree is just as
+/// replaceable by another local user as a foreign one, and `mktemp -d`
+/// yields 0700 so ordinary fixtures are unaffected.  If the effective uid
+/// cannot be read the verdict is [`Untrusted::UidUnknown`] (fail closed)
+/// rather than trusting the path; the executable's owner is never used as a
+/// stand-in, because that inverts the meaning when root installs the binary.
+///
+/// The check is unix-only: on other platforms the mode bits are unavailable
+/// and the rule is not enforced (this code base only targets unix hosts).
+pub fn untrusted_source(path: &Path) -> Option<Untrusted> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        let Ok(meta) = std::fs::metadata(path) else {
-            return false;
-        };
-        if meta.mode() & 0o002 == 0 {
-            return false;
-        }
-        let euid = effective_uid().or_else(|| {
-            env::current_exe()
-                .ok()
-                .and_then(|exe| std::fs::metadata(exe).ok())
-                .map(|exe_meta| exe_meta.uid())
-        });
-        match euid {
-            Some(uid) => meta.uid() != uid,
-            None => false,
-        }
+        untrusted_source_with_uid(path, effective_uid())
     }
     #[cfg(not(unix))]
     {
         let _ = path;
-        false
+        None
     }
+}
+
+#[cfg(unix)]
+fn untrusted_source_with_uid(path: &Path, euid: Option<u32>) -> Option<Untrusted> {
+    use std::os::unix::fs::MetadataExt;
+    // A path that does not exist is not a source at all; there is nothing to
+    // refuse and no reason token to print.
+    let Ok(meta) = std::fs::metadata(path) else {
+        return None;
+    };
+    if euid.is_none() {
+        return Some(Untrusted::UidUnknown);
+    }
+    if meta.mode() & 0o002 != 0 {
+        return Some(Untrusted::WorldWritable);
+    }
+    None
 }
 
 pub fn read_to_string(path: &Path) -> Result<String> {
@@ -333,7 +460,7 @@ mod tests {
             mark_pack_layer(&pack.join(layer));
             let exe = pack.join(exe_dir).join("hapsim");
             assert_eq!(
-                installed_pack_root_for(&exe),
+                installed_pack_root_for_reporting(&exe).root,
                 Some(pack.join(layer)),
                 "exe layout {exe_dir} with marker layer {layer:?}"
             );
@@ -349,7 +476,7 @@ mod tests {
             std::fs::create_dir_all(pack.join(marker)).unwrap();
             for exe_dir in ["bin", "lib/hapsim/tools"] {
                 assert_eq!(
-                    installed_pack_root_for(&pack.join(exe_dir).join("hapsim")),
+                    installed_pack_root_for_reporting(&pack.join(exe_dir).join("hapsim")).root,
                     None,
                     "only {marker}/ is not a pack marker"
                 );
@@ -359,34 +486,128 @@ mod tests {
         let pack = root.join("elsewhere");
         mark_pack_layer(&pack);
         assert_eq!(
-            installed_pack_root_for(&pack.join("tools/hapsim")),
+            installed_pack_root_for_reporting(&pack.join("tools/hapsim")).root,
             None
         );
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// U5: when both depths carry the markers the flat layer wins, so a
+    /// planted `lib/hapsim/{host,sysroot}` cannot shadow an installed flat
+    /// pack.
     #[test]
-    fn world_writable_owned_by_us_is_not_foreign() {
+    fn pack_layer_prefers_flat_when_both_depths_marked() {
+        let root = temp_dir("both-depths");
+        let pack = root.join("pack");
+        mark_pack_layer(&pack);
+        mark_pack_layer(&pack.join("lib/hapsim"));
+        assert_eq!(pack_layer(&pack), Some(pack.clone()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// U2: a world-writable directory is refused even when we own it.  The
+    /// old rule exempted `owner == euid`; `mktemp -d` is 0700, so nothing
+    /// ordinary depends on that exemption.
+    #[test]
+    fn world_writable_is_refused_regardless_of_owner() {
         use std::os::unix::fs::PermissionsExt;
         let dir = temp_dir("owned-777");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
-        // mktemp-style self-owned ancestors must not be refused.
-        assert!(!foreign_world_writable(&dir));
+        assert_eq!(
+            untrusted_source(&dir),
+            Some(Untrusted::WorldWritable),
+            "a self-owned 0777 directory must still be refused"
+        );
+        // 0755 is what `mkdir -p` produces and stays trusted.
+        let plain = temp_dir("plain-755");
+        assert_eq!(untrusted_source(&plain), None);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&plain);
+    }
+
+    /// U3: when the effective uid cannot be determined the verdict is
+    /// `uid-unknown` (fail closed), for every existing directory, not just
+    /// world-writable ones.  The executable owner is not consulted.
+    #[test]
+    fn unknown_uid_is_refused_fail_closed() {
+        let dir = temp_dir("uid-unknown");
+        assert_eq!(
+            untrusted_source_with_uid(&dir, None),
+            Some(Untrusted::UidUnknown)
+        );
+        assert_eq!(untrusted_source_with_uid(&dir, Some(0)), None);
+        // The reason token is part of the WARN contract.
+        assert_eq!(Untrusted::UidUnknown.reason(), "uid-unknown");
+        assert_eq!(Untrusted::WorldWritable.reason(), "world-writable");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// U6: the /tmp premise (`exists` and `S_IWOTH`) no longer depends on who
+    /// owns it or on our uid.  When the premise does not hold, say why on
+    /// stderr instead of returning silently.
     #[test]
-    fn world_writable_foreign_ancestor_is_detected() {
+    fn tmp_is_world_writable_and_refused() {
         use std::os::unix::fs::MetadataExt;
-        // /tmp is the canonical world-writable, root-owned ancestor; skip the
-        // assertion when the environment is set up differently (e.g. root).
         let Ok(meta) = std::fs::metadata("/tmp") else {
+            eprintln!("skipped tmp_is_world_writable_and_refused: /tmp does not exist");
             return;
         };
-        let Some(euid) = effective_uid() else { return };
-        if meta.mode() & 0o002 == 0 || meta.uid() == euid {
+        if meta.mode() & 0o002 == 0 {
+            eprintln!("skipped tmp_is_world_writable_and_refused: /tmp is not world-writable");
             return;
         }
-        assert!(foreign_world_writable(Path::new("/tmp")));
+        assert_eq!(
+            untrusted_source(Path::new("/tmp")),
+            Some(Untrusted::WorldWritable)
+        );
+    }
+
+    /// U1: a pack whose root is world-writable is refused even with both
+    /// markers; the search reports it instead of returning the layer.
+    #[test]
+    fn installed_pack_rejects_world_writable_root() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_dir("ww-pack");
+        let pack = root.join("pack");
+        mark_pack_layer(&pack);
+        std::fs::set_permissions(&pack, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let exe = pack.join("bin/hapsim");
+        let search = installed_pack_root_for_reporting(&exe);
+        assert_eq!(search.root, None);
+        assert!(
+            search
+                .skipped
+                .iter()
+                .any(|s| s.dir == pack && s.reason == "world-writable"),
+            "the refused pack root must be reported: {:?}",
+            search.skipped
+        );
+        assert_eq!(installed_pack_root_for_reporting(&exe).root, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// U1: the development-tree walk also refuses a marked world-writable
+    /// ancestor and keeps looking; an unmarked world-writable ancestor is not
+    /// reported (there is no source there to refuse).
+    #[test]
+    fn dev_tree_walk_refuses_world_writable_marked_ancestor() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_dir("ww-devtree");
+        let bad = root.join("bad");
+        std::fs::create_dir_all(bad.join("config/profiles")).unwrap();
+        std::fs::write(bad.join("Cargo.toml"), "[workspace]\n").unwrap();
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let plain = root.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        let search = dev_repo_root_search(&[bad.clone(), plain.clone()]);
+        assert_eq!(search.root, None);
+        assert_eq!(
+            search.skipped,
+            vec![SkippedSource {
+                dir: bad,
+                reason: "world-writable"
+            }]
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

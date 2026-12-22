@@ -47,7 +47,41 @@ profiles_src="$root/config/profiles"
 [ -d "$profiles_src" ] || fail "missing $profiles_src"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/hapsim-p4.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
+# U4: every planted fixture lives in its own per-run mktemp tree (never fixed
+# /tmp paths), and cleanup runs on signals as well as normal exit, so a killed
+# or concurrent run cannot pollute the next one.
+s1r_base=
+u1_base=
+cleanup_s1r() {
+    if [ -n "$s1r_base" ]; then
+        rm -rf "$s1r_base"
+        s1r_base=
+    fi
+}
+cleanup_u1() {
+    if [ -n "$u1_base" ]; then
+        rm -rf "$u1_base"
+        u1_base=
+    fi
+}
+cleanup_all() {
+    cleanup_u1
+    cleanup_s1r
+    rm -rf "$tmp"
+}
+trap 'cleanup_all' EXIT
+trap 'cleanup_all; exit 130' INT
+trap 'cleanup_all; exit 143' TERM HUP
+
+# U4(c): older p4.sh versions planted fixtures at fixed /tmp paths.  Leftover
+# material there makes /tmp look like a marked world-writable tree and breaks
+# the standard-install assertion below, so report a test-environment error
+# instead of letting it look like a product bug.
+for stale in /tmp/Cargo.toml /tmp/config/profiles; do
+    if [ -e "$stale" ] || [ -L "$stale" ]; then
+        fail "test environment polluted: $stale exists (left by an older p4.sh); remove it and rerun"
+    fi
+done
 # Every run below happens outside the checkout, with a clean profile env, so
 # a surviving compile-time repo path cannot rescue the assertion.
 outside=$tmp/outside
@@ -382,64 +416,43 @@ done
 grep -q "HAPSIM-WARN profile-source-skipped dir=\"$hijack/config/profiles\" reason=\"unmarked\"" \
     "$tmp/hijack-dos.err" || fail "hijack DoS: no quoted profile-source-skipped warning"
 
-# S1-R: a world-writable ancestor owned by another uid is refused even when it
-# carries markers (Cargo.toml + config/profiles, or host/ + sysroot/).  The
-# markers only exclude accidental matches; they are not a boundary against a
-# local user who can write the marker directory itself.
+# S1-R / U1: executable-derived trees that are world-writable are refused,
+# even with markers.  U2 removed the owner==euid exemption, so a private
+# mktemp tree chmod 0777 reproduces the shape for any uid without touching
+# shared paths.  The markers only exclude accidental matches; they are not a
+# boundary against a local user who can write the marker directory itself.
 echo "== S1-R standard install is not refused"
 env -u HAPSIM_PROFILES HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
     "$installed/bin/hapsim" profiles --names >"$tmp/s1r-std.out" 2>"$tmp/s1r-std.err" \
     || fail "S1-R standard install: profiles failed"
 grep -qx phone "$tmp/s1r-std.out" || fail "S1-R standard install: phone is missing"
 if grep -q 'reason="world-writable"' "$tmp/s1r-std.err"; then
-    fail "S1-R standard install: a self-owned pack was refused as world-writable"
+    fail "S1-R standard install: a normal 0755 pack was refused as world-writable"
 fi
 
-echo "== S1-R world-writable foreign ancestor cannot hijack"
-s1r_euid=$(id -u)
-if [ "$s1r_euid" -eq 0 ]; then
-    # /tmp and friends belong to root, so the owner!=euid premise cannot be
-    # reproduced here.  The unit test covers the owned-0777 negative case.
-    echo "S1-R: running as root; skipping the foreign-owner forgery case"
+echo "== S1-R world-writable ancestor cannot hijack the profile"
+if [ "$(id -u)" -eq 0 ]; then
+    # Kept so a root run is visible rather than silently covering nothing
+    # (U6).  The check itself no longer depends on ownership.
+    echo "HAPSIM-P4-S1R-SKIPPED reason=root"
 else
-    s1r_ww=
-    for cand in /tmp /var/tmp /dev/shm; do
-        [ -d "$cand" ] || continue
-        [ "$(stat -c '%u' "$cand" 2>/dev/null || echo x)" != "$s1r_euid" ] || continue
-        [ -n "$(find "$cand" -maxdepth 0 -perm -0002 2>/dev/null)" ] || continue
-        # Never clobber pre-existing material in a shared directory.
-        if [ -e "$cand/Cargo.toml" ] || [ -e "$cand/config/profiles" ] ||
-            [ -e "$cand/host" ] || [ -e "$cand/sysroot" ]; then
-            continue
-        fi
-        s1r_ww=$cand
-        break
-    done
-    [ -n "$s1r_ww" ] \
-        || fail "S1-R: no clean world-writable non-owned ancestor available"
-
-    s1r_root=$s1r_ww/hapsim-s1r-$$
-    s1r_paths="$s1r_ww/config/profiles $s1r_ww/Cargo.toml $s1r_ww/host $s1r_ww/sysroot $s1r_root"
-    cleanup_s1r() {
-        [ -n "$s1r_paths" ] || return 0
-        # shellcheck disable=SC2086
-        rm -rf $s1r_paths
-        s1r_paths=
-    }
-    trap 'cleanup_s1r; rm -rf "$tmp"' EXIT
-
-    mkdir -p "$s1r_root/bin" "$s1r_root/data" \
-        "$s1r_ww/config/profiles" "$s1r_ww/host" "$s1r_ww/sysroot"
-    cp "$cli" "$s1r_root/bin/hapsim"
-    printf '[workspace]\n' >"$s1r_ww/Cargo.toml"
+    s1r_base=$(mktemp -d "${TMPDIR:-/tmp}/hapsim-s1r.XXXXXX")
+    s1r_anc=$s1r_base/ancestor
+    mkdir -p "$s1r_anc/bin" "$s1r_anc/data" \
+        "$s1r_anc/config/profiles" "$s1r_anc/host" "$s1r_anc/sysroot"
+    cp "$cli" "$s1r_anc/bin/hapsim"
+    printf '[workspace]\n' >"$s1r_anc/Cargo.toml"
     sed 's/"model": "hapsim Phone"/"model": "PACK-FORGE"/' \
-        "$profiles_src/phone.json" >"$s1r_ww/config/profiles/phone.json"
+        "$profiles_src/phone.json" >"$s1r_anc/config/profiles/phone.json"
+    chmod 0777 "$s1r_anc"
+    [ -n "$(find "$s1r_anc" -maxdepth 0 -perm -0002 2>/dev/null)" ] \
+        || fail "S1-R: fixture is not world-writable"
 
     set +e
     env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT \
         HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
-        "$s1r_root/bin/hapsim" run com.example.app --config-only --headless \
-        --instance s1r --data-root "$s1r_root/data" \
+        "$s1r_anc/bin/hapsim" run com.example.app --config-only --headless \
+        --instance s1r --data-root "$s1r_anc/data" \
         --profile phone --host "$tmp/hijack-host" --sysroot "$tmp/hijack-sysroot" \
         >"$tmp/s1r.out" 2>"$tmp/s1r.err"
     s1r_code=$?
@@ -455,12 +468,66 @@ else
     if grep -q 'ATTACKER-WINS\|PACK-FORGE' "$s1r_conf"; then
         fail "S1-R: the forged model reached launcher.conf"
     fi
-    grep -q "HAPSIM-WARN profile-source-skipped dir=\"$s1r_ww/config/profiles\" reason=\"world-writable\"" \
+    grep -q "HAPSIM-WARN profile-source-skipped dir=\"$s1r_anc/config/profiles\" reason=\"world-writable\"" \
         "$tmp/s1r.err" \
-        || { cat "$tmp/s1r.err"; fail "S1-R: no world-writable skip warning"; }
+        || { cat "$tmp/s1r.err"; fail "S1-R: no world-writable profile skip warning"; }
+    grep -q "HAPSIM-WARN pack-source-skipped dir=\"$s1r_anc\" reason=\"world-writable\"" \
+        "$tmp/s1r.err" \
+        || { cat "$tmp/s1r.err"; fail "S1-R: no world-writable pack skip warning"; }
     cleanup_s1r
-    trap 'rm -rf "$tmp"' EXIT
 fi
+
+# U1: without --host/--sysroot and without HAPSIM_HOST/HAPSIM_SYSROOT, the
+# launch fallback must refuse a world-writable pack root instead of deriving
+# var.H/var.SYSROOT and exec'ing its host/bin/hapsim_engine.  The planted
+# engine writes a marker; if it ever runs, the marker exists.  With every
+# candidate refused, the documented failure is rc=2 and
+# "cannot locate the host pack".
+echo "== U1 world-writable pack cannot supply host/sysroot/engine"
+u1_base=$(mktemp -d "${TMPDIR:-/tmp}/hapsim-u1.XXXXXX")
+u1_anc=$u1_base/pack
+u1_marker=$u1_base/ENGINE-EXECUTED
+mkdir -p "$u1_anc/bin" "$u1_anc/config/profiles" "$u1_anc/host/bin" \
+    "$u1_anc/sysroot"
+cp "$cli" "$u1_anc/bin/hapsim"
+printf '[workspace]\n' >"$u1_anc/Cargo.toml"
+sed 's/"model": "hapsim Phone"/"model": "PACK-FORGE"/' \
+    "$profiles_src/phone.json" >"$u1_anc/config/profiles/phone.json"
+cat >"$u1_anc/host/bin/hapsim_engine" <<EOF
+#!/bin/sh
+: >"$u1_marker"
+exit 0
+EOF
+chmod 0755 "$u1_anc/host/bin/hapsim_engine"
+chmod 0777 "$u1_anc"
+[ -n "$(find "$u1_anc" -maxdepth 0 -perm -0002 2>/dev/null)" ] \
+    || fail "U1: fixture is not world-writable"
+
+set +e
+env -u HAPSIM_PROFILES -u HAPSIM_HOST -u HAPSIM_SYSROOT \
+    HAPSIM_HOME="$installed/home" HOME="$tmp/home2" \
+    "$u1_anc/bin/hapsim" run com.example.app --headless --timeout 1 \
+    --instance u1 --data-root "$u1_base/data" --profile phone \
+    >"$tmp/u1.out" 2>"$tmp/u1.err"
+u1_code=$?
+set -e
+[ "$u1_code" -eq 2 ] \
+    || { cat "$tmp/u1.out" "$tmp/u1.err"; fail "U1: expected exit 2 (cannot locate the host pack), got $u1_code"; }
+if [ -e "$u1_marker" ]; then
+    fail "U1: the planted engine under a world-writable pack was executed"
+fi
+grep -q 'cannot locate the host pack: pass --host or set HAPSIM_HOST' "$tmp/u1.err" \
+    || { cat "$tmp/u1.err"; fail "U1: no documented host-pack failure"; }
+grep -q "HAPSIM-WARN pack-source-skipped dir=\"$u1_anc\" reason=\"world-writable\"" \
+    "$tmp/u1.err" \
+    || { cat "$tmp/u1.err"; fail "U1: no quoted pack-source-skipped warning"; }
+grep -q "HAPSIM-WARN profile-source-skipped dir=\"$u1_anc/config/profiles\" reason=\"world-writable\"" \
+    "$tmp/u1.err" \
+    || { cat "$tmp/u1.err"; fail "U1: the planted profile tree was not reported"; }
+if grep -q "^var.H .* = $u1_anc" "$tmp/u1.out"; then
+    fail "U1: a refused pack still produced var.H"
+fi
+cleanup_u1
 
 # A marked development tree is still a trusted source.
 echo "== marked development tree is accepted"
@@ -515,5 +582,13 @@ set -e
 if grep -q 'HAPSIM-UNIMPL hap-signature' "$tmp/nosig.out"; then
     fail "without --verify-signature: signature rejection leaked into a normal run"
 fi
+
+# U4: prove the run left nothing at the old fixed paths; all fixtures lived
+# under the per-run mktemp trees and were removed by cleanup_u1/cleanup_s1r.
+for stale in /tmp/Cargo.toml /tmp/config/profiles; do
+    if [ -e "$stale" ] || [ -L "$stale" ]; then
+        fail "U4: test left residue at $stale"
+    fi
+done
 
 echo "HAPSIM-P4-PREWORK-OK"

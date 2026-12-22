@@ -306,8 +306,10 @@ impl Profile {
 ///    the pack markers (`host/` + `sysroot/`); an existing but unmarked
 ///    candidate directory is skipped and reported as
 ///    `HAPSIM-WARN profile-source-skipped dir="<path>" reason="unmarked"`.
-///    An ancestor that is world-writable and owned by another uid is refused
-///    even when marked, with `reason="world-writable"`;
+///    An ancestor that is world-writable (`S_IWOTH`, regardless of owner) is
+///    refused even when marked, with `reason="world-writable"`; when the
+///    effective uid cannot be determined the ancestor is refused with
+///    `reason="uid-unknown"` instead of being trusted (fail closed);
 /// 3. every `$HAPSIM_HOME/packs/*/hapsim`, trying `lib/hapsim/config/profiles`
 ///    then `config/profiles` (plus a bare `<pack>/config/profiles` when the
 ///    glob entry is itself the pack);
@@ -324,7 +326,7 @@ pub fn search_dirs() -> Vec<PathBuf> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkippedSource {
     pub dir: PathBuf,
-    /// Stable reason token: `unmarked` or `world-writable`.
+    /// Stable reason token: `unmarked`, `world-writable` or `uid-unknown`.
     pub reason: &'static str,
 }
 
@@ -334,7 +336,7 @@ pub struct SkippedSource {
 pub struct SearchOutcome {
     pub dirs: Vec<PathBuf>,
     /// Existing candidate profile directories skipped because their ancestor
-    /// lacks a trust marker or is world-writable and foreign.
+    /// lacks a trust marker, is world-writable, or has an unknown euid.
     pub skipped: Vec<SkippedSource>,
 }
 
@@ -384,16 +386,28 @@ pub fn search_outcome() -> SearchOutcome {
 /// controlling the test binary's own location.
 ///
 /// An ancestor is refused *before* its markers are considered when it is
-/// world-writable and owned by someone else (S1-R): a marker inside a
-/// directory another local user can write proves nothing, and the marker is
-/// not a security boundary anyway.  The unmarked case is refused second.
+/// world-writable (`S_IWOTH`, regardless of owner) or when the effective uid
+/// cannot be determined (S1-R/U2/U3): a marker inside a directory another
+/// local user can write proves nothing, and the marker is not a security
+/// boundary anyway.  The unmarked case is refused second.
 fn ancestor_profile_dirs(ancestors: &[PathBuf]) -> (Vec<PathBuf>, Vec<SkippedSource>) {
     let mut dirs = Vec::new();
     let mut skipped = Vec::new();
     for ancestor in ancestors {
-        let world_writable = hapsim_dscore::foreign_world_writable(ancestor);
-        if world_writable
-            || !(hapsim_dscore::is_dev_tree(ancestor) || hapsim_dscore::is_pack_root(ancestor))
+        let untrusted = hapsim_dscore::untrusted_source(ancestor);
+        if let Some(reason) = untrusted {
+            for candidate in [
+                ancestor.join("config/profiles"),
+                ancestor.join("lib/hapsim/config/profiles"),
+            ] {
+                if candidate.is_dir() {
+                    skipped.push(SkippedSource {
+                        dir: candidate,
+                        reason: reason.reason(),
+                    });
+                }
+            }
+        } else if !(hapsim_dscore::is_dev_tree(ancestor) || hapsim_dscore::is_pack_root(ancestor))
         {
             for candidate in [
                 ancestor.join("config/profiles"),
@@ -402,11 +416,7 @@ fn ancestor_profile_dirs(ancestors: &[PathBuf]) -> (Vec<PathBuf>, Vec<SkippedSou
                 if candidate.is_dir() {
                     skipped.push(SkippedSource {
                         dir: candidate,
-                        reason: if world_writable {
-                            "world-writable"
-                        } else {
-                            "unmarked"
-                        },
+                        reason: "unmarked",
                     });
                 }
             }
@@ -523,8 +533,8 @@ pub fn list_names_report() -> Result<ProfileListing> {
 }
 
 /// Existing ancestor profile directories refused because their ancestor is
-/// not a marked development tree or pack, or is world-writable and owned by
-/// another uid.  Callers print one `HAPSIM-WARN profile-source-skipped` line
+/// not a marked development tree or pack, is world-writable, or has an
+/// unknown euid.  Callers print one `HAPSIM-WARN profile-source-skipped` line
 /// per entry, including the reason token.
 pub fn skipped_sources() -> Vec<SkippedSource> {
     search_outcome().skipped
