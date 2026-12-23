@@ -3438,7 +3438,7 @@ com.hapsim.fixture/
       安装失败为 `bootstrap-failed`（exit 1），sink 失败为 `sink-call` →
       `arkui-page-failed`；全部 `appStarted=false`，失败不打印成功事件。
       entry 预检在 launcher 做，**构建期 `LOCAL_EXPORT` manifest 是唯一
-      导出真相源**（顺序固定）：
+      导出真相源**（未鉴真，边界见下）：
       1. manifest 路径为空/不可读 → `reason=page-invalid
          detail=manifest-missing`；manifest 无可解析行 →
          `detail=manifest-parse`；两者 exit 2，绝不执行；
@@ -3446,7 +3446,13 @@ com.hapsim.fixture/
          → `page-entry-missing`；
       3. 交叉核对：entry 还必须是 abc panda 字符串表的完整条目（ULEB128
          长度标签 + 精确字节 + NUL），否则同样 `page-entry-missing`——
-         挡住 manifest 与 abc 不匹配。
+         挡住 manifest 与 abc 不匹配。只作为其它名字子串出现的文本（如
+         `Render` 在 `arkuiRender`/`initialRender` 内）不是完整条目，
+         即使 manifest 有一行也必须拒绝（p5d0.sh 的第四个 mismatch 用例）。
+      **限定（鉴真边界）**：manifest 是同目录、**未签名**的文本文件，权限
+      与 abc 相同；能写 abc 的人也能伪造导出集。交叉核对只保证 manifest
+      与 abc 同属，**不是鉴真**。D1/D2 若允许用户自带 page abc/entry，必须
+      重评鉴真（签名或构建期绑定）。
       manifest 由 `arkts/page/build.sh` 用 `ark_disasm` 从 module record 的
       `LOCAL_EXPORT` 行生成，与 abc 同目录安装。**不再有「读字符串表猜
       导出」的路径**：字符串表只能证明「名字是表条目」，不能证明「是

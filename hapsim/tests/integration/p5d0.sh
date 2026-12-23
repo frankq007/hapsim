@@ -358,6 +358,26 @@ if grep -q 'HAPSIM-ARKUI-PAGE-OK' "$tmp/f-mismatch3.log"; then
     fail "a manifest claim absent from the abc was reported as PAGE-OK"
 fi
 
+# (d) Manifest lists a bare substring of real abc strings.  "Render" occurs
+#     inside arkuiRender/initialRender but is not a whole panda string-table
+#     entry, let alone a LOCAL_EXPORT.  The manifest side accepts it (the line
+#     is present), so only the abc string-table cross-check can reject it: a
+#     bare substring search here would pass the preflight and let the runtime's
+#     unknown-export fallback print a false PAGE-OK.
+{ cat "$arkui_exports"; echo Render; } >"$tmp/substring.exports"
+sed -e "s|^arkui_page_exports.*|arkui_page_exports = $tmp/substring.exports|" \
+    -e 's|^arkui_page_entry.*|arkui_page_entry = Render|' \
+    "$on_conf" >"$tmp/f-mismatch4.conf"
+run_engine "$tmp/f-mismatch4.conf" "$tmp/f-mismatch4.log"
+[ "$code" -eq 2 ] || { tail -20 "$tmp/f-mismatch4.log"; fail "manifest-substring: expected exit 2, got $code"; }
+grep -q 'HAPSIM-ARKUI-FAIL reason=page-entry-missing .*appStarted=false' "$tmp/f-mismatch4.log" \
+    || fail "manifest-substring did not emit page-entry-missing"
+grep -q 'reason=arkui-page-entry-missing' "$tmp/f-mismatch4.log" \
+    || fail "manifest-substring did not map to arkui-page-entry-missing"
+if grep -q 'HAPSIM-ARKUI-PAGE-OK' "$tmp/f-mismatch4.log"; then
+    fail "a manifest substring match was reported as PAGE-OK"
+fi
+
 echo "== typed failure: page entry throws"
 # main() called as the page entry with no argv throws inside the page step; the
 # engine must report page-failed, not a bootstrap failure or success.
