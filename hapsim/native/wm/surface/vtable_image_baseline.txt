@@ -1,0 +1,21 @@
+# P5-D2 image vtable baseline (measured 2026-12-23, spikes/p5d/README.md §10.2).
+#
+# The image libwm is only in the P0.6 closure (.work/sysroot-p06), never in the
+# main sysroot the hard gates use.  This file is therefore the committed
+# regression lock for the image side; p5d2.sh checks the local object against
+# it and needs no p06.  Setting HAPSIM_WM_IMAGE_LIBWM (or --image-so) adds a
+# live check when a copy is available.
+#
+# Slot indices are function indices counted from the vtable address point,
+# using native/shims/vtable_check.py's group extractor.  §10.2 printed "103"
+# for SetPrivacyMode; that subtracted the +0x28 address-point offset twice
+# (the dump's +0x360 is already relative to it): 0x360/8 = 108.  The drift
+# conclusion is unchanged (108 vs the source's 88).
+image_version=7.0.0.130
+image_api=26
+source_version=7.0.0.21
+image_window_scene_session_impl_main_group_slots=692
+image_set_privary_mode_slot=108
+source_set_privary_mode_slot=88
+local_vtable_entries=506
+local_function_entries=503
