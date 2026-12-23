@@ -1124,6 +1124,33 @@ mod tests {
     use hapsim_plan::{AudioBackend, Options, Renderer};
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
+    use std::sync::{Mutex, MutexGuard, OnceLock};
+
+    /// The in-process exec serialization gate (see [`exec`]).
+    fn exec_serial() -> &'static Mutex<()> {
+        static SERIAL: OnceLock<Mutex<()>> = OnceLock::new();
+        SERIAL.get_or_init(|| Mutex::new(()))
+    }
+
+    /// Serialize every `execute` call in this module.  `execute` probes the
+    /// instance `.lock` with flock and then takes the same file again for the
+    /// write path.  A `Command::spawn` in another test thread forks a child
+    /// that inherits the probe's open file description; O_CLOEXEC only takes
+    /// effect at exec, so until then the child shares the flock.  The second
+    /// take then sees a live owner and `fresh_reset_is_left_to_the_engine`
+    /// panicked with "instance 'p1-run' is already running".  All forking in
+    /// this module happens inside `execute`, so one call at a time has no
+    /// window (a real CLI is single-threaded and never hits it).
+    ///
+    /// Tests that measure `execute` latency must hold [`exec_serial`]
+    /// themselves before starting their clock: waiting for the gate is test
+    /// scheduling, not CLI time.
+    fn exec(plan: Plan, paths: &LaunchPaths, mode: Mode, events: EventStream) -> Result<Outcome> {
+        let _guard: MutexGuard<'_, ()> = exec_serial()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        execute(plan, paths, mode, events)
+    }
 
     /// The dedicated data root used by every test.  Fixtures (engine scripts,
     /// pid files) live beside it, never inside it: a foreign entry makes the
@@ -1200,7 +1227,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         assert!(!data_root(&root).exists(), "the data root starts missing");
         let outcome =
-            execute(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off).unwrap();
+            exec(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off).unwrap();
         assert!(outcome.conf_text.contains("var.H"));
         assert!(outcome.plan.launcher_conf.is_file());
         assert_eq!(outcome.conf_written.as_deref(), Some(outcome.plan.launcher_conf.as_path()));
@@ -1259,7 +1286,7 @@ mod tests {
         std::fs::create_dir_all(&data).unwrap();
         set_mode(&data, 0o755);
         let outcome =
-            execute(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off).unwrap();
+            exec(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off).unwrap();
         assert_eq!(outcome.exit_code, 0);
         assert!(data.join("run/p1-run/launcher.conf").is_file());
         assert_eq!(mode(&data), 0o755, "an existing empty root must not be chmodded");
@@ -1270,14 +1297,14 @@ mod tests {
     fn existing_layout_is_accepted_and_modes_are_preserved() {
         let root = std::env::temp_dir().join(format!("hapsim-run-layout-{}", std::process::id()));
         let data = data_root(&root);
-        execute(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off).unwrap();
+        exec(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off).unwrap();
         // `packs/` and `profiles/` are the other hapsim-owned entries.
         std::fs::create_dir_all(data.join("packs")).unwrap();
         std::fs::create_dir_all(data.join("profiles")).unwrap();
         set_mode(&data, 0o751);
         set_mode(&data.join("run"), 0o750);
         let outcome =
-            execute(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off).unwrap();
+            exec(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off).unwrap();
         assert_eq!(outcome.exit_code, 0);
         assert!(outcome.conf_written.is_some());
         assert_eq!(mode(&data), 0o751, "an existing dedicated root must keep its mode");
@@ -1301,7 +1328,7 @@ mod tests {
         let before_mode = mode(&data);
         let before_mtime = std::fs::metadata(&data).unwrap().modified().unwrap();
 
-        let err = execute(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off)
+        let err = exec(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off)
             .unwrap_err();
         match &err {
             Error::DataRootNotDedicated { path, .. } => assert_eq!(path, &data),
@@ -1330,7 +1357,7 @@ mod tests {
         std::os::unix::fs::symlink(&target, data_root(&root)).unwrap();
         let before_mtime = std::fs::metadata(&target).unwrap().modified().unwrap();
 
-        let err = execute(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off)
+        let err = exec(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off)
             .unwrap_err();
         assert!(matches!(err, Error::DataRootNotDedicated { .. }));
         assert_eq!(entries(&target), Vec::<String>::new(), "the link was followed");
@@ -1351,7 +1378,7 @@ mod tests {
         let outside = root.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, data.join("run")).unwrap();
-        let err = execute(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off)
+        let err = exec(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off)
             .unwrap_err();
         assert!(matches!(err, Error::DataRootNotDedicated { .. }));
         assert_eq!(entries(&outside), Vec::<String>::new(), "run/ was followed");
@@ -1367,7 +1394,7 @@ mod tests {
         std::fs::write(dir.join("launcher.conf"), sentinel).unwrap();
         let lock = hold_lock(&dir);
         let outcome =
-            execute(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off).unwrap();
+            exec(plan(&root), &paths(None), Mode::ConfigOnly, EventStream::Off).unwrap();
         assert_eq!(outcome.exit_code, 0, "config-only on a live instance is not an error");
         assert!(outcome.instance_running);
         assert!(outcome.conf_written.is_none(), "must not write a live conf");
@@ -1388,7 +1415,7 @@ mod tests {
         let sentinel = "SENTINEL\n";
         std::fs::write(dir.join("launcher.conf"), sentinel).unwrap();
         let lock = hold_lock(&dir);
-        let err = execute(plan(&root), &paths(None), Mode::Launch, EventStream::Off).unwrap_err();
+        let err = exec(plan(&root), &paths(None), Mode::Launch, EventStream::Off).unwrap_err();
         assert!(matches!(err, Error::Config(_)));
         assert_eq!(err.exit_code(), 2);
         assert_eq!(
@@ -1403,7 +1430,7 @@ mod tests {
     fn missing_engine_is_a_config_error() {
         let root = std::env::temp_dir().join(format!("hapsim-run2-{}", std::process::id()));
         let err =
-            execute(plan(&root), &paths(None), Mode::Launch, EventStream::Off).unwrap_err();
+            exec(plan(&root), &paths(None), Mode::Launch, EventStream::Off).unwrap_err();
         assert!(matches!(err, Error::Config(_)));
         assert_eq!(err.exit_code(), 2);
         let _ = std::fs::remove_dir_all(&root);
@@ -1434,7 +1461,7 @@ mod tests {
             engine: None,
         };
 
-        let err = execute(plan(&root), &paths, Mode::Launch, EventStream::Off).unwrap_err();
+        let err = exec(plan(&root), &paths, Mode::Launch, EventStream::Off).unwrap_err();
         assert_eq!(err.code(), "world-writable-file");
         assert_eq!(err.exit_code(), 2);
         assert!(
@@ -1443,7 +1470,7 @@ mod tests {
         );
         assert!(!marker.exists(), "the unsafe engine must never be exec'd");
 
-        let outcome = execute(plan(&root), &paths, Mode::ConfigOnly, EventStream::Off).unwrap();
+        let outcome = exec(plan(&root), &paths, Mode::ConfigOnly, EventStream::Off).unwrap();
         assert_eq!(outcome.exit_code, 0);
         assert!(
             outcome.plan.launcher_conf.is_file(),
@@ -1459,7 +1486,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let engine = script(&root, "engine7", "exit 7");
         let outcome =
-            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+            exec(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
         assert_eq!(outcome.exit_code, 7);
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -1472,7 +1499,7 @@ mod tests {
         let mut plan = plan(&root);
         plan.timeout_ms = Some(100);
         let outcome =
-            execute(plan, &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+            exec(plan, &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
         assert_eq!(outcome.exit_code, 124);
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -1483,7 +1510,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let engine = script(&root, "engine-utf8", r"printf 'BEFORE\nX\377Y\nAFTER\n'");
         let outcome =
-            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+            exec(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
         assert!(outcome.engine_stdout.contains("BEFORE"));
         assert!(outcome.engine_stdout.contains("AFTER"));
         assert!(outcome.engine_stdout.contains('\u{FFFD}'));
@@ -1505,7 +1532,7 @@ mod tests {
         plan.fresh = true;
         assert!(plan.engine_args().contains(&"--fresh".to_string()));
         let outcome =
-            execute(plan, &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+            exec(plan, &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
         assert_eq!(outcome.exit_code, 0);
         assert!(marker.is_file());
         std::fs::remove_dir_all(&root).unwrap();
@@ -1522,7 +1549,7 @@ mod tests {
 exit 2",
         );
         let outcome =
-            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+            exec(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
         assert_eq!(outcome.exit_code, 2, "the engine's code is forwarded");
         assert_eq!(outcome.failure_reason.as_deref(), Some("fresh-partial"));
         assert_eq!(outcome.fresh_deleted, ["data/app", "data/storage"]);
@@ -1558,7 +1585,7 @@ exit 2",
                 ),
             );
             let outcome =
-                execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off)
+                exec(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off)
                     .unwrap();
             assert_eq!(outcome.runtime, "unknown", "case {i} must be invalid");
             assert!(outcome.fresh_deleted.is_empty(), "case {i}");
@@ -1580,7 +1607,7 @@ exit 2",
 exit 2",
         );
         let outcome =
-            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+            exec(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
         assert_eq!(outcome.runtime, "stub");
         assert_eq!(outcome.failure_reason.as_deref(), Some("runtime-stub"));
         assert!(outcome.fresh_deleted.is_empty());
@@ -1597,7 +1624,7 @@ exit 2",
             r"printf 'HAPSIM-ENGINE-START-FAILED runtime=stub appStarted=false bootstrapOnly=true reason=runtime-stub\n'; exit 2",
         );
         let outcome =
-            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+            exec(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
         assert_eq!(outcome.exit_code, 2);
         assert_eq!(outcome.runtime, "stub");
         assert!(!outcome.app_started);
@@ -1622,10 +1649,16 @@ sleep 2 3>&- &
 printf 'HAPSIM-ENGINE-START-FAILED runtime=arkvm appStarted=true bootstrapOnly=false reason=wrong\n'
 exit 2",
         );
+        // Hold the exec gate across the measurement: waiting behind another
+        // test's execute would inflate `elapsed` without the CLI stalling.
+        let serial = exec_serial()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let started = Instant::now();
         let outcome =
             execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
         let elapsed = started.elapsed();
+        drop(serial);
         assert_eq!(outcome.exit_code, 2);
         assert_eq!(outcome.runtime, "stub");
         assert!(!outcome.app_started);
@@ -1649,7 +1682,7 @@ exit 2",
 exit 0",
         );
         let outcome =
-            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+            exec(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
         assert_eq!(outcome.exit_code, 0);
         assert_eq!(outcome.runtime, "none");
         assert!(!outcome.app_started);
@@ -1670,7 +1703,7 @@ printf 'runtime=evil appStarted=true bootstrapOnly=false\n'
 exit 2",
         );
         let outcome =
-            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+            exec(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
         assert_eq!(outcome.runtime, "stub");
         assert!(!outcome.app_started);
         assert!(outcome.bootstrap_only);
@@ -1691,7 +1724,7 @@ printf 'HAPSIM-ENGINE-NOTE runtime=evil appStarted=true bootstrapOnly=false\n'
 exit 2",
         );
         let outcome =
-            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+            exec(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
         assert_eq!(outcome.runtime, "unknown");
         assert!(!outcome.app_started);
         assert!(!outcome.bootstrap_only);
@@ -1710,7 +1743,7 @@ exit 2",
 exit 2",
         );
         let outcome =
-            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+            exec(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
         assert_eq!(outcome.runtime, "unknown");
         assert!(!outcome.app_started);
         assert!(!outcome.bootstrap_only);
@@ -1731,7 +1764,7 @@ printf 'runtime=evil appStarted=true bootstrapOnly=false\n'
 exit 2",
         );
         let outcome =
-            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+            exec(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
         assert_eq!(outcome.runtime, "stub");
         assert!(!outcome.app_started);
         assert!(outcome.bootstrap_only);
@@ -1748,7 +1781,7 @@ exit 2",
             r"dd if=/dev/zero bs=100000 count=1 2>/dev/null | tr '\0' a; echo",
         );
         let outcome =
-            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+            exec(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
         assert!(
             outcome.engine_stdout.len() < MAX_EVENT_LINE + 256,
             "a 100 KiB line grew the capture to {} bytes",
@@ -1771,7 +1804,7 @@ exit 2",
 exit 2",
         );
         let outcome =
-            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+            exec(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
         assert_eq!(outcome.exit_code, 2);
         assert_eq!(outcome.runtime, "arkvm");
         assert!(!outcome.app_started);
@@ -1795,7 +1828,7 @@ printf 'HAPSIM-ENGINE-START-FAILED runtime=stub appStarted=false bootstrapOnly=t
 exit 2",
         );
         let outcome =
-            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+            exec(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
         assert_eq!(outcome.runtime, "unknown");
         assert!(!outcome.app_started);
         assert!(!outcome.bootstrap_only);
@@ -1814,7 +1847,7 @@ exit 2",
 exit 0",
         );
         let outcome =
-            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+            exec(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
         assert_eq!(outcome.runtime, "unknown");
         assert!(!outcome.app_started);
         assert!(!outcome.bootstrap_only);
@@ -1835,7 +1868,7 @@ exit 0",
 exit 2",
         );
         let outcome =
-            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+            exec(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
         assert_eq!(outcome.runtime, "none");
         assert!(!outcome.bootstrap_only);
         assert_eq!(outcome.failure_reason.as_deref(), Some("config-error"));
@@ -1858,7 +1891,7 @@ exit 2",
         std::fs::create_dir_all(&root).unwrap();
         let engine = script(&root, "engine-two-lines", "printf 'FIRST\\nSECOND\\n'");
         let (events, tee) = capture();
-        execute(plan(&root), &paths(Some(engine)), Mode::Launch, events).unwrap();
+        exec(plan(&root), &paths(Some(engine)), Mode::Launch, events).unwrap();
         let tee = captured(&tee);
         let lines: Vec<&str> = tee.lines().collect();
         assert_eq!(lines, ["FIRST", "SECOND"], "tee lost an event line");
@@ -1881,7 +1914,7 @@ exit 2",
         );
         let (events, tee) = capture();
         let outcome =
-            execute(plan(&root), &paths(Some(engine)), Mode::Launch, events).unwrap();
+            exec(plan(&root), &paths(Some(engine)), Mode::Launch, events).unwrap();
         assert_eq!(outcome.exit_code, 2);
         let tee = captured(&tee);
         let terminal = tee
@@ -1925,7 +1958,7 @@ printf 'AFTER\n'",
         );
         let (events, tee) = capture();
         let outcome =
-            execute(plan(&root), &paths(Some(engine)), Mode::Launch, events).unwrap();
+            exec(plan(&root), &paths(Some(engine)), Mode::Launch, events).unwrap();
         assert_eq!(outcome.exit_code, 0);
         let tee = captured(&tee);
         let lines: Vec<&str> = tee.lines().collect();
@@ -1999,7 +2032,7 @@ printf 'AFTER\n'",
         let mut plan = plan(&root);
         plan.timeout_ms = Some(300);
         let outcome =
-            execute(plan, &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+            exec(plan, &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
         assert_eq!(outcome.exit_code, 124);
         let pid: i32 = std::fs::read_to_string(&pidfile)
             .expect("engine did not report its grandchild pid")
@@ -2038,7 +2071,7 @@ printf 'AFTER\n'",
             r"yes '0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz' | head -n 130000",
         );
         let outcome =
-            execute(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
+            exec(plan(&root), &paths(Some(engine)), Mode::Launch, EventStream::Off).unwrap();
         assert!(
             outcome.engine_stdout.len() <= MAX_ENGINE_STDOUT + 256,
             "capture grew to {} bytes",

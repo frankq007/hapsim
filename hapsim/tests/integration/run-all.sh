@@ -74,6 +74,109 @@ if [ "${HAPSIM_P5_GATE_SELFTEST:-0}" = "1" ]; then
     exit "$rc"
 fi
 
+# gate_run <fake-dir> <label> <want-rc> <want-stderr> [VAR=value ...]
+# One gate-only sub-run of this script against the synthetic tree.
+gate_run() {
+    local fake=$1
+    local gate_label=$2
+    local gate_want_rc=$3
+    local gate_want_text=$4
+    shift 4
+    local gate_err gate_rc
+    gate_err=$(mktemp "${TMPDIR:-/tmp}/hapsim-p5-drill.XXXXXX")
+    set +e
+    # Unset caller switches: FORCE would mask the per-reason drills, ALLOW
+    # would turn an rc=2 drill into rc=0, and GATE_ONLY_MAIN would re-enter
+    # this function in the child.
+    env -u HAPSIM_ALLOW_P5_SKIP -u HAPSIM_P5_FORCE_MISSING_SYSROOT \
+        -u HAPSIM_P5_GATE_ONLY_MAIN HAPSIM_P5_GATE_SELFTEST=1 "$@" \
+        "$root/tests/integration/run-all.sh" >/dev/null 2>"$gate_err"
+    gate_rc=$?
+    set -e
+    if [ "$gate_rc" -ne "$gate_want_rc" ] ||
+        ! grep -q "$gate_want_text" "$gate_err"; then
+        sed -n '1,20p' "$gate_err" >&2
+        rm -f "$gate_err"
+        echo "run-all: P5 gate drill '$gate_label' expected rc=$gate_want_rc + '$gate_want_text', got rc=$gate_rc" >&2
+        exit 1
+    fi
+    rm -f "$gate_err"
+}
+
+# Drill every branch deterministically against synthetic paths, so no branch
+# depends on what this machine has.  Shared by the normal flow and by the
+# self-proof child (HAPSIM_P5_GATE_ONLY_MAIN=1).
+p5_drill() {
+    local fake
+    fake=$(mktemp -d "${TMPDIR:-/tmp}/hapsim-p5-gate.XXXXXX")
+    mkdir -p "$fake/sysroot/system/lib" \
+        "$fake/sysroot/system/lib64/platformsdk" \
+        "$fake/loader-only/system/lib" \
+        "$fake/p06/system/lib64/platformsdk" "$fake/images" "$fake/no-ohos-src"
+    : >"$fake/sysroot/system/lib/ld-musl-x86_64.so.1"
+    : >"$fake/sysroot/system/lib64/platformsdk/libark_jsruntime.so"
+    : >"$fake/loader-only/system/lib/ld-musl-x86_64.so.1"
+    : >"$fake/p06/system/lib64/platformsdk/libruntime.z.so"
+    local dir
+    for dir in \
+        foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include \
+        foundation/communication/ipc/interfaces/innerkits/ipc_core/include \
+        commonlibrary/c_utils/base/include; do
+        mkdir -p "$fake/ohos/$dir"
+    done
+    # forced skip, then the same skip explicitly allowed; neither prints OK.
+    gate_run "$fake" forced 2 'HAPSIM-P5-SKIPPED reason=forced' \
+        HAPSIM_IMAGE_SYSROOT="$fake/sysroot" HAPSIM_P06_SYSROOT="$fake/p06" \
+        HAPSIM_IMAGES="$fake/images" OHOS_SRC="$fake/ohos" \
+        HAPSIM_P5_FORCE_MISSING_SYSROOT=1
+    gate_run "$fake" forced-allow 0 'HAPSIM-P5-SKIPPED reason=forced' \
+        HAPSIM_IMAGE_SYSROOT="$fake/sysroot" HAPSIM_P06_SYSROOT="$fake/p06" \
+        HAPSIM_IMAGES="$fake/images" OHOS_SRC="$fake/ohos" \
+        HAPSIM_P5_FORCE_MISSING_SYSROOT=1 HAPSIM_ALLOW_P5_SKIP=1
+    # Per-reason predicates, all independent of this machine's real contents.
+    gate_run "$fake" sysroot 2 'HAPSIM-P5-SKIPPED reason=sysroot' \
+        HAPSIM_IMAGE_SYSROOT="$fake/empty"
+    # A loader-only sysroot must skip as sysroot, not slip into p5.sh and die
+    # at libutils.z.so with a message that points at the wrong file.
+    gate_run "$fake" sysroot-no-ark 2 'HAPSIM-P5-SKIPPED reason=sysroot' \
+        HAPSIM_IMAGE_SYSROOT="$fake/loader-only" HAPSIM_P06_SYSROOT="$fake/p06" \
+        HAPSIM_IMAGES="$fake/images" OHOS_SRC="$fake/ohos"
+    gate_run "$fake" p06-images 2 'HAPSIM-P5-SKIPPED reason=p06-images' \
+        HAPSIM_IMAGE_SYSROOT="$fake/sysroot" HAPSIM_P06_SYSROOT="$fake/empty" \
+        HAPSIM_IMAGES="$fake/no-images"
+    gate_run "$fake" ohos-src 2 'HAPSIM-P5-SKIPPED reason=ohos-src' \
+        HAPSIM_IMAGE_SYSROOT="$fake/sysroot" HAPSIM_P06_SYSROOT="$fake/p06" \
+        HAPSIM_IMAGES="$fake/images" OHOS_SRC="$fake/no-ohos-src"
+    # Reachability: a missing p06 alone is not a skip (p5.sh self-heals it from
+    # the images), and a missing image package alone is not a skip either.
+    gate_run "$fake" p06-selfheal 0 'HAPSIM-P5-GATE-READY' \
+        HAPSIM_IMAGE_SYSROOT="$fake/sysroot" HAPSIM_P06_SYSROOT="$fake/empty" \
+        HAPSIM_IMAGES="$fake/images" OHOS_SRC="$fake/ohos"
+    gate_run "$fake" p06-only 0 'HAPSIM-P5-GATE-READY' \
+        HAPSIM_IMAGE_SYSROOT="$fake/sysroot" HAPSIM_P06_SYSROOT="$fake/p06" \
+        HAPSIM_IMAGES="$fake/no-images" OHOS_SRC="$fake/ohos"
+    rm -rf "$fake"
+    echo "HAPSIM-P5-GATE-DRILL-OK forced-rc=2 allow-rc=0 reasons=sysroot,p06-images,ohos-src selfheal=ready" >&2
+}
+
+# Self-proof short circuit: the self-proof only needs the drill plus the main
+# gate decision and exit semantics (it guards env leakage, markers and rc).
+# Running cargo/selftests/p1/p3/p4/p5 here would double the runtime and would
+# expose this child to unrelated unit-test flakes.
+if [ "${HAPSIM_P5_GATE_ONLY_MAIN:-0}" = "1" ]; then
+    p5_drill
+    if p5_gate; then
+        echo "HAPSIM-P5-GATE-READY" >&2
+        exit 0
+    else
+        rc=$?
+    fi
+    if [ "${HAPSIM_ALLOW_P5_SKIP:-0}" = "1" ]; then
+        exit 0
+    fi
+    exit "$rc"
+fi
+
 toolchain=$root/.work/toolchain
 cargo_bin=${CARGO:-}
 if [ -z "$cargo_bin" ]; then
@@ -197,99 +300,21 @@ else
 fi
 
 echo "== P5 soft-gate drill"
-# Drill every branch deterministically by re-running this script in gate-only
-# mode against synthetic paths, so no branch depends on what this machine has.
-# The rc=2 sub-runs must not inherit the caller's HAPSIM_ALLOW_P5_SKIP: a
-# caller running with FORCE+ALLOW would otherwise make the gate-only child
-# exit 0 and the drill would fail its own run.
-fake=$(mktemp -d "${TMPDIR:-/tmp}/hapsim-p5-gate.XXXXXX")
-mkdir -p "$fake/sysroot/system/lib" \
-    "$fake/sysroot/system/lib64/platformsdk" \
-    "$fake/loader-only/system/lib" \
-    "$fake/p06/system/lib64/platformsdk" "$fake/images" "$fake/no-ohos-src"
-: >"$fake/sysroot/system/lib/ld-musl-x86_64.so.1"
-: >"$fake/sysroot/system/lib64/platformsdk/libark_jsruntime.so"
-: >"$fake/loader-only/system/lib/ld-musl-x86_64.so.1"
-: >"$fake/p06/system/lib64/platformsdk/libruntime.z.so"
-for dir in \
-    foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include \
-    foundation/communication/ipc/interfaces/innerkits/ipc_core/include \
-    commonlibrary/c_utils/base/include; do
-    mkdir -p "$fake/ohos/$dir"
-done
-
-# gate_run <label> <want-rc> <want-stderr> [VAR=value ...]
-gate_run() {
-    local gate_label=$1
-    local gate_want_rc=$2
-    local gate_want_text=$3
-    shift 3
-    local gate_err gate_rc
-    gate_err=$(mktemp "${TMPDIR:-/tmp}/hapsim-p5-drill.XXXXXX")
-    set +e
-    # Unset both caller switches: a caller's FORCE would mask the per-reason
-    # drills and a caller's ALLOW would turn an rc=2 drill into rc=0.
-    env -u HAPSIM_ALLOW_P5_SKIP -u HAPSIM_P5_FORCE_MISSING_SYSROOT \
-        HAPSIM_P5_GATE_SELFTEST=1 "$@" \
-        "$root/tests/integration/run-all.sh" >/dev/null 2>"$gate_err"
-    gate_rc=$?
-    set -e
-    if [ "$gate_rc" -ne "$gate_want_rc" ] ||
-        ! grep -q "$gate_want_text" "$gate_err"; then
-        sed -n '1,20p' "$gate_err" >&2
-        rm -f "$gate_err"
-        echo "run-all: P5 gate drill '$gate_label' expected rc=$gate_want_rc + '$gate_want_text', got rc=$gate_rc" >&2
-        exit 1
-    fi
-    rm -f "$gate_err"
-}
-
-# forced skip, then the same skip explicitly allowed; neither prints OK.  All
-# inputs point at the synthetic tree so the reason is forced even on a machine
-# that lacks p06/images/ohos-src.
-gate_run forced 2 'HAPSIM-P5-SKIPPED reason=forced' \
-    HAPSIM_IMAGE_SYSROOT="$fake/sysroot" HAPSIM_P06_SYSROOT="$fake/p06" \
-    HAPSIM_IMAGES="$fake/images" OHOS_SRC="$fake/ohos" \
-    HAPSIM_P5_FORCE_MISSING_SYSROOT=1
-gate_run forced-allow 0 'HAPSIM-P5-SKIPPED reason=forced' \
-    HAPSIM_IMAGE_SYSROOT="$fake/sysroot" HAPSIM_P06_SYSROOT="$fake/p06" \
-    HAPSIM_IMAGES="$fake/images" OHOS_SRC="$fake/ohos" \
-    HAPSIM_P5_FORCE_MISSING_SYSROOT=1 HAPSIM_ALLOW_P5_SKIP=1
-# Per-reason predicates, all independent of this machine's real contents.
-gate_run sysroot 2 'HAPSIM-P5-SKIPPED reason=sysroot' \
-    HAPSIM_IMAGE_SYSROOT="$fake/empty"
-# A loader-only sysroot must skip as sysroot, not slip into p5.sh and die at
-# libutils.z.so with a message that points at the wrong file.
-gate_run sysroot-no-ark 2 'HAPSIM-P5-SKIPPED reason=sysroot' \
-    HAPSIM_IMAGE_SYSROOT="$fake/loader-only" HAPSIM_P06_SYSROOT="$fake/p06" \
-    HAPSIM_IMAGES="$fake/images" OHOS_SRC="$fake/ohos"
-gate_run p06-images 2 'HAPSIM-P5-SKIPPED reason=p06-images' \
-    HAPSIM_IMAGE_SYSROOT="$fake/sysroot" HAPSIM_P06_SYSROOT="$fake/empty" \
-    HAPSIM_IMAGES="$fake/no-images"
-gate_run ohos-src 2 'HAPSIM-P5-SKIPPED reason=ohos-src' \
-    HAPSIM_IMAGE_SYSROOT="$fake/sysroot" HAPSIM_P06_SYSROOT="$fake/p06" \
-    HAPSIM_IMAGES="$fake/images" OHOS_SRC="$fake/no-ohos-src"
-# Reachability: a missing p06 alone is not a skip (p5.sh self-heals it from
-# the images), and a missing image package alone is not a skip either.
-gate_run p06-selfheal 0 'HAPSIM-P5-GATE-READY' \
-    HAPSIM_IMAGE_SYSROOT="$fake/sysroot" HAPSIM_P06_SYSROOT="$fake/empty" \
-    HAPSIM_IMAGES="$fake/images" OHOS_SRC="$fake/ohos"
-gate_run p06-only 0 'HAPSIM-P5-GATE-READY' \
-    HAPSIM_IMAGE_SYSROOT="$fake/sysroot" HAPSIM_P06_SYSROOT="$fake/p06" \
-    HAPSIM_IMAGES="$fake/no-images" OHOS_SRC="$fake/ohos"
-rm -rf "$fake"
-echo "HAPSIM-P5-GATE-DRILL-OK forced-rc=2 allow-rc=0 reasons=sysroot,p06-images,ohos-src selfheal=ready" >&2
+p5_drill
 
 # Outer self-proof: the caller-facing combination from the bug report
 # (`FORCE + ALLOW` over a full run) must exit 0 with the marker on stderr, not
-# 1.  The child runs the whole chain; HAPSIM_P5_SELFPROOF_ACTIVE keeps it from
-# spawning another self-proof of its own.
+# 1.  The child takes the HAPSIM_P5_GATE_ONLY_MAIN short circuit: it runs the
+# drill and the main gate decision, then exits, so it proves the env leak and
+# rc semantics without re-running cargo/integration or re-exposing unrelated
+# unit-test flakes.  HAPSIM_P5_SELFPROOF_ACTIVE keeps it from spawning another
+# self-proof of its own.
 if [ "${HAPSIM_P5_SELFPROOF_ACTIVE:-0}" != "1" ]; then
     self_out=$(mktemp "${TMPDIR:-/tmp}/hapsim-p5-self.XXXXXX")
     self_err=$(mktemp "${TMPDIR:-/tmp}/hapsim-p5-self.XXXXXX")
     set +e
-    HAPSIM_P5_SELFPROOF_ACTIVE=1 HAPSIM_P5_FORCE_MISSING_SYSROOT=1 \
-        HAPSIM_ALLOW_P5_SKIP=1 \
+    HAPSIM_P5_SELFPROOF_ACTIVE=1 HAPSIM_P5_GATE_ONLY_MAIN=1 \
+        HAPSIM_P5_FORCE_MISSING_SYSROOT=1 HAPSIM_ALLOW_P5_SKIP=1 \
         "$root/tests/integration/run-all.sh" >"$self_out" 2>"$self_err"
     self_rc=$?
     set -e
