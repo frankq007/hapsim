@@ -166,8 +166,21 @@ def main():
         if tag == "ipc_single":
             # P5-B probe hook: lets the on-image test register a fake SA so
             # IPCObjectStub dispatch has a success path.  No image library
-            # imports this name, so it cannot interpose anything.
+            # imports these names, so they cannot interpose anything.
             out.write("    hapsim_sa_register;\n")
+            out.write("    hapsim_sa_unregister;\n")
+            out.write("    hapsim_sa_count;\n")
+            # P5-C local proxy/stub hooks used by the samgr shim (dlsym) and
+            # the on-image probe.  Exported with the shim's own version so the
+            # probe can resolve them; no image import collides.
+            out.write("    hapsim_local_manager_sptr;\n")
+            out.write("    hapsim_local_get_ability;\n")
+            out.write("    hapsim_local_release_sptr;\n")
+            out.write("    hapsim_local_refcount;\n")
+            out.write("    hapsim_local_manager_refcount;\n")
+            out.write("    hapsim_local_is_stub;\n")
+            out.write("    hapsim_local_stub_send;\n")
+            out.write("    hapsim_local_registered_count;\n")
         out.write("  local: *;\n};\n")
 
     print("%s: %d symbols, %d semantic, %d traps (%d data)" %

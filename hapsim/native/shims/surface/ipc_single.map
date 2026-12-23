@@ -107,5 +107,15 @@
     _ZTv0_n48_N4OHOS13IPCObjectStub15OnLastStrongRefEPKv;
     hapsim_shim_resolve_real;
     hapsim_sa_register;
+    hapsim_sa_unregister;
+    hapsim_sa_count;
+    hapsim_local_manager_sptr;
+    hapsim_local_get_ability;
+    hapsim_local_release_sptr;
+    hapsim_local_refcount;
+    hapsim_local_manager_refcount;
+    hapsim_local_is_stub;
+    hapsim_local_stub_send;
+    hapsim_local_registered_count;
   local: *;
 };

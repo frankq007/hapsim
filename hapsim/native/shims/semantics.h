@@ -102,6 +102,11 @@ int hapsim_broker_contains(const char *utf8_name);
 typedef int (*HapsimSaHandlerFn)(uint32_t sa_id, uint32_t code, void *data, void *reply,
                                  void *option);
 int hapsim_sa_register(uint32_t sa_id, const char *name, void *stub, HapsimSaHandlerFn handler);
+/* Remove one local registration.  Returns HAPSIM_IPC_OK when the id was
+ * registered, HAPSIM_IPC_ERR_UNKNOWN_OBJECT (-2) otherwise.  A removed id no
+ * longer resolves through the local proxy; objects handed out earlier keep
+ * their own strong references (in-process lifetime is the caller's). */
+int hapsim_sa_unregister(uint32_t sa_id);
 void *hapsim_sa_lookup(uint32_t sa_id);
 size_t hapsim_sa_count(void);
 /* Real range check for a SystemAbility id: non-negative and below 0x1000000
@@ -113,6 +118,11 @@ static inline int hapsim_sa_id_valid(int32_t id)
 }
 int hapsim_sa_dispatch(void *self, uint32_t code, void *data, void *reply, void *option,
                        const char *via);
+/* Same dispatch, addressed by sa id instead of the registered stub pointer.
+ * Used by the P5-C local stub object: the proxy hands out one object, while
+ * the registration may name a different stub pointer. */
+int hapsim_sa_dispatch_id(uint32_t sa_id, uint32_t code, void *data, void *reply, void *option,
+                          const char *via);
 
 /* ---- synthetic identity ------------------------------------------------ */
 uint64_t hapsim_identity_token(uid_t uid);

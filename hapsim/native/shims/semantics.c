@@ -773,6 +773,31 @@ out:
     return rc;
 }
 
+int hapsim_sa_unregister(uint32_t sa_id)
+{
+    hapsim_sem_init();
+    pthread_mutex_lock(&g_lock);
+    int rc = HAPSIM_IPC_ERR_UNKNOWN_OBJECT;
+    for (size_t i = 0; i < SA_MAX; i++) {
+        if (g_sas[i].used && g_sas[i].id == sa_id) {
+            g_sas[i].used = 0;
+            g_sas[i].stub = NULL;
+            g_sas[i].handler = NULL;
+            g_sas[i].name[0] = '\0';
+            if (g_sa_count > 0)
+                g_sa_count--;
+            rc = HAPSIM_IPC_OK;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (rc == HAPSIM_IPC_OK)
+        sem_logf("HAPSIM-SHIM-SA-UNREGISTER saId=%u\n", sa_id);
+    else
+        sem_logf("HAPSIM-SHIM-FAIL reason=sa-unregister saId=%u rc=%d\n", sa_id, rc);
+    return rc;
+}
+
 void *hapsim_sa_lookup(uint32_t sa_id)
 {
     hapsim_sem_init();
@@ -844,6 +869,46 @@ int hapsim_sa_dispatch(void *self, uint32_t code, void *data, void *reply, void 
         sem_logf("HAPSIM-SHIM-DISPATCH via=%s self=%p code=%u result=unknown-object\n",
                  via != NULL ? via : "unknown", self, code);
         hapsim_trace_sa(0, "<unknown>", code, HAPSIM_IPC_ERR_UNKNOWN_OBJECT);
+        return HAPSIM_IPC_ERR_UNKNOWN_OBJECT;
+    }
+    int rc;
+    if (rec.handler == NULL) {
+        rc = HAPSIM_IPC_ERR_UNIMPLEMENTED;
+    } else {
+        rc = rec.handler(rec.id, code, data, reply, option);
+    }
+    hapsim_trace_sa(rec.id, rec.name, code, rc);
+    sem_logf("HAPSIM-SHIM-DISPATCH via=%s saId=%u name=%s code=%u result=%s rc=%d\n",
+             via != NULL ? via : "unknown", rec.id, rec.name, code, result_token(rc), rc);
+    return rc;
+}
+
+int hapsim_sa_dispatch_id(uint32_t sa_id, uint32_t code, void *data, void *reply, void *option,
+                          const char *via)
+{
+    if (data == NULL || reply == NULL || !hapsim_parcel_known(data) ||
+        !hapsim_parcel_known(reply)) {
+        sem_logf("HAPSIM-SHIM-DISPATCH via=%s saId=%u code=%u result=invalid-parcel\n",
+                 via != NULL ? via : "unknown", sa_id, code);
+        hapsim_trace_sa(sa_id, "<bad-parcel>", code, HAPSIM_IPC_ERR_INVALID_PARCEL);
+        return HAPSIM_IPC_ERR_INVALID_PARCEL;
+    }
+    SaRec rec;
+    memset(&rec, 0, sizeof rec);
+    int found = 0;
+    pthread_mutex_lock(&g_lock);
+    for (size_t i = 0; i < SA_MAX; i++) {
+        if (g_sas[i].used && g_sas[i].id == sa_id) {
+            rec = g_sas[i];
+            found = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!found) {
+        sem_logf("HAPSIM-SHIM-DISPATCH via=%s saId=%u code=%u result=unknown-object\n",
+                 via != NULL ? via : "unknown", sa_id, code);
+        hapsim_trace_sa(sa_id, "<unknown>", code, HAPSIM_IPC_ERR_UNKNOWN_OBJECT);
         return HAPSIM_IPC_ERR_UNKNOWN_OBJECT;
     }
     int rc;

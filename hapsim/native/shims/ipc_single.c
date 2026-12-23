@@ -40,6 +40,15 @@
 #define IPC_SONAME "libipc_single.z.so"
 #define HAPSIM_STRING_SIZE 24
 
+/* P5-C: strong definition lives in local_sa.cpp (the image shim).  The host
+ * unit test links this file without the C++ TU, so the weak fallback keeps the
+ * build working and answers "not a local stub" there. */
+__attribute__((weak)) int hapsim_local_is_stub(const void *object)
+{
+    (void)object;
+    return 0;
+}
+
 /* ---- symbol names ------------------------------------------------------ */
 
 #define SYM_MP_CTOR "_ZN4OHOS13MessageParcelC1Ev"
@@ -507,6 +516,18 @@ void hapsim_broker_new_instance(void *sret, void *self, const void *descriptor,
 {
     sem_ready();
     memset(sret, 0, sizeof(void *));
+    /* P5-C: the local SA stubs are only RefBase/identity-compatible; they are
+     * not a full IRemoteObject implementation.  Letting the image's registry
+     * wrap one in a real proxy would hand the framework an object whose
+     * virtual slots do not match.  Do not copy the creator std::function
+     * either (it is a libc++ __h object).  Return the typed "unimplemented"
+     * path instead of faking a proxy. */
+    void *object_ptr = object != NULL ? *(void **)object : NULL;
+    if (object_ptr != NULL && hapsim_local_is_stub(object_ptr)) {
+        hapsim_shim_log_line(
+            "HAPSIM-SHIM-BROKER new-instance result=none reason=local-stub-unsupported rc=-38\n");
+        return;
+    }
     void (*real)(void *, void *, const void *, const void *) =
         (void (*)(void *, void *, const void *, const void *))ipc_real_or_fatal(
             SYM_BROKER_NEW, "broker-new-instance");

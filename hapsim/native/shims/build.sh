@@ -11,10 +11,17 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$here/../.." && pwd)
 sdk=${OHOS_SDK:-/opt/command-line-tools/sdk/default/openharmony/native}
 clang=$sdk/llvm/bin/x86_64-unknown-linux-ohos-clang
+clangxx=$sdk/llvm/bin/x86_64-unknown-linux-ohos-clang++
 sysroot=${HAPSIM_IMAGE_SYSROOT:-$root/.work/sysroot}
 loader=$sysroot/system/lib/ld-musl-x86_64.so.1
 arch=${HAPSIM_SHIM_ARCH:-x86_64}
 out=${OUT:-$here/out}/$arch
+# P5-C local proxy: compiled against the source headers only for the ABI
+# declarations (IRemoteBroker/RefBase/sptr).  No libc++ type is odr-used, so
+# the object has no std::__n1 references; the shim is linked with -nostdlib++
+# and the few libc++/libutils symbols it needs resolve from the image's
+# already-loaded copy.
+ohos_src=${OHOS_SRC:-/home/frankq/openharmony}
 
 if [ "$arch" != "x86_64" ]; then
     echo "build-shims: only x86_64 is supported by this spike (got '$arch')" >&2
@@ -23,6 +30,10 @@ if [ "$arch" != "x86_64" ]; then
 fi
 if [ ! -x "$clang" ]; then
     echo "build-shims: OHOS clang not found at $clang" >&2
+    exit 2
+fi
+if [ ! -x "$clangxx" ]; then
+    echo "build-shims: OHOS clang++ not found at $clangxx" >&2
     exit 2
 fi
 if [ ! -f "$loader" ]; then
@@ -35,17 +46,43 @@ mkdir -p "$out"
 common="$here/shim_common.c"
 semantics="$here/semantics.c"
 
+# ABI headers for local_sa.cpp.  A missing tree is a hard error: compiling the
+# C++ TU against guessed declarations would be worse than not building it.
+inc_sam="$ohos_src/foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include"
+inc_ipc="$ohos_src/foundation/communication/ipc/interfaces/innerkits/ipc_core/include"
+inc_cutils="$ohos_src/commonlibrary/c_utils/base/include"
+for d in "$inc_sam" "$inc_ipc" "$inc_cutils"; do
+    if [ ! -d "$d" ]; then
+        echo "build-shims: missing OHOS header dir $d (set OHOS_SRC)" >&2
+        exit 2
+    fi
+done
+
 "$clang" -O2 -Wall -Wextra -Werror -fPIC -shared -I"$here" \
     -Wl,-soname,libsamgr_proxy.z.so \
     -Wl,--version-script="$here/surface/samgr_proxy.map" \
     -o "$out/libsamgr_proxy.z.so" \
     "$here/generated/samgr_proxy_stubs.S" "$common" "$here/samgr_proxy.c" -ldl
 
-"$clang" -O2 -Wall -Wextra -Werror -fPIC -shared -I"$here" -pthread \
+# The C++ TU is compiled separately so -nostdlib++ applies only to the final
+# C++-driven link; the C objects are compiled by the C driver (clang++ would
+# otherwise try to parse .c as C++).
+"$clangxx" -O2 -Wall -Wextra -Werror -fPIC -std=c++17 -fno-exceptions -fno-rtti \
+    -I"$here" -I"$inc_sam" -I"$inc_ipc" -I"$inc_cutils" \
+    -c -o "$out/local_sa.o" "$here/local_sa.cpp"
+
+ipc_cflags="-O2 -Wall -Wextra -Werror -fPIC -I$here -pthread"
+"$clang" $ipc_cflags -c -o "$out/ipc_shim_common.o" "$common"
+"$clang" $ipc_cflags -c -o "$out/ipc_semantics.o" "$semantics"
+"$clang" $ipc_cflags -c -o "$out/ipc_single.o" "$here/ipc_single.c"
+"$clang" $ipc_cflags -c -o "$out/ipc_single_stubs.o" "$here/generated/ipc_single_stubs.S"
+
+"$clangxx" -O2 -Wall -Wextra -Werror -fPIC -shared -nostdlib++ -I"$here" -pthread \
     -Wl,-soname,libipc_single.z.so \
     -Wl,--version-script="$here/surface/ipc_single.map" \
     -o "$out/libipc_single.z.so" \
-    "$here/generated/ipc_single_stubs.S" "$common" "$semantics" "$here/ipc_single.c" -ldl
+    "$out/ipc_single_stubs.o" "$out/ipc_shim_common.o" "$out/ipc_semantics.o" \
+    "$out/ipc_single.o" "$out/local_sa.o" -ldl
 
 "$clang" -O2 -Wall -Wextra -Werror -I"$here" -Wl,--dynamic-linker="$loader" \
     -o "$out/p5_probe" "$here/probe/p5_probe.c" -ldl
@@ -55,6 +92,9 @@ semantics="$here/semantics.c"
 
 "$clang" -O2 -Wall -Wextra -Werror -I"$here" -Wl,--dynamic-linker="$loader" \
     -o "$out/p5b_probe" "$here/probe/p5b_probe.c" -ldl
+
+"$clang" -O2 -Wall -Wextra -Werror -I"$here" -Wl,--dynamic-linker="$loader" \
+    -o "$out/p5c_probe" "$here/probe/p5c_probe.c" -ldl
 
 {
     echo "arch=$arch"

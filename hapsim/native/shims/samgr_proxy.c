@@ -27,6 +27,7 @@
 #include "semantics.h"
 #include "shim_common.h"
 
+#include <dlfcn.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -65,7 +66,8 @@ void *hapsim_samgr_client_instance(void)
     return g_client;
 }
 
-/* sptr<ISystemAbilityManager> GetSystemAbilityManager(): empty sret + reason. */
+/* sptr<ISystemAbilityManager> GetSystemAbilityManager(): ask the ipc shim for
+ * the local manager object and hand back a real retained sptr. */
 void hapsim_samgr_client_manager(void *sret, void *self)
     __asm__("_ZN4OHOS26SystemAbilityManagerClient23GetSystemAbilityManagerEv");
 void hapsim_samgr_client_manager(void *sret, void *self)
@@ -73,13 +75,28 @@ void hapsim_samgr_client_manager(void *sret, void *self)
     (void)self;
     hapsim_shim_hit(SAMGR_SONAME,
                     "_ZN4OHOS26SystemAbilityManagerClient23GetSystemAbilityManagerEv", "entry");
+    if (sret == NULL)
+        return;
     memset(sret, 0, sizeof(void *));
-    /* The local SA registry lives in the ipc shim (dispatch is observed there).
-     * A type-safe ISystemAbilityManager proxy needs a real C++ object and is
-     * P5-C; until then a local table cannot make this return non-NULL. */
-    hapsim_shim_log_line(
-        "HAPSIM-SHIM-SA-MANAGER result=null reason=no-proxy-impl "
-        "(local registry observable via the ipc shim dispatch)\n");
+    /* The local objects and their SA registry live in the ipc shim (that is
+     * where dispatch is observed).  Resolve its factory through the global
+     * scope instead of copying state into this shim. */
+    void (*factory)(void *) = (void (*)(void *))dlsym(RTLD_DEFAULT, "hapsim_local_manager_sptr");
+    if (factory == NULL) {
+        hapsim_shim_log_line(
+            "HAPSIM-SHIM-SA-MANAGER result=null reason=local-factory-missing\n");
+        return;
+    }
+    factory(sret);
+    if (*(void **)sret == NULL) {
+        hapsim_shim_log_line("HAPSIM-SHIM-SA-MANAGER result=null reason=local-manager-null\n");
+        return;
+    }
+    char line[160];
+    int n = snprintf(line, sizeof line, "HAPSIM-SHIM-SA-MANAGER result=local object=%p\n",
+                     *(void **)sret);
+    if (n > 0 && (size_t)n < sizeof line)
+        hapsim_shim_log_line(line);
 }
 
 /* StatusChangeStub::StatusChangeStub() */
