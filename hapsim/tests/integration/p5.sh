@@ -519,9 +519,10 @@ grep -q 'HAPSIM-SHIM-FAIL .*reason=real-unavailable' "$tmp/i.err" \
 grep -q '^HAPSIM-SHIM-REAL-FAIL soname=libipc_single.z.so symbol=' "$status" \
     || fail "the status file has no REAL-FAIL line"
 
-echo "== I2. an unwritable/odd status destination fails closed without crashing"
-# A directory where the status file belongs: open() fails and the reason is
-# logged; the probe still completes.
+echo "== I2. an unopenable status destination hard-exits 3 (never a silent success)"
+# A directory where the status file belongs: open() fails, the reason is
+# logged, and the shim must _exit(3) rather than continue with a status channel
+# that cannot record the failure.  The probe never reaches its own success line.
 status_dir=$tmp/status-dir
 mkdir -p "$status_dir"
 set +e
@@ -531,9 +532,12 @@ set +e
       "$loader" "$tmp/p5b_probe" ) >"$tmp/i2.out" 2>"$tmp/i2.err"
 code=$?
 set -e
-[ "$code" -eq 0 ] || { tail -30 "$tmp/i2.err"; fail "directory-status probe exited $code"; }
+[ "$code" -eq 3 ] || { tail -30 "$tmp/i2.err"; fail "directory-status probe exited $code, expected 3"; }
 grep -q 'HAPSIM-SHIM-FAIL reason=status-open-failed' "$tmp/i2.err" \
     || fail "a directory status path was not reported as status-open-failed"
+if grep -q 'P5B-PROBE-OK' "$tmp/i2.out" "$tmp/i2.err"; then
+    fail "the probe reported success with an unopenable status channel"
+fi
 
 # An unwritable destination (non-root only: root ignores the mode bits).
 if [ "$(id -u)" -ne 0 ]; then
@@ -548,11 +552,42 @@ if [ "$(id -u)" -ne 0 ]; then
     code=$?
     set -e
     chmod 700 "$ro_dir"
-    [ "$code" -eq 0 ] || { tail -30 "$tmp/i3.err"; fail "unwritable-status probe exited $code"; }
+    [ "$code" -eq 3 ] || { tail -30 "$tmp/i3.err"; fail "unwritable-status probe exited $code, expected 3"; }
     grep -q 'HAPSIM-SHIM-FAIL reason=status-open-failed' "$tmp/i3.err" \
         || fail "an unwritable status path was not reported as status-open-failed"
 else
     echo "p5: skipping I3 unwritable-status check as root"
+fi
+
+echo "== I4. open succeeds but write fails (RLIMIT_FSIZE) hard-exits 3, file stays empty"
+# The only way to distinguish "no failure" from "could not write the failure":
+# the launcher pre-creates an empty file, the shim opens it, then write(2)
+# fails with EFBIG.  SIGXFSZ is ignored so the probe reaches the shim's own
+# _exit(3) instead of dying by signal.  Both streams go to a pipe (not a
+# regular file) because RLIMIT_FSIZE applies to redirected files too.
+write_status=$tmp/write-fail.status
+: >"$write_status"
+set +e
+i4_out=$(
+  unset LD_LIBRARY_PATH
+  HAPSIM_SHIM_STATUS="$write_status" HAPSIM_SHIM_LOG="$tmp/g4-shim.log" \
+  LD_LIBRARY_PATH="$shim_dir:$sysroot/system/lib64" \
+  python3 -I -c '
+import os, resource, signal, sys
+resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+os.execve(sys.argv[1], sys.argv[1:], os.environ)
+' "$loader" "$tmp/p5b_probe" 2>&1 )
+code=$?
+set -e
+printf '%s\n' "$i4_out" >"$tmp/i4.err"
+[ "$code" -eq 3 ] || { tail -30 "$tmp/i4.err"; fail "write-failure probe exited $code, expected 3"; }
+grep -q 'HAPSIM-SHIM-FAIL reason=status-write-failed' "$tmp/i4.err" \
+    || fail "a failed status write was not reported as status-write-failed"
+[ -f "$write_status" ] || fail "the status file disappeared"
+[ ! -s "$write_status" ] || fail "the status write reported failure but left bytes in the file"
+if grep -q 'P5B-PROBE-OK' "$tmp/i4.err"; then
+    fail "the probe reported success although the status write failed"
 fi
 
 echo "== J. a real shim forward failure in this process → engine reason=symbols / exit 3"

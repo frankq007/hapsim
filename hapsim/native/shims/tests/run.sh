@@ -16,9 +16,23 @@ mkdir -p "$out"
 # -Wno-format-truncation: glibc sees PATH_MAX-sized buffers feeding a smaller
 # field in shim_common.c; the shims themselves build against musl, where this
 # diagnostic does not fire.  It is unrelated to the semantics under test.
+#
+# ipc_single.c is linked in as well: it is portable C apart from the mangled
+# export names, so the host test can call the hand-written Broker/Append wrappers
+# and pin their *wiring* (record only on a successful real Register, remove on
+# Unregister, false on a failed local merge).  The fake libraries below stand in
+# for the real libipc_single.z.so / libutils.z.so and are reached through the
+# same resolver + LD_LIBRARY_PATH path the shim uses on the image.
 "$cc" -std=c11 -O2 -Wall -Wextra -Werror -Wno-format-truncation -pthread \
     -I"$shims" \
     -o "$out/semantics_test" "$shims/semantics.c" "$shims/shim_common.c" \
-    "$here/semantics_test.c" -ldl
+    "$shims/ipc_single.c" "$here/semantics_test.c" -ldl
 
-"$out/semantics_test"
+fake=$out/fake-lib
+mkdir -p "$fake"
+"$cc" -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared \
+    -Wl,-soname,libipc_single.z.so -o "$fake/libipc_single.z.so" "$here/fake_ipc.c"
+"$cc" -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared \
+    -Wl,-soname,libutils.z.so -o "$fake/libutils.z.so" "$here/fake_utils.c"
+
+LD_LIBRARY_PATH="$fake" "$out/semantics_test"

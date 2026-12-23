@@ -106,7 +106,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 | HAP 预检（P4-A）：`zip` crate（central directory + DEFLATE），取 `module.json`/`config.json`，`hap_meta::validate_metadata` 已接线；同时提取 `app.versionName`/`versionCode` 与 abilities 列表（不改变既有文本/JSON 字段） | 已实现；预检本身不安装、不写 data root、不 exec、不校验签名 | `cargo test`（`hapsim-hap` 单测）+ `p4.sh`（32 个 fixture：两种压缩、FA/stage、缺条目、坏元数据、zip-slip/绝对路径/符号链接、空名/NUL/反斜杠/盘符、EOCD 少报条目、cd_size 缩短隐藏条目、前置字节（相对 cd_offset）、条目数超限、实际遍历超 4 MiB 而 cd_size 谎报、超大/zip-bomb/声明总量超限、非 ZIP、加密、bundle 不一致，以及 P4-B 的 installable-v1/v2、version-missing/version-invalid） |
 | HAP 安装（P4-B 第 1 轮）：真实 `run --hap` 在实例锁内预检 → 安装 → 写 launcher.conf → exec；`<data-root>/data/bundles/<bundle>/<version>/` 含解压树 + `bundle.json`（0600）+ `base.hap`（0600）；同版本重装幂等、不同版本共存；失败时回滚，正常成功与本机可复现的失败都不留 `.tmp-*`/`.old-*`；若新版本已激活但删除上一版本树失败，返回 `install-atomic`、错误文本给出残留 `.old-*` 路径，新版本保持 active 且不打印 `HAPSIM-BUNDLE-INSTALLED`；锁被占用时 `install-locked` | 已实现；P4-B 第 2 轮的 bootstrap 入口已接线（见上行）；AppRunner、签名校验仍未实现 | `cargo test`（`hapsim-install` 单测：树/权限/manifest/SHA-256/幂等/共存/失败原子性）+ `p4.sh`（安装树/0600/0700/bundle.json 字段/base.hap 摘要/engine 标记、--json 单文档、幂等、共存、install-locked、版本拒绝零写、0555 失败后旧版本完好；root 跳过打印 `HAPSIM-P4B-ATOMIC-SKIPPED reason=root`） |
 | AbilityRuntime / ArkUI / 首帧 / dump-views / 输入 | 未实现（P5–P8）；只有 P0.6 的离屏绘制 spike 证据 | `spikes/p06/` |
-| native `libsamgr_proxy` / `libipc_single` 同 SONAME shim | **P5-B 语义已实现**（2026-12-23）：纯 buffer 的 MessageParcel 方法透明转发真实库（Append 同时合并本地句柄表）；remote object/fd/Ashmem 用本地世代句柄表（不伪造内核对象）；`IPCObjectStub` 分发返回受控负 errno；BrokerRegistration 转发真实注册表、仅成功时记本地索引且 Unregister 删除；身份 token 稳定可复现；`CheckInputSysAbilityId` 按真实范围；`GetSystemAbilityManager` 仍返回 NULL 并打日志（类型安全代理留 P5-C）；未列出的导出不提供 | `tests/integration/p5.sh`（A/B/A2–A4/C/D/E1–E2 保持绿，新增 G/H1–H3/I/I2/J/J2–J7：真实镜像下的 parcel/句柄/fd/Append/分发/身份/SA 边界、trace 三态与 0600、坏真实库状态写入与 0600、同进程 engine→`reason=symbols`/exit 3、同实例/`--fresh` 重跑成功、engine 读坏状态 fail-closed） |
+| native `libsamgr_proxy` / `libipc_single` 同 SONAME shim | **P5-B 语义已实现**（2026-12-23）：纯 buffer 的 MessageParcel 方法透明转发真实库（Append 同时合并本地句柄表）；remote object/fd/Ashmem 用本地世代句柄表（不伪造内核对象）；`IPCObjectStub` 分发返回受控负 errno；BrokerRegistration 转发真实注册表、仅成功时记本地索引且 Unregister 删除；身份 token 稳定可复现；`CheckInputSysAbilityId` 按真实范围；`GetSystemAbilityManager` 仍返回 NULL 并打日志（类型安全代理留 P5-C）；未列出的导出不提供 | `tests/integration/p5.sh`（A/B/A2–A4/C/D/E1–E2 保持绿，新增 G/H1–H3/I/I2/I4/J/J2–J7：真实镜像下的 parcel/句柄/fd/Append/分发/身份/SA 边界、trace 三态与 0600、坏真实库状态写入与 0600、不可写/写失败通道硬退出 3（`RLIMIT_FSIZE=0`+忽略 `SIGXFSZ` 时文件保持空）、同进程 engine→`reason=symbols`/exit 3、同实例/`--fresh` 重跑成功、engine 读坏状态 fail-closed） |
 | CLI 并发拒绝 | 已实现：写 conf 前用非阻塞 `flock` 探测并持有 `.lock` 整个写路径（不看 `control.sock`）；`--fresh` 的删除在 engine 持锁后执行，`p1.sh` 用外部 `flock` 验证不会删除活实例的数据 | 见下 |
 | `--desktop-notifications`、`--deny-permissions` 等其余列出的选项 | 未接受（unknown option → exit 2） | — |
 
@@ -777,9 +777,16 @@ fallback** 真正生效（launch 用它作基底再前置 shim）；调用方已
     `<instance>/hapsim-shim-status` 的 `HAPSIM-SHIM-REAL-FAIL` 行，engine
     在 READY 之前把它映射为 `reason=symbols` / exit 3。launch 在持有实例锁
     时于 spawn 前删除上一轮状态并预创建空 0600 文件；engine 用
-    `O_NOFOLLOW`+`S_ISREG` 读取，区分“不存在”与“读不了/非常规文件（失败）”。
+    `O_NOFOLLOW`+`S_ISREG` 读取，注入态下“不存在（含被删除）”=无失败，
+    “存在但读不了/非常规文件/非标记内容”=失败。shim 若**无法写状态**
+    （open/fstat/chmod/write 任一失败）则记 `HAPSIM-SHIM-FAIL` 后
+    `_exit(3)`，不让空的预创建文件冒充成功（不打印 READY/BOOTSTRAP-OK）。
+    CLI 的 `prepare_shim_status` 遇到目录 status 是 **launch 配置错误**
+    （不是 engine 的 `symbols`）；`p5.sh` J4–J7 是**直接给 engine** 的场景。
   - `Append` 复制真实字节后同时合并本地句柄表（对象多一个 owner 引用、fd
-    复制），源 parcel 先析构，目标仍可读。
+    复制），源 parcel 先析构，目标仍可读。合并失败（表满/fd dup 失败/
+    未注册源 parcel）时 wrapper 返回 false；此时**真实 raw buffer 可能已
+    追加**、只是本地表未合并，后续读 handle 会失败。
   - `Write/ReadRemoteObject`、`Write/ReadFileDescriptor`、
     `Write/ReadAshmem`、`ContainFileDescriptors` 用本地表：对象是
     `RefBase*` 引用的句柄（put 时 retain，parcel 析构释放）、fd 用
@@ -791,7 +798,9 @@ fallback** 真正生效（launch 用它作基底再前置 shim）；调用方已
   - BrokerRegistration 的 `Get/Register/Unregister/NewInstance` 转发真实
     注册表（保证行为正确），仅当真实 `Register` 成功时才记录本地
     name→delegator 索引，`Unregister` 删除同名字项；`Get` 在真实库不可用时
-    返回 NULL（不伪造单例）。日志
+    返回 NULL（不伪造单例），**调用方不得解引用**（否则会在 engine 读
+    status 前 SIGSEGV，失去 `symbols`/exit 3），探针在 real=0 时显式断言
+    NULL。日志
     `HAPSIM-SHIM-BROKER-REGISTER name=... index=N result=N count=N`。
   - 身份：pid/uid 取真实值；token 是固定规则
     `0x48415053_00000000 | uid`（高 32 位 "HAPS" 标记），可复现、非随机。

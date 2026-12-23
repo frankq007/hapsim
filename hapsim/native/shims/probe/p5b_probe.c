@@ -501,10 +501,16 @@ static void identity_checks(void)
 static void broker_check(void)
 {
     fn_get get = (fn_get)need(SYM_BROKER_GET);
+    /* Only compare the pointer: the shim returns NULL (never a fabricated
+     * singleton) when the real registry is unreachable, and a caller that
+     * dereferences it would SIGSEGV before the engine reads the fatal status.
+     * The probe therefore asserts the NULL contract without touching it. */
     void *instance = get();
     say("P5B-BROKER instance=%d\n", instance != NULL);
     if (g_real)
         check(instance != NULL, "BrokerRegistration::Get returned NULL");
+    else
+        check(instance == NULL, "a missing real registry returned a fabricated instance");
 }
 
 static void report_trace_file(void)

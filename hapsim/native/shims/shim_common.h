@@ -58,7 +58,12 @@ int hapsim_shim_ref_available(void);
 /* Record a fatal forward failure: a forwarded entry could not reach the real
  * implementation.  Writes a machine-readable status line to
  * $HAPSIM_SHIM_STATUS (launcher-provided, per instance) and logs the reason.
- * Control flow is unchanged; the caller still returns its controlled error. */
+ * If that channel cannot be written (open/fstat/chmod/write fails), the process
+ * hard-exits with status 3 instead of letting an empty pre-created file look
+ * like success; the engine then never prints READY/BOOTSTRAP-OK.  A *missing*
+ * HAPSIM_SHIM_STATUS is treated as "no channel" (standalone use): it is logged
+ * and the caller still returns its controlled error.  On a successful status
+ * write the caller returns its controlled error as before. */
 void hapsim_shim_fatal(const char *soname, const char *symbol, const char *detail);
 
 #endif

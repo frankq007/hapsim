@@ -161,9 +161,18 @@ int hapsim_mp_append(void *self, void *other)
     /* The real Append copied the raw buffer, including any local handle blobs.
      * Merge the local ownership so the destination can actually read them:
      * objects take one more reference, fds are duplicated.  Neither parcel is
-     * invalidated by the other's destruction afterwards. */
-    if (ok)
-        (void)hapsim_parcel_append(self, other);
+     * invalidated by the other's destruction afterwards.
+     *
+     * A failed merge (table full, fd dup failure, unregistered parcel) must not
+     * be reported as success: the raw bytes are already in the destination but
+     * its local table lacks the handles, so a later ReadRemoteObject/
+     * ReadFileDescriptor would fail.  Return false and leave the partial
+     * merge for the destination's destructor to release (documented in
+     * native/shims/README.md and DESIGN §7.3.2). */
+    if (ok) {
+        if (hapsim_parcel_append(self, other) != HAPSIM_IPC_OK)
+            return 0;
+    }
     return ok;
 }
 

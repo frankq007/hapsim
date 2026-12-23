@@ -325,6 +325,25 @@ int hapsim_shim_ref_dec(void *refs, const void *owner)
  * later call would just churn. */
 static int g_fatal_written;
 
+/* The status channel could not record a process-level failure.  A pre-created
+ * empty status file cannot tell "no failure" from "failure but the write did
+ * not land", so the process must not continue as if the failure never happened.
+ * Log the reason (stderr and the per-instance log) and hard-exit with the
+ * engine's `symbols` code (3).  `_exit` is deliberate: the engine's atexit
+ * status writer never runs, so no READY/BOOTSTRAP-OK line can appear.  This is
+ * the last resort for open/fstat/chmod/write failures; a missing
+ * HAPSIM_SHIM_STATUS is *no channel* (also no failure for the engine) and is
+ * handled by logging only, matching the documented absent-is-no-failure rule. */
+static void status_unrecordable(const char *reason) __attribute__((noreturn));
+static void status_unrecordable(const char *reason)
+{
+    char line[160];
+    int n = snprintf(line, sizeof line, "HAPSIM-SHIM-FAIL reason=%s\n", reason);
+    if (n > 0 && (size_t)n < sizeof line)
+        shim_write_line(line);
+    _exit(3);
+}
+
 void hapsim_shim_fatal(const char *soname, const char *symbol, const char *detail)
 {
     char line[512];
@@ -348,22 +367,18 @@ void hapsim_shim_fatal(const char *soname, const char *symbol, const char *detai
     }
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK,
                   0600);
-    if (fd < 0) {
-        shim_write_line("HAPSIM-SHIM-FAIL reason=status-open-failed\n");
-        return;
-    }
+    if (fd < 0)
+        status_unrecordable("status-open-failed");
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-        shim_write_line("HAPSIM-SHIM-FAIL reason=status-not-regular\n");
         close(fd);
-        return;
+        status_unrecordable("status-not-regular");
     }
     /* An existing 0644 file keeps its mode through O_TRUNC; the documented
      * 0600 is enforced here and a failure refuses the write. */
     if (fchmod(fd, 0600) != 0) {
-        shim_write_line("HAPSIM-SHIM-FAIL reason=status-chmod-failed\n");
         close(fd);
-        return;
+        status_unrecordable("status-chmod-failed");
     }
     char status[512];
     int m = snprintf(status, sizeof status,
@@ -375,9 +390,7 @@ void hapsim_shim_fatal(const char *soname, const char *symbol, const char *detai
         wrote = w == (ssize_t)m;
     }
     close(fd);
-    if (!wrote) {
-        shim_write_line("HAPSIM-SHIM-FAIL reason=status-write-failed\n");
-        return;
-    }
+    if (!wrote)
+        status_unrecordable("status-write-failed");
     __atomic_store_n(&g_fatal_written, 1, __ATOMIC_RELAXED);
 }

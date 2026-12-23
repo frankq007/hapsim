@@ -1283,7 +1283,12 @@ hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
   `IncStrongRef`。**Append 携带本地句柄表**：真实 Append 复制原始字节后，
   语义核心把源 parcel 的对象/fd 所有权合并进目标（对象 `owners` 计数、每个
   parcel 各 retain/release 一次；fd 按全局唯一 id 复制），因此目标可读、
-  源先析构也不失效。fd id 因此是进程全局而非 parcel 内序号。
+  源先析构也不失效。fd id 因此是进程全局而非 parcel 内序号。合并可能
+  失败（目标表满 `-ENOMEM(-12)`、fd dup 失败/源 parcel 未注册返回
+  `-EINVAL/-EBADF`）；wrapper 此时返回 **false(0)**，但必须说明**真实
+  Append 已把 raw buffer 复制进目标**，只有本地句柄表没合并——调用方不能
+  假设失败后目标字节流未变，后续 `ReadRemoteObject`/`ReadFileDescriptor`
+  会读不到对应 handle；已合并的部分由目标 parcel 析构时释放。
   **不伪造 binder/ashmem 内核对象**：没有 wire，句柄只在本进程内有意义。
 - **分发**：`IPCObjectStub::{SendRequest,OnRemoteRequest,ProcessProto}`
   按 stub 指针查本地 SA 注册表，返回 `-EINVAL(-22)`（data/reply 为 NULL
@@ -1300,8 +1305,13 @@ hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
   `HAPSIM-SHIM-BROKER-REGISTER name=... index=N result=N count=N`。本地项
   只在真实 `Register` 返回成功时记录，`Unregister` 删除同名字项；`Get`
   在真实库不可用时返回 NULL（并已写 fatal 状态），不返回伪造单例。
-  线程安全：真实调用点都在启动期单线程静态初始化，本地表用一把
-  `pthread_mutex` 保护读写；若将来多线程注册，只需保持该锁。
+  **调用方约束**：`Get` 返回 NULL 时调用方**不得解引用**；真实 framework
+  若在失败路径上解引用 `BrokerRegistration::Get()`，会在 engine 读 status
+  之前 SIGSEGV，失去 `symbols`/exit 3 的可见失败。P5 探针在 real=0 时显式
+  断言 NULL 且只比较指针（不 deref）；P5-C 的 framework 路径需要在使用前
+  判空并走服务不可用分支。线程安全：真实调用点都在启动期单线程静态
+  初始化，本地表用一把 `pthread_mutex` 保护读写；若将来多线程注册，只需
+  保持该锁。
 - **身份**：pid/uid 取真实值；token 固定规则
   `0x48415053_00000000 | uid`（高 32 位 "HAPS" 标记），同一 uid 每次
   运行相同，非随机。gid/sid 等其它字段仍走空字符串/零值受控结果。
@@ -1309,23 +1319,35 @@ hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
   `hapsim_shim_fatal` 写 `$HAPSIM_SHIM_STATUS`（实例目录下的
   `hapsim-shim-status`，`O_TRUNC|O_NOFOLLOW|O_NONBLOCK`、`fchmod(0600)`、
   `S_ISREG` 校验）：`HAPSIM-SHIM-REAL-FAIL soname=... symbol=...
-  reason=real-unavailable`。只有**成功写入**后才置“已写”标志；open/写失败
-  记 `status-open-failed`/`status-write-failed`，后续调用仍可重试，不会把
-  fail-closed 反转成成功。
+  reason=real-unavailable`。只有**成功写入**后才置“已写”标志；**open/
+  fstat/chmod/write 任一失败都不允许继续当成功**：记
+  `status-open-failed`/`status-not-regular`/`status-chmod-failed`/
+  `status-write-failed` 后 `_exit(3)`（engine 进程退出码 3；atexit 状态行
+  不再运行，所以不会打印 READY/`HAPSIM-BOOTSTRAP-OK`）。预创建的空文件
+  无法区分“没有失败”和“失败但写不进去”，硬退出是这条通道的最后兜底：
+  任何“写不进去”都以 exit 3 结束，而不是 exit 0。`HAPSIM_SHIM_STATUS`
+  未设置属于“没有通道”（独立/手工加载），只记 `status-path-unset` 并让
+  调用方返回受控错误；launch 注入时一定设置它。
   launch 在**持有实例锁、写完 conf、spawn 之前**删除上一轮的状态文件（off
   模式也删残留），注入 shim 时再预创建空 0600 并可写文件；engine 用
   `open(O_NOFOLLOW)`+`fstat(S_ISREG)` 读取（不再 `fopen`），区分“不存在”
-  与“存在但读不了/不是常规文件”：前者视为无失败，后者本身即
-  `reason=symbols`、exit 3。状态通道只在 launch 注入了 shim
+  与“存在但读不了/不是常规文件/内容不是我们的标记”：**注入态下不存在
+  （含被外部删除）视为无失败**，后者本身即 `reason=symbols`、exit 3。
+  状态通道只在 launch 注入了 shim
   （`HAPSIM_SHIM_DIR` 存在）时生效，单独设置 `HAPSIM_SHIM_STATUS` 不足以
   强制造失败。该 `HAPSIM_SHIM_*` 通道是 engine 与 shim 的**内部契约**，
   不是用户接口。命中状态时 stderr 同时保留 bootstrap 原 reason，不再静默
   覆盖。off 模式删除该变量、不创建文件，输出不变。
-  `p5.sh` I/I2 直接在没有真实库的 `LD_LIBRARY_PATH` 下验证 shim 写文件
-  （0600，目录/不可写目标只记日志不崩溃）；J 在**同一进程内**让 shim 真实
-  写状态、engine 真实读并映射 `symbols`/exit 3；J2/J3 验证同实例重跑与
-  `--fresh` 后重跑成功；J4–J7 直接给 engine 目录/符号链接/不可读状态，
-  要求 exit 3，且无 `HAPSIM_SHIM_DIR` 时忽略该文件。
+  `p5.sh` I/I2/I4 直接在没有真实库的 `LD_LIBRARY_PATH` 下验证 shim 写文件
+  （0600）；目录/不可写目录使 open 失败、`RLIMIT_FSIZE=0`+忽略 `SIGXFSZ`
+  使 open 成功而 write 失败且文件保持为空——两者都必须硬退出 3。J 在
+  **同一进程内**让 shim 真实写状态、engine 真实读并映射 `symbols`/exit 3；
+  J2/J3 验证同实例重跑与 `--fresh` 后重跑成功。J4–J7 是**直接给 engine**
+  的场景（不经过 CLI）：目录/符号链接/不可读状态→exit 3，无
+  `HAPSIM_SHIM_DIR` 时忽略该文件。CLI 的 `prepare_shim_status` 遇到目录
+  status 时按**配置错误**拒绝启动（`hapsim-launch` config error），这是
+  launch 配置失败而非 engine 的 `symbols` 失败；两者行为不同、各自由本层
+  负责。
 - **SA trace（P5-A 遗留 4b）**：`--trace-sa[=off|all|saId=N|<file>]`
   由 plan/launch/run 传递为 `HAPSIM_TRACE_SA`/`HAPSIM_TRACE_SA_FILE`；
   命中的分发写 `HAPSIM-SA-TRACE saId=... saName=... command=...
@@ -1343,14 +1365,19 @@ hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
   真实 C++ vtable/RefBase 对象，留 P5-C）；`BrokerRegistration::Register`
   的真实 `std::function` 只转发不复制（避免在 C 里管理 C++ 可调用对象）；
   句柄表不跨进程。
-- **测试**：宿主 `native/shims/tests/run.sh`（154 checks：生命周期、
+- **测试**：宿主 `native/shims/tests/run.sh`（182 checks：生命周期、
   世代/伪造/越界/double-release、fd dup、Append 表合并（源释放后目标仍可读、
-  双析构各释放一次）、Broker 失败不记录/Unregister 删除、SA id 范围、
-  注册表、分发错误码、身份稳定性、trace 过滤/0600/open 失败日志、
-  状态通道失败不粘滞（坏路径后可重试）、预置 0644→0600）；镜像
+  双析构各释放一次）+ 合并失败（表满 `-ENOMEM`、fork 内 `RLIMIT_NOFILE`
+  使 fd dup 失败，均无部分合并/泄漏）+ wrapper 合并失败返回 false、
+  Broker 失败不记录/Unregister 删除（含链接进 host 测试的 `ipc_single.c`
+  真实接线 + fake real 库）、SA id 范围、注册表、分发错误码、身份稳定性、
+  trace 过滤/0600/open 失败日志、状态通道可写时 0644→0600 且写失败/坏路径
+  `_exit(3)`（fork 子进程 + `RLIMIT_FSIZE=0` 忽略 `SIGXFSZ`，文件保持空）、
+  缺省通道只记录不退出）；镜像
   `p5.sh` 新增 G（parcel/句柄/fd/Append/分发/身份/broker/SA id 边界）、
-  H1–H3（trace 三态与预置 0644→0600）、I/I2（坏真实库状态文件、0600、
-  目录/不可写目标）、J（同进程 shim 写→engine `symbols`/exit 3）、
+  H1–H3（trace 三态与预置 0644→0600）、I/I2/I4（坏真实库状态文件、0600、
+  目录/不可写目录→硬退出 3、open 成功 write 失败→硬退出 3 且文件为空）、
+  J（同进程 shim 写→engine `symbols`/exit 3）、
   J2/J3（同实例与 `--fresh` 重跑成功）、J4–J7（engine 读目录/符号链接/
   不可读状态→exit 3，无 shim 注入时忽略），原 A/A2/B/A3/A4/C/D/E1/E2 保持绿。
 

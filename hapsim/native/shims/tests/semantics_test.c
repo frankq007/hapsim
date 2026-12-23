@@ -16,11 +16,23 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+/* Hand-written wrappers in ipc_single.c (linked into this test).  Their C
+ * identifiers are translation-unit local because the definitions carry the
+ * mangled ABI names, so reference the exported symbols directly. */
+int broker_register(void *self, const void *descriptor, const void *creator, const void *object)
+    __asm__("_ZN4OHOS18BrokerRegistration8RegisterERKNSt3__h12basic_stringIDsNS1_11char_traitsIDsEENS1_9allocatorIDsEEEERKNS1_8functionIFNS_4sptrINS_13IRemoteBrokerEEERKNSB_INS_13IRemoteObjectEEEEEEPKNS_19BrokerDelegatorBaseE");
+void broker_unregister(void *self, const void *descriptor)
+    __asm__("_ZN4OHOS18BrokerRegistration10UnregisterERKNSt3__h12basic_stringIDsNS1_11char_traitsIDsEENS1_9allocatorIDsEEEE");
+int mp_append(void *self, void *other) __asm__("_ZN4OHOS13MessageParcel6AppendERS0_");
 
 static int g_failures;
 static int g_checks;
@@ -248,6 +260,122 @@ static void test_parcel_append(void)
     CHECK_EQ(hapsim_parcel_append(NULL, &src), HAPSIM_IPC_ERR_INVALID_PARCEL);
 }
 
+/* The merge side of Append can fail after the real bytes were already copied.
+ * Pin the two device cases the wrapper now turns into a false result: a table
+ * that would overflow, and an fd dup that fails. */
+static void test_parcel_append_failure(void)
+{
+    int src, dst;
+    CHECK_EQ(hapsim_parcel_register(&src), HAPSIM_IPC_OK);
+    CHECK_EQ(hapsim_parcel_register(&dst), HAPSIM_IPC_OK);
+
+    /* Destination holds one object, source holds the per-parcel maximum: the
+     * capacity precheck rejects the whole merge, so nothing is duplicated. */
+    int own = 0x41;
+    uint64_t own_id = 0;
+    CHECK_EQ(hapsim_handle_put(&dst, &own, HAPSIM_HANDLE_REMOTE, &own_id), HAPSIM_IPC_OK);
+    int filled = 1;
+    for (int i = 0; i < 1024; i++) { /* OBJ_PER_PARCEL_MAX */
+        int ref = i;
+        uint64_t id = 0;
+        if (hapsim_handle_put(&src, &ref, HAPSIM_HANDLE_REMOTE, &id) != HAPSIM_IPC_OK) {
+            filled = 0;
+            break;
+        }
+    }
+    CHECK_EQ(filled, 1);
+    int retains_before = g_retains;
+    CHECK_EQ(hapsim_parcel_append(&dst, &src), HAPSIM_IPC_ERR_FULL);
+    CHECK_EQ(g_retains - retains_before, 0); /* no partial merge, no leak */
+    CHECK_EQ(hapsim_handle_live(own_id, HAPSIM_HANDLE_REMOTE), 1);
+
+    hapsim_parcel_release(&src);
+    hapsim_parcel_release(&dst);
+
+    /* fd dup failure: the object half merges, the fd half fails.  Run in a
+     * child because it lowers RLIMIT_NOFILE for the whole process. */
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        int cs, cd;
+        (void)hapsim_parcel_register(&cs);
+        (void)hapsim_parcel_register(&cd);
+        int fds[2];
+        if (pipe(fds) != 0)
+            _exit(20);
+        uint64_t fid = 0;
+        if (hapsim_fd_put(&cs, fds[0], &fid) != HAPSIM_IPC_OK)
+            _exit(21);
+        struct rlimit rl;
+        if (getrlimit(RLIMIT_NOFILE, &rl) != 0)
+            _exit(22);
+        rl.rlim_cur = 3; /* stdin/stdout/stderr fill the table: dup must fail */
+        if (setrlimit(RLIMIT_NOFILE, &rl) != 0)
+            _exit(23);
+        int rc = hapsim_parcel_append(&cd, &cs);
+        _exit(rc == HAPSIM_IPC_ERR_INVALID_HANDLE ? 0 : 24);
+    }
+    int status = 0;
+    CHECK(waitpid(pid, &status, 0) == pid);
+    CHECK(WIFEXITED(status));
+    CHECK_EQ(WEXITSTATUS(status), 0);
+}
+
+/* The wrapper must report failure when the local merge fails, even though the
+ * (faked) real Append returned success and the bytes are already in the target. */
+static void test_append_wrapper_failure(void)
+{
+    int dst, empty;
+    CHECK_EQ(hapsim_parcel_register(&dst), HAPSIM_IPC_OK);
+    /* An unregistered source cannot be merged; the wrapper must return 0. */
+    CHECK_EQ(mp_append(&dst, &empty), 0);
+
+    /* A registered empty source merges trivially and the wrapper returns the
+     * real Append result (1 from the fake library). */
+    CHECK_EQ(hapsim_parcel_register(&empty), HAPSIM_IPC_OK);
+    CHECK_EQ(mp_append(&dst, &empty), 1);
+    hapsim_parcel_release(&dst);
+    hapsim_parcel_release(&empty);
+}
+
+/* Build a libc++ short basic_string<char16_t> (size in byte 0 >> 1, data at
+ * offset 2) exactly as ipc_single.c parses it. */
+static void build_u16_short(unsigned char out[24], const char *ascii)
+{
+    size_t n = strlen(ascii);
+    if (n > 11)
+        n = 11;
+    memset(out, 0, 24);
+    out[0] = (unsigned char)(n << 1);
+    uint16_t *data = (uint16_t *)(void *)(out + 2);
+    for (size_t i = 0; i < n; i++)
+        data[i] = (uint16_t)(unsigned char)ascii[i];
+}
+
+/* Exercise the real call sites in ipc_single.c against the fake real registry:
+ * a failed Register is not recorded, Unregister removes the local row. */
+static void test_broker_wiring(void)
+{
+    unsigned char ok_desc[24];
+    unsigned char fail_desc[24];
+    build_u16_short(ok_desc, "host.ok");
+    build_u16_short(fail_desc, "host.fail");
+    CHECK_EQ(hapsim_broker_contains("host.ok"), 0);
+
+    CHECK_EQ(broker_register(NULL, ok_desc, (void *)0x1, (void *)0x2), 1);
+    CHECK_EQ(hapsim_broker_contains("host.ok"), 1);
+
+    /* The fake real Register rejects the sentinel object; the wrapper must not
+     * add it to the local index. */
+    CHECK_EQ(broker_register(NULL, fail_desc, (void *)0x1,
+                                    (const void *)(uintptr_t)0xdeadbeefu),
+             0);
+    CHECK_EQ(hapsim_broker_contains("host.fail"), 0);
+
+    broker_unregister(NULL, ok_desc);
+    CHECK_EQ(hapsim_broker_contains("host.ok"), 0);
+}
+
 static void test_broker_index(void)
 {
     size_t base_obs = hapsim_broker_count();
@@ -434,11 +562,60 @@ static void test_dispatch_trace_line(void)
 }
 
 /* The status channel is the only signal that a forwarded entry never reached
- * the real library.  A failed attempt must stay retryable: the previous
- * implementation marked the channel done before the write, so one unusable
- * path (here: a directory) turned every later failure into a silent success.
- * Also pin the documented 0600 mode even under umask 000. */
-static void test_fatal_status_channel(void)
+ * the real library.  When it cannot record the failure (open/fstat/chmod/write
+ * fails) the shim must not let the launcher's pre-created empty file pass as
+ * "no failure": it logs and _exit(3).  Both cases run in a child so the test
+ * process survives the hard exit. */
+static int child_status(const char *path, int fsize_zero)
+{
+    setenv("HAPSIM_SHIM_STATUS", path, 1);
+    unsetenv("HAPSIM_SHIM_LOG");
+    if (fsize_zero) {
+        /* open() succeeds, write(2) fails with EFBIG, and SIGXFSZ is ignored so
+         * the shim's own _exit(3) is what the parent observes. */
+        struct rlimit rl = {0, 0};
+        if (setrlimit(RLIMIT_FSIZE, &rl) != 0)
+            _exit(90);
+        signal(SIGXFSZ, SIG_IGN);
+    }
+    hapsim_shim_fatal("libipc_single.z.so", "_ZN4OHOS18BrokerRegistration3GetEv", "test");
+    _exit(0); /* unreachable: every unrecordable path exits 3 */
+}
+
+/* Fork, give the child a pipe on stderr (so a failed file write cannot also
+ * swallow the diagnostic), and return its exit status plus what it logged. */
+static int run_status_child(const char *path, int fsize_zero, char *log, size_t log_size)
+{
+    int fds[2];
+    if (log_size == 0 || pipe(fds) != 0)
+        return -1;
+    log[0] = '\0';
+    pid_t pid = fork();
+    if (pid < 0)
+        return -1;
+    if (pid == 0) {
+        close(fds[0]);
+        dup2(fds[1], STDERR_FILENO);
+        close(fds[1]);
+        child_status(path, fsize_zero);
+    }
+    close(fds[1]);
+    size_t used = 0;
+    while (used + 1 < log_size) {
+        ssize_t n = read(fds[0], log + used, log_size - 1 - used);
+        if (n <= 0)
+            break;
+        used += (size_t)n;
+    }
+    log[used] = '\0';
+    close(fds[0]);
+    int status = 0;
+    if (waitpid(pid, &status, 0) != pid)
+        return -1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+static void test_fatal_unrecordable(void)
 {
     char tmpl[] = "/tmp/hapsim-status-XXXXXX";
     char *root = mkdtemp(tmpl);
@@ -447,20 +624,56 @@ static void test_fatal_status_channel(void)
         return;
 
     char bad[PATH_MAX];
-    char good[PATH_MAX];
+    char write_fail[PATH_MAX];
     snprintf(bad, sizeof bad, "%s/bad", root);
-    snprintf(good, sizeof good, "%s/status", root);
+    snprintf(write_fail, sizeof write_fail, "%s/status", root);
+
+    char log[512];
+
+    /* open() on a directory is EISDIR: unrecordable, hard exit 3. */
     CHECK_EQ(mkdir(bad, 0700), 0);
-    CHECK(setenv("HAPSIM_SHIM_STATUS", bad, 1) == 0);
+    CHECK_EQ(run_status_child(bad, 0, log, sizeof log), 3);
+    CHECK(strstr(log, "reason=status-open-failed") != NULL);
 
-    /* Exercise the failure path: open(2) on a directory is EISDIR. */
-    hapsim_shim_fatal("libipc_single.z.so", "_ZN4OHOS18BrokerRegistration3GetEv", "test");
+    /* open() succeeds on a fresh empty file; write() fails and the file stays
+     * empty.  This is the exact fail-open shape the fix must prevent. */
+    int seed = open(write_fail, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    CHECK(seed >= 0);
+    if (seed >= 0)
+        close(seed);
+    CHECK_EQ(run_status_child(write_fail, 1, log, sizeof log), 3);
+    CHECK(strstr(log, "reason=status-write-failed") != NULL);
     struct stat st;
-    CHECK(fstatat(AT_FDCWD, bad, &st, 0) == 0 && S_ISDIR(st.st_mode));
+    CHECK(fstatat(AT_FDCWD, write_fail, &st, 0) == 0);
+    CHECK(S_ISREG(st.st_mode));
+    CHECK_EQ(st.st_size, 0);
 
-    /* A later call with a usable path must still record the failure.  The
-     * file is pre-seeded as 0644: O_TRUNC keeps the old mode, so only the
-     * shim's fchmod can restore the documented 0600. */
+    unlink(write_fail);
+    rmdir(bad);
+    rmdir(root);
+}
+
+/* A usable channel still records the failure: documented 0600 mode (even under
+ * umask 000), the REAL-FAIL marker, and no process exit.  A missing channel is
+ * "no channel" (standalone use), logged but not fatal. */
+static void test_fatal_status_channel(void)
+{
+    char tmpl[] = "/tmp/hapsim-status-ok-XXXXXX";
+    char *root = mkdtemp(tmpl);
+    CHECK(root != NULL);
+    if (root == NULL)
+        return;
+    char good[PATH_MAX];
+    snprintf(good, sizeof good, "%s/status", root);
+
+    /* Absent path first: the retry flag is still clear, so the call takes the
+     * "no channel" branch and returns instead of exiting. */
+    CHECK(unsetenv("HAPSIM_SHIM_STATUS") == 0);
+    hapsim_shim_fatal("libipc_single.z.so", "Sym", "test");
+    CHECK(access(good, F_OK) != 0);
+
+    /* Pre-seed 0644: O_TRUNC keeps the old mode, so only the shim's fchmod can
+     * restore the documented 0600. */
     mode_t old = umask(0);
     int seed = open(good, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     CHECK(seed >= 0);
@@ -469,6 +682,7 @@ static void test_fatal_status_channel(void)
     CHECK(setenv("HAPSIM_SHIM_STATUS", good, 1) == 0);
     hapsim_shim_fatal("libipc_single.z.so", "_ZN4OHOS18BrokerRegistration3GetEv", "test");
     umask(old);
+    struct stat st;
     CHECK(fstatat(AT_FDCWD, good, &st, 0) == 0);
     CHECK(S_ISREG(st.st_mode));
     CHECK_EQ(st.st_mode & 0777, 0600);
@@ -484,15 +698,9 @@ static void test_fatal_status_channel(void)
         close(fd);
     }
 
-    /* Absent status path: log the reason and stay retryable too. */
     unlink(good);
-    CHECK(unsetenv("HAPSIM_SHIM_STATUS") == 0);
-    hapsim_shim_fatal("libipc_single.z.so", "Sym", "test");
-    CHECK(access(good, F_OK) != 0);
-
-    unlink(good);
-    rmdir(bad);
     rmdir(root);
+    unsetenv("HAPSIM_SHIM_STATUS");
 }
 
 int main(void)
@@ -504,6 +712,7 @@ int main(void)
     test_handle_lifecycle();
     test_fd_lifecycle();
     test_parcel_append();
+    test_parcel_append_failure();
     test_broker_index();
     test_sa_id_range();
     test_sa_registry_and_dispatch();
@@ -511,7 +720,14 @@ int main(void)
     test_trace_filter();
     test_trace_enforces_mode_and_logs_open_failure();
     test_dispatch_trace_line();
+    /* Status-channel exit tests run before anything sets the "already wrote"
+     * flag, so each forked child starts with it clear. */
+    test_fatal_unrecordable();
     test_fatal_status_channel();
+    /* ipc_single.c wiring last: sem_ready() installs the shim's logger/ref ops,
+     * which would otherwise displace the capture logger/counting ops above. */
+    test_broker_wiring();
+    test_append_wrapper_failure();
 
     if (g_failures != 0) {
         fprintf(stderr, "P5B-SEMANTICS-FAIL checks=%d failures=%d\n", g_checks, g_failures);
