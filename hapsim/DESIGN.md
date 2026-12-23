@@ -2162,8 +2162,12 @@ SHA-256（两处可验）。`path=` 是**消毒后的展示形式**：与 bootst
 U+2028/U+2029；其余安全集 `[A-Za-z0-9._:@/+\-]` 之外的 code unit 替换为
 `_`；截到 64 个 UTF-16 code unit 后加 `...`），因此空格/`=`/引号不能向
 同一行再添 `appStarted=`/`hash=` 字段，消费方按空格分隔的**单字段**读取。
-该消毒函数要求输出缓冲 `cap >= 4`（截断标记 `...` 加 NUL）；`cap < 4`
-时安全地输出空串，绝不越界。`HAPSIM-FRAME-FAIL` 的 `path=` 同样消毒。
+该消毒函数要求输出缓冲 `cap >= 4`（截断标记 `...` 加 NUL）。`cap == 0`
+时不写任何字节（缓冲保持调用方原值）；`1 <= cap < 4` 时只写
+`out[0] = '\0'`（空串），绝不越界。该小 cap 分支由
+`tools/sanitize-event-path-asan/` 的精确尺寸 malloc + ASAN 驱动验证，
+但**不进门禁**（runtime_shim 无测试目录，唯一调用点固定 `cap = 80`），
+不要把该工具的存在当成门禁覆盖。`HAPSIM-FRAME-FAIL` 的 `path=` 同样消毒。
 真实落盘路径以 conf 的 `frame_out` 与 realpath 后的目标为准，事件行不承担
 路径权威。文件
 `O_WRONLY|O_CREAT|O_CLOEXEC|O_NOFOLLOW`、0600；
