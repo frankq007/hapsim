@@ -1552,19 +1552,23 @@ D2 的 `libwm.z.so` 是**我们源码自建**的，不是镜像产物：
 
 ```text
 $ ls -l native/shims/out/x86_64/libwm.z.so
--rwxr-xr-x 1 frankq frankq 127936 … native/shims/out/x86_64/libwm.z.so
+-rwxr-xr-x 1 frankq frankq 127624 … native/shims/out/x86_64/libwm.z.so
 $ sha256sum native/shims/out/x86_64/libwm.z.so .work/sysroot-p06/system/lib64/libwm.z.so
-921f4f57…  native/shims/out/x86_64/libwm.z.so
-0f8b8331…  .work/sysroot-p06/system/lib64/libwm.z.so
+8c5f4f21c560c1…  native/shims/out/x86_64/libwm.z.so
+0f8b8331…        .work/sysroot-p06/system/lib64/libwm.z.so
 $ readelf -p .comment native/shims/out/x86_64/libwm.z.so | grep -E 'clang|LLD'
 OHOS (dev) clang version 15.0.4 …    Linker: LLD 15.0.4
 $ nm -D --defined-only native/shims/out/x86_64/libwm.z.so | c++filt
-OHOS::Rosen::Window::Create(5 参重载)@@1.0
 OHOS::Rosen::WindowOption::{C1,C2,SetWindowName,SetWindowType,SetWindowMode}@@1.0
-hapsim_wm_{create,show,destroy,version}@@1.0        # 合计 10 个
+hapsim_wm_{create,show,destroy,version}@@1.0        # 合计 9 个（Window::Create 0）
 $ readelf -d native/shims/out/x86_64/libwm.z.so | grep NEEDED
 libc++.so / libutils.z.so / libc.so
 ```
+
+（2026-12-24 复核更新：上列的 127,624 B、`8c5f4f21c560c1…`、导出 9 个是裁决 A
+之后的新产物——`Window::Create` 改为同库内部绑定、不再导出（PM 2026-12-24
+裁决 A）；旧快照曾记 127,936 B / `921f4f57…` / 导出 10 个（含 `Window::Create`
+5 参）。）
 
 镜像真实 `libwm.z.so` 只在 p06：2,927,784 B、sha `0f8b8331…`（§10.2）。
 两者同名（SONAME `libwm.z.so`）但字节、导出面、NEEDED 完全不同。
@@ -2028,8 +2032,9 @@ Emulator [-start <name> [-instancePath <path> -imageRoot <path> -bootMode <mode>
   路径实测**失败**（surfaceless EGL 选不到 config，guest foundation 崩溃 +
   kernel panic，详见 §13.6 与 `tools/emulator/evidence/environment/`）。
 - GPU 路径：host 无系统 Vulkan ICD（`/usr/share/vulkan/icd.d` 等目录不存在），
-  但 `/opt/android-sdk/emulator/lib64/vulkan/` 下有 3 个 `*_icd.json`（见
-  §13.1.3 的更正）；关键不是 ICD 有无，而是镜像里的 musl 进程加载不了 host
+  但 `/opt/android-sdk/emulator/lib64/` 下有 3 个 `*_icd.json`（vulkan/ 2 个 +
+  gles_angle/ 1 个；见 §13.1.3 的更正）；关键不是 ICD 有无，而是镜像里的 musl
+  进程加载不了 host
   的 glibc GL（同 §13.1.3）。可行路径是让 host GL 走 Mesa 软件光栅：
   `LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
   GALLIUM_DRIVER=llvmpipe`，emulator 的 express-gpu 以 llvmpipe 初始化后，
@@ -2092,8 +2097,8 @@ Emulator [-start <name> [-instancePath <path> -imageRoot <path> -bootMode <mode>
      `libdgles`。假 RS 不会消掉这条依赖，**未证明**有绕开 EGL 的首帧路径。
   2. **窗口**：D2 本地 `Window` 传给镜像 ACE 已实测 SIGSEGV（slot 108 vs 88）；
      要么加载真实 `libwm`（closure 的 268 条 = 216 个实体文件 + 52 个符号
-     链接别名；实体 126,077,512 B = 120.2385 MiB，工具对链接计目标字符串
-     长度共 1,953 B，合计 126,079,465 B = 120.24 MiB = 126.1 MB；216 是
+     链接别名；实体 126,077,512 B = 120.2369 MiB（合计 126,079,465 B =
+     120.24 MiB = 126.1 MB），工具对链接计目标字符串长度共 1,953 B；216 是
      实体数、268 是实体+链接别名，与 §10.2 是同一批文件；§10.2 的
      111.7 MiB 本批未复现，保留在 §10.2、本批不回归），要么把窗口头固定到
      7.0.0.130 并扩本地库到 ACE 需要的 24 个符号。
