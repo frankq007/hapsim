@@ -1,7 +1,9 @@
 # sanitize-event-path-asan
 
-Memory-safety reproduction for `sanitize_event_path` in
-`native/runtime-shim/runtime_shim.c`.  This is a manual tool, not an
+Memory-safety reproduction for the shared event sanitizer
+`hapsim_sanitize_event_value` in `native/engine/event_sanitize.c` (extracted
+by P5-D2 from `runtime_shim.c`; both the launcher's event echoes and the
+runtime shim's frame/path lines use it).  This is a manual tool, not an
 acceptance gate.
 
 ## Why
@@ -34,11 +36,14 @@ An out-of-bounds write makes ASAN abort with a non-zero exit and a
 
 ## What it does
 
-`run.sh` extracts `utf8_next`, `event_path_safe` and `sanitize_event_path`
-directly from `native/runtime-shim/runtime_shim.c` by symbol using awk brace
-matching, plus the `#define EVENT_PATH_MAX` line the sanitizer depends on.
-Nothing is copied by hand, so the tool cannot drift from the source; if a
-signature is renamed the extraction check fails instead of testing nothing.
+`run.sh` extracts `utf8_next`, `event_path_safe` and
+`hapsim_sanitize_event_value` directly from `native/engine/event_sanitize.c`
+by symbol using awk brace matching, plus the `#define HAPSIM_EVENT_VALUE_MAX`
+line from `event_sanitize.h` that the sanitizer depends on.  It adds a
+one-line `sanitize_event_path` wrapper so the fixed harness stays independent
+of the shared symbol's spelling.  Nothing is copied by hand, so the tool
+cannot drift from the source; if a signature is renamed the extraction check
+fails instead of testing nothing.
 
 The fixed `harness.c` calls the extracted functions with buffers allocated at
 their exact cap (ASAN watches the edge) for `cap = 0..8, 80`, over these
@@ -57,9 +62,10 @@ Assertions:
 
 ## Why it is not in the gates
 
-`native/runtime-shim` has no host test directory or harness to extend, and
-`run-all.sh`/`p5d1.sh` exercise the sanitizer only through the real engine at
-the single call site with `cap = 80`.  Wiring this into the gates would add a
-build target for an unreachable branch and would make the small-cap path look
-gate-covered when it is not.  The DESIGN contract says explicitly that this
-tool validates the small-cap branch and that no gate watches it.
+`native/engine` and `native/runtime-shim` share the implementation but have
+no standalone sanitizer test target, and `run-all.sh`/`p5d1.sh` exercise it
+only through the real engine at the call sites with `cap = 80`.  Wiring this
+into the gates would add a build target for an unreachable branch and would
+make the small-cap path look gate-covered when it is not.  The DESIGN contract
+says explicitly that this tool validates the small-cap branch and that no gate
+watches it.

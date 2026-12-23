@@ -26,6 +26,7 @@ mkdir -p "$out"
     -I"$root/native/framesink" \
     -Wl,--dynamic-linker="$loader" \
     -o "$out/hapsim_engine_ohos" "$here/conf.c" "$here/launcher.c" \
+    "$here/event_sanitize.c" \
     "$root/native/framesink/framesink.c" "$root/native/framesink/sha256.c" \
     "$root/native/runtime-shim/runtime_shim.c" -ldl
 echo "built $out/hapsim_engine_ohos"

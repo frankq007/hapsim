@@ -3537,6 +3537,17 @@ com.hapsim.fixture/
       关闭等价、四类失败、路径逃逸/覆盖/尺寸上限、PAM/PNG），已接入
       `run-all.sh` 于 P5-D0 之后；宿主语义在
       `arkts/bootstrap/selftest.js`，Rust 侧在 plan/launch/cli 单测。
+    - **事件回显消毒（P5-D2 第 0 步，2026-12-23）**：消毒器从
+      `runtime_shim.c` 提到共享的 `native/engine/event_sanitize.{c,h}`
+      （`hapsim_sanitize_event_value`，规则与 `sanitizeToken` 相同：去
+      C0/C1/U+2028/U+2029、安全集外替换 `_`、截到 64 个 UTF-16 code
+      unit + `...`）。launcher 的 10 处 HAPSIM 事件回显（`instance=`/
+      `dir=`/`abc=`/`conf=`/`size=`/`path=`/`module=`/`entry=`）与 runtime
+      shim 的 `path=`/`module=`/`entry=` 都改用消毒值；schema/常量键不变，
+      权威路径仍是 conf/realpath。`p5d0.sh`/`p5d1.sh` 逐字段手改 conf 注入
+      ` appStarted=true`（entry/module/path/dir/abc/size），断言事件行
+      `appStarted=` 恰一次且为 false（`abc=` 只在 `BOOTSTRAP-OK`，该行按契约
+      无 appStarted 字段，断言其单字段且事件流无伪造键）。
     - **边界**：D1 只做 CPU 帧文件，不做窗口、`UIContent`、真实 RS
       （D2/D3），`appStarted` 仍 false。
 

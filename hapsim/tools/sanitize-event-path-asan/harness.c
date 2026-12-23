@@ -1,9 +1,10 @@
 /*
  * Fixed harness for tools/sanitize-event-path-asan/run.sh.
  *
- * run.sh extracts utf8_next/event_path_safe/sanitize_event_path from
- * native/runtime-shim/runtime_shim.c and prepends them to this file, so the
- * functions are declared before use.  Do not compile this file by itself.
+ * run.sh extracts utf8_next/event_path_safe/hapsim_sanitize_event_value from
+ * native/engine/event_sanitize.c and prepends them (plus a
+ * sanitize_event_path wrapper) to this file, so the functions are declared
+ * before use.  Do not compile this file by itself.
  *
  * Every case runs with exact-size malloc buffers for cap=0..8 and cap=80:
  * ASAN reports any write at or past buf[cap].  In addition the harness checks

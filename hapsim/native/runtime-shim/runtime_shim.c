@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../engine/event_sanitize.h"
 #include "../framesink/framesink.h"
 
 typedef void *(*CreateJSVM)(const void *option);
@@ -252,99 +253,6 @@ static char *page_draw_list(void *vm, uintptr_t ret_val, const DrawSymbols *sym,
     return buf;
 }
 
-/* Decode one UTF-8 sequence, stopping at NUL.  An invalid or truncated
- * sequence yields U+FFFD and consumes one byte, matching how a JS string
- * would expose undecodable input (one replacement code unit). */
-static size_t utf8_next(const unsigned char *s, unsigned int *cp)
-{
-    unsigned char b = s[0];
-    if (b < 0x80) {
-        *cp = b;
-        return 1;
-    }
-    size_t need;
-    unsigned int v;
-    if ((b & 0xe0) == 0xc0) {
-        need = 1;
-        v = b & 0x1fu;
-    } else if ((b & 0xf0) == 0xe0) {
-        need = 2;
-        v = b & 0x0fu;
-    } else if ((b & 0xf8) == 0xf0) {
-        need = 3;
-        v = b & 0x07u;
-    } else {
-        *cp = 0xfffdu;
-        return 1;
-    }
-    for (size_t k = 1; k <= need; k++) {
-        unsigned char c = s[k];
-        if (c == 0 || (c & 0xc0) != 0x80) {
-            *cp = 0xfffdu;
-            return 1;
-        }
-        v = (v << 6) | (c & 0x3fu);
-    }
-    *cp = v;
-    return need + 1;
-}
-
-/* The safe set from bootstrap.js's TOKEN_UNSAFE: [^A-Za-z0-9._:@/+\-]. */
-static int event_path_safe(unsigned int cp)
-{
-    return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') ||
-           (cp >= '0' && cp <= '9') || cp == '.' || cp == '_' || cp == ':' ||
-           cp == '@' || cp == '/' || cp == '+' || cp == '-';
-}
-
-/* The frame output path is the one caller-supplied value on a
- * HAPSIM-FRAME-* event line, and those lines are machine-parsed.  Apply the
- * same rules as the bootstrap's sanitizeToken (arkts/bootstrap/bootstrap.js):
- * drop C0/C1 (including CR/LF/ESC/TAB/BS) and U+2028/U+2029; replace every
- * other code unit outside the safe set with "_" (so a space or "=" cannot add
- * a second appStarted=/hash= field); cap at 64 UTF-16 code units plus "..."
- * without splitting a surrogate pair.  The result is a display form: the
- * authoritative on-disk path is the conf value and the realpath'd target.
- *
- * cap must be at least 4: the truncated form needs three dots plus the NUL.
- * A smaller cap still terminates safely and yields the empty string, so a
- * caller can never be written past its buffer. */
-#define EVENT_PATH_MAX 64
-static void sanitize_event_path(const char *in, char *out, size_t cap)
-{
-    const unsigned char *p = (const unsigned char *)(in != NULL ? in : "");
-    size_t n = 0;
-    unsigned int units = 0;
-    int truncated = 0;
-    if (cap < 4) {
-        if (cap > 0)
-            out[0] = '\0';
-        return;
-    }
-    while (*p != 0) {
-        unsigned int cp;
-        p += utf8_next(p, &cp);
-        if (cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f) || cp == 0x2028 ||
-            cp == 0x2029)
-            continue;
-        int safe = cp < 0x80 && event_path_safe(cp);
-        unsigned int need = cp > 0xffff ? 2u : 1u;
-        if (units + need > EVENT_PATH_MAX || n + need + 4 > cap) {
-            truncated = 1;
-            break;
-        }
-        for (unsigned int k = 0; k < need; k++)
-            out[n++] = safe ? (char)cp : '_';
-        units += need;
-    }
-    if (truncated) {
-        out[n++] = '.';
-        out[n++] = '.';
-        out[n++] = '.';
-    }
-    out[n] = '\0';
-}
-
 static const char *frame_status_reason(HapsimFrameStatus st)
 {
     switch (st) {
@@ -399,9 +307,14 @@ static HapsimRuntimeResult run_page_entry(
     hstr_init(&entry_name, entry);
     uintptr_t fn = get_export(vm, url_string, &entry_name);
     if (fn == 0 || !is_function((void *)fn, vm)) {
+        /* module/entry come from the conf and can carry spaces or control
+         * characters; echo their display form so the line cannot gain a
+         * second field. */
+        HapsimEventValues ev = {0};
         printf("HAPSIM-ARKUI-FAIL reason=page-entry-missing module=%s entry=%s"
                " appStarted=false\n",
-               module, entry);
+               hapsim_event_value(&ev, module),
+               hapsim_event_value(&ev, entry));
         return HAPSIM_RUNTIME_ARKUI_ENTRY_MISSING;
     }
     uintptr_t ret = call((void *)fn, vm, fn, NULL, 0, false);
@@ -410,8 +323,9 @@ static HapsimRuntimeResult run_page_entry(
             print_ex(vm);
         if (clear_ex)
             clear_ex(vm);
+        HapsimEventValues ev = {0};
         printf("HAPSIM-ARKUI-FAIL reason=page-failed entry=%s appStarted=false\n",
-               entry);
+               hapsim_event_value(&ev, entry));
         return HAPSIM_RUNTIME_ARKUI_PAGE_FAILED;
     }
 
@@ -439,9 +353,9 @@ static HapsimRuntimeResult run_page_entry(
         };
         /* Both FRAME-FAIL and FRAME-WRITE carry the path; print the sanitized
          * display form on both so neither line can gain a field. */
-        char path_display[80];
-        sanitize_event_path(config->frame_out, path_display,
-                            sizeof(path_display));
+        char path_display[HAPSIM_EVENT_VALUE_CAP];
+        hapsim_sanitize_event_value(config->frame_out, path_display,
+                                    sizeof(path_display));
         char hash[65] = "";
         char detail[128] = "";
         long frame_no = 0;
@@ -480,8 +394,9 @@ static HapsimRuntimeResult run_page_entry(
                frame_no, hash);
     }
 
-    printf("HAPSIM-ARKUI-PAGE-OK module=%s entry=%s appStarted=false\n", module,
-           entry);
+    HapsimEventValues ev = {0};
+    printf("HAPSIM-ARKUI-PAGE-OK module=%s entry=%s appStarted=false\n",
+           hapsim_event_value(&ev, module), hapsim_event_value(&ev, entry));
     return HAPSIM_RUNTIME_OK;
 }
 

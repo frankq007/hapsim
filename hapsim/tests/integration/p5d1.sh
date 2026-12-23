@@ -464,6 +464,31 @@ if grep -q 'HAPSIM-FRAME-WRITE\|HAPSIM-ARKUI-PAGE-OK' "$tmp/badsize.log"; then
     fail "frame-size-invalid still reported success"
 fi
 
+echo "== event-line sanitization: frame_size echo (size=)"
+# A hand-edited conf can put " appStarted=true" in frame_size.  parse_frame_size
+# rejects it, and the FRAME-FAIL line must echo the sanitized display value:
+# exactly one appStarted field, false, and no forged 5000x100-style secret.
+size_inj_conf=$(make_conf p5d1-sizeinj --with-arkui --frame-out frame.rgba)
+sed 's/^frame_size.*/frame_size    = 64x48 appStarted=true/' \
+    "$size_inj_conf" >"$tmp/size-inj.conf"
+run_engine "$tmp/size-inj.conf" "$tmp/size-inj.log"
+[ "$code" -eq 2 ] || { tail -20 "$tmp/size-inj.log"; fail "size injection: expected exit 2, got $code"; }
+size_line=$(grep 'HAPSIM-FRAME-FAIL ' "$tmp/size-inj.log" | head -n 1 || true)
+[ -n "$size_line" ] || fail "size injection: no HAPSIM-FRAME-FAIL line"
+[ "$(field_count "$size_line" appStarted)" -eq 1 ] \
+    || fail "size injection: found $(field_count "$size_line" appStarted) appStarted= fields: $size_line"
+[ "$(field_value "$size_line" appStarted)" = false ] \
+    || fail "size injection: appStarted is not false: $size_line"
+[ "$(field_count "$size_line" size)" -eq 1 ] \
+    || fail "size injection: expected exactly one size= field: $size_line"
+[ "$(field_value "$size_line" size)" = 64x48_appStarted_true ] \
+    || fail "size injection: size= is not sanitized: $size_line"
+# The raw value is still named by the stderr diagnostic; no event line may
+# carry a forged field.
+if grep -q '^HAPSIM-.*appStarted=true' "$tmp/size-inj.log"; then
+    fail "size injection: a raw appStarted=true reached an event line"
+fi
+
 echo "== typed failure: frame_out without the ArkUI page (engine conf)"
 grep -v '^arkui_page_' "$rgba_conf" >"$tmp/noarkui.conf"
 run_engine "$tmp/noarkui.conf" "$tmp/noarkui.log"

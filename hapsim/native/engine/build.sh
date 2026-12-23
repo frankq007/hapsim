@@ -9,5 +9,6 @@ out=${OUT:-$here/out}
 
 mkdir -p "$out"
 "$cc" -std=c11 -O2 -Wall -Wextra -Werror -DHAPSIM_NO_RUNTIME \
-    -I"$here" -o "$out/hapsim_engine" "$here/conf.c" "$here/launcher.c"
+    -I"$here" -o "$out/hapsim_engine" "$here/conf.c" "$here/launcher.c" \
+    "$here/event_sanitize.c"
 echo "built $out/hapsim_engine"

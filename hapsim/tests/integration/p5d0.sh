@@ -418,4 +418,99 @@ if grep -q 'HAPSIM-ARKUI-PAGE-OK' "$tmp/f-facade.log"; then
     fail "a failed facade install was reported as PAGE-OK"
 fi
 
+echo "== event-line sanitization: launcher echoes a safe display value"
+# Event lines are space-separated key=value fields.  A hand-edited conf can put
+# " appStarted=true" into any field the launcher echoes; the shared sanitizer
+# (native/engine/event_sanitize.c) must replace the space and "=" so the line
+# still has exactly one appStarted field, false.  Each case edits one key, so a
+# regression in one field's echo cannot hide behind another field's assertion.
+field_count() {
+    printf '%s\n' "$1" | tr ' ' '\n' | grep -c "^$2=" || true
+}
+field_value() {
+    printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p" | head -n 1
+}
+check_event_field() {
+    label=$1
+    log=$2
+    pattern=$3
+    field=$4
+    want=$5
+    line=$(grep "$pattern" "$log" | head -n 1 || true)
+    [ -n "$line" ] || fail "$label: no event line matching '$pattern'"
+    apps=$(field_count "$line" appStarted)
+    [ "$apps" -eq 1 ] || fail "$label: found $apps appStarted= fields: $line"
+    [ "$(field_value "$line" appStarted)" = false ] \
+        || fail "$label: appStarted is not false: $line"
+    [ "$(field_count "$line" "$field")" -eq 1 ] \
+        || fail "$label: expected exactly one $field= field: $line"
+    got=$(field_value "$line" "$field")
+    [ "$got" = "$want" ] \
+        || fail "$label: $field= is '$got', want '$want': $line"
+    if printf '%s\n' "$line" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+        fail "$label: event line contains a control character"
+    fi
+}
+
+# entry= (HAPSIM-ARKUI-FAIL page-entry-missing, launcher preflight).
+sed 's|^arkui_page_entry.*|arkui_page_entry = x appStarted=true|' \
+    "$on_conf" >"$tmp/s-entry.conf"
+run_engine "$tmp/s-entry.conf" "$tmp/s-entry.log"
+[ "$code" -eq 2 ] || { tail -20 "$tmp/s-entry.log"; fail "entry injection: expected exit 2, got $code"; }
+check_event_field "entry injection" "$tmp/s-entry.log" \
+    'HAPSIM-ARKUI-FAIL reason=page-entry-missing ' entry x_appStarted_true
+
+# module= (same line; a different field, reached with a safe entry value).
+sed -e 's|^arkui_page_module.*|arkui_page_module = m appStarted=true|' \
+    -e 's|^arkui_page_entry.*|arkui_page_entry = noSuchExport|' \
+    "$on_conf" >"$tmp/s-module.conf"
+run_engine "$tmp/s-module.conf" "$tmp/s-module.log"
+[ "$code" -eq 2 ] || { tail -20 "$tmp/s-module.log"; fail "module injection: expected exit 2, got $code"; }
+check_event_field "module injection" "$tmp/s-module.log" \
+    'HAPSIM-ARKUI-FAIL reason=page-entry-missing ' module m_appStarted_true
+
+# path= (HAPSIM-ARKUI-FAIL page-missing; the page abc path is echoed raw).
+sed 's|^arkui_page_abc.*|arkui_page_abc = /nonexistent/hapsim appStarted=true.abc|' \
+    "$on_conf" >"$tmp/s-path.conf"
+run_engine "$tmp/s-path.conf" "$tmp/s-path.log"
+[ "$code" -eq 2 ] || { tail -20 "$tmp/s-path.log"; fail "path injection: expected exit 2, got $code"; }
+check_event_field "path injection" "$tmp/s-path.log" \
+    'HAPSIM-ARKUI-FAIL reason=page-missing ' path \
+    /nonexistent/hapsim_appStarted_true.abc
+
+# dir= (HAPSIM-ENGINE-START-FAILED; the instance dir is the instance_root
+# value, which the conf may set to any path).  A missing classpath triggers
+# the failure after the instance tree exists, so dir= is present.
+inj_root="$tmp/data appStarted=true"
+inj_root_display="$tmp/data_appStarted_true"
+sed -e "s|^instance_root.*|instance_root = $inj_root|" \
+    -e 's|^classpath_abc.*|classpath_abc = /nonexistent/missing.abc|' \
+    "$off_conf" >"$tmp/s-dir.conf"
+run_engine "$tmp/s-dir.conf" "$tmp/s-dir.log"
+[ "$code" -eq 2 ] || { tail -20 "$tmp/s-dir.log"; fail "dir injection: expected exit 2, got $code"; }
+check_event_field "dir injection" "$tmp/s-dir.log" \
+    'HAPSIM-ENGINE-START-FAILED ' dir "$inj_root_display/p5d0-off"
+
+# abc= is echoed only by HAPSIM-BOOTSTRAP-OK, which has no appStarted field by
+# contract (the line is `instance= abc=`).  A real abc copied to a path with
+# the injection text still bootstraps; the abc= segment must be a single
+# sanitized token and the raw "appStarted=true" must not appear anywhere.
+inj_abc="$tmp/hapsim boot appStarted=true.abc"
+cp "$sysroot/system/framework/hapsim-bootstrap.abc" "$inj_abc"
+sed "s|^classpath_abc.*|classpath_abc = $inj_abc|" \
+    "$off_conf" >"$tmp/s-abc.conf"
+run_engine "$tmp/s-abc.conf" "$tmp/s-abc.log"
+[ "$code" -eq 0 ] || { tail -20 "$tmp/s-abc.log"; fail "abc injection: expected exit 0, got $code"; }
+abc_line=$(grep 'HAPSIM-BOOTSTRAP-OK ' "$tmp/s-abc.log" | head -n 1 || true)
+[ -n "$abc_line" ] || fail "abc injection: no BOOTSTRAP-OK line"
+[ "$(field_count "$abc_line" abc)" -eq 1 ] \
+    || fail "abc injection: expected exactly one abc= field: $abc_line"
+[ "$(field_value "$abc_line" abc)" = "$tmp/hapsim_boot_appStarted_true.abc" ] \
+    || fail "abc injection: abc= is not sanitized: $abc_line"
+# The raw value may appear in an stderr diagnostic (engine: classpath_abc ...);
+# what matters is that no HAPSIM-* event line carries a forged field.
+if grep -q '^HAPSIM-.*appStarted=true' "$tmp/s-abc.log"; then
+    fail "abc injection: a raw appStarted=true reached an event line"
+fi
+
 echo "P5D0-INTEGRATION-OK"

@@ -25,6 +25,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "conf.h"
+#include "event_sanitize.h"
 #include "../framesink/framesink.h"
 
 #include <ctype.h>
@@ -220,15 +221,18 @@ static void event_start_failed(void)
                  " freshDeleted=%s freshRemaining=%s freshDetail=%s", deleted,
                  remaining, detail);
     }
+    HapsimEventValues ev = {0};
     if (g_instance != NULL && g_instance_dir != NULL) {
         printf("HAPSIM-ENGINE-START-FAILED instance=%s dir=%s params=%zu runtime=%s "
                "appStarted=%s bootstrapOnly=%s reason=%s%s\n",
-               g_instance, g_instance_dir, g_param_count, g_status.runtime, app, boot,
-               g_status.reason, fresh);
+               hapsim_event_value(&ev, g_instance),
+               hapsim_event_value(&ev, g_instance_dir), g_param_count,
+               g_status.runtime, app, boot, g_status.reason, fresh);
     } else if (g_instance != NULL) {
         printf("HAPSIM-ENGINE-START-FAILED instance=%s runtime=%s appStarted=%s "
                "bootstrapOnly=%s reason=%s%s\n",
-               g_instance, g_status.runtime, app, boot, g_status.reason, fresh);
+               hapsim_event_value(&ev, g_instance), g_status.runtime, app, boot,
+               g_status.reason, fresh);
     } else {
         printf("HAPSIM-ENGINE-START-FAILED runtime=%s appStarted=%s bootstrapOnly=%s "
                "reason=%s%s\n",
@@ -962,11 +966,15 @@ static const char **build_bootstrap_argv(const Options *opt, const char *bundle,
 static void emit_bootstrap_success(const char *instance, const char *dir,
                                    size_t params, const char *abc, int verified)
 {
+    HapsimEventValues ev = {0};
     printf("HAPSIM-ENGINE-READY instance=%s dir=%s params=%zu runtime=arkvm "
            "appStarted=false bootstrapOnly=true\n",
-           instance, dir, params);
+           hapsim_event_value(&ev, instance),
+           hapsim_event_value(&ev, dir), params);
     if (verified)
-        printf("HAPSIM-BOOTSTRAP-OK instance=%s abc=%s\n", instance, abc);
+        printf("HAPSIM-BOOTSTRAP-OK instance=%s abc=%s\n",
+               hapsim_event_value(&ev, instance),
+               hapsim_event_value(&ev, abc));
 }
 
 /* P5-B: a forwarded shim entry that could not reach the real library writes a
@@ -1547,10 +1555,12 @@ int main(int argc, char **argv)
                     merged.items[i].value);
         g_status.runtime = "none";
         g_status.reason = "config-check";
+        HapsimEventValues ev = {0};
         printf("HAPSIM-ENGINE-CONFIG-OK conf=%s instance=%s params=%zu merged=%zu "
                "envs=%zu\n",
-               opt.conf, instance, conf_count(&conf, "param"), merged.len,
-               conf_count(&conf, "env"));
+               hapsim_event_value(&ev, opt.conf),
+               hapsim_event_value(&ev, instance), conf_count(&conf, "param"),
+               merged.len, conf_count(&conf, "env"));
         param_free(&merged);
         free(check_dir);
         free(check_root);
@@ -1606,9 +1616,10 @@ int main(int argc, char **argv)
                               "(--frame-out requires --with-arkui)");
         if (parse_frame_size(frame_size, &frame_w, &frame_h) != 0) {
             fprintf(stderr, "engine: frame size '%s' is invalid\n", frame_size);
+            HapsimEventValues ev = {0};
             printf("HAPSIM-FRAME-FAIL reason=frame-size-invalid size=%s"
                    " appStarted=false\n",
-                   frame_size);
+                   hapsim_event_value(&ev, frame_size));
             status_fail("frame-size-invalid", 2);
         }
         if (strcmp(frame_format, "rgba") != 0 && strcmp(frame_format, "pam") != 0 &&
@@ -1629,17 +1640,19 @@ int main(int argc, char **argv)
         if (access(arkui_page_abc, R_OK) != 0) {
             fprintf(stderr, "engine: arkui_page_abc not found: %s\n",
                     arkui_page_abc);
+            HapsimEventValues ev = {0};
             printf("HAPSIM-ARKUI-FAIL reason=page-missing path=%s"
                    " appStarted=false\n",
-                   arkui_page_abc);
+                   hapsim_event_value(&ev, arkui_page_abc));
             status_fail("arkui-page-missing", 2);
         }
         if (!has_panda_magic(arkui_page_abc)) {
             fprintf(stderr, "engine: arkui_page_abc is not a panda abc: %s\n",
                     arkui_page_abc);
+            HapsimEventValues ev = {0};
             printf("HAPSIM-ARKUI-FAIL reason=page-invalid path=%s"
                    " appStarted=false\n",
-                   arkui_page_abc);
+                   hapsim_event_value(&ev, arkui_page_abc));
             status_fail("arkui-page-invalid", 2);
         }
         /* The manifest written by arkts/page/build.sh is the only export
@@ -1677,9 +1690,11 @@ int main(int argc, char **argv)
                     "engine: arkui_page_entry '%s' is not an export of %s"
                     " (manifest %s)\n",
                     arkui_page_entry, arkui_page_abc, arkui_page_exports);
+            HapsimEventValues ev = {0};
             printf("HAPSIM-ARKUI-FAIL reason=page-entry-missing module=%s"
                    " entry=%s appStarted=false\n",
-                   arkui_page_module, arkui_page_entry);
+                   hapsim_event_value(&ev, arkui_page_module),
+                   hapsim_event_value(&ev, arkui_page_entry));
             status_fail("arkui-page-entry-missing", 2);
         }
     }

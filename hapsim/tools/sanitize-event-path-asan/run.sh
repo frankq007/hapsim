@@ -1,6 +1,6 @@
 #!/bin/sh
-# Memory-safety check for native/runtime-shim/runtime_shim.c's
-# sanitize_event_path, independent of the acceptance gates.
+# Memory-safety check for the shared event sanitizer
+# (native/engine/event_sanitize.c), independent of the acceptance gates.
 #
 # The three functions under test are extracted from the source by symbol
 # (awk brace matching), never copied.  A fixed harness then calls them with
@@ -10,8 +10,10 @@ set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-src=$root/native/runtime-shim/runtime_shim.c
+src=$root/native/engine/event_sanitize.c
+hdr=$root/native/engine/event_sanitize.h
 [ -f "$src" ] || { echo "missing $src" >&2; exit 2; }
+[ -f "$hdr" ] || { echo "missing $hdr" >&2; exit 2; }
 
 cc=${CC:-}
 if [ -z "$cc" ]; then
@@ -47,15 +49,18 @@ extract() {
 }
 
 {
-    grep -m1 '^#define EVENT_PATH_MAX ' "$src" \
-        || { echo "missing EVENT_PATH_MAX in $src" >&2; exit 1; }
+    grep -m1 '^#define HAPSIM_EVENT_VALUE_MAX ' "$hdr" \
+        || { echo "missing HAPSIM_EVENT_VALUE_MAX in $hdr" >&2; exit 1; }
     extract 'static size_t utf8_next('
     extract 'static int event_path_safe('
-    extract 'static void sanitize_event_path('
+    extract 'void hapsim_sanitize_event_value('
+    # The harness (and the old source) call the sanitizer by this name; keep
+    # the fixed harness independent of the shared symbol's spelling.
+    printf 'static void sanitize_event_path(const char *in, char *out, size_t cap)\n{\n    hapsim_sanitize_event_value(in, out, cap);\n}\n\n'
 } >"$tmp/extracted.c"
 
 for sig in 'static size_t utf8_next(' 'static int event_path_safe(' \
-    'static void sanitize_event_path('; do
+    'void hapsim_sanitize_event_value(' 'sanitize_event_path('; do
     grep -qF "$sig" "$tmp/extracted.c" \
         || { echo "symbol extraction failed: $sig" >&2; exit 1; }
 done

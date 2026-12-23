@@ -210,6 +210,7 @@ cc=${CC:-cc}
 rt_engine=$out/hapsim_engine_runtime
 "$cc" -std=c11 -O2 -Wall -Wextra -Werror -I"$here" -I"$here/../framesink" \
     -o "$rt_engine" "$here/conf.c" "$here/launcher.c" \
+    "$here/event_sanitize.c" \
     "$here/../runtime-shim/runtime_shim.c" \
     "$here/../framesink/framesink.c" "$here/../framesink/sha256.c" \
     -ldl || fail "runtime host engine build"
