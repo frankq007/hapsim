@@ -81,7 +81,7 @@ tools/                                  tools/
 | [tests/integration/p1.sh](tests/integration/p1.sh) | P1/P2 验收：config-only、dry-run、engine exec、实例/param、`--fresh`/`--timeout`、instances/path |
 | [tests/integration/p3.sh](tests/integration/p3.sh) | P3 验收：镜像 ArkVM 执行 bootstrap，逐个查询 53 个注册项，断言 2 个手写 SA 与 stub 划分（`window_manager` 同时断言 `id=9000` 和 `name`） |
 | [tests/integration/p5.sh](tests/integration/p5.sh) | P5-A/P5-B/P5-C 验收：A0 镜像 `_ZTV` 两组与本地 `_ZTV8LocalSAM` 各 40 槽对比（含 A/B 基线篡改与本地末尾两 virtual 对调的负例）、真实镜像下 shim 前置注入与顺序、P3 bootstrap、eager binding、PreConnect 拦截、framework 经镜像 vtable 调用本地代理（B2）、SA 注册/引用计数/注销/broker -38、off 回退、防自递归、parcel/句柄/fd/分发/注册表/身份/trace、坏真实库 fail-closed 与 engine 映射 |
-| [tests/integration/p5d0.sh](tests/integration/p5d0.sh) | P5-D0 验收（真实镜像 1.1 运行时）：`--with-arkui` 的开关开/关 conf 与输出、facade 安装、`HAPSIM-VIEW-TREE`（Column>Text/"hello"）、`HAPSIM-FRAME-SINK-CALL`、`PAGE-OK`、树先于 sink、`appStarted=false`，以及 page-missing/invalid/entry-missing/failed 四种类型化失败（exit 2、失败不打印成功事件） |
+| [tests/integration/p5d0.sh](tests/integration/p5d0.sh) | P5-D0 验收（真实镜像 1.1 运行时）：`--with-arkui` 的开关开/关 conf 与输出、facade 安装、`HAPSIM-VIEW-TREE`（Column>Text/"hello"）、`HAPSIM-FRAME-SINK-CALL`、`PAGE-OK`、树先于 sink、`appStarted=false`；page-missing/invalid/entry-missing/failed 四种类型化失败（exit 2、失败不打印成功事件）；entry 预检的精确匹配（`Render`/`in`/`arkuiRend` 必须失败，64/128 长名与非 ASCII 名必须命中）；顶层 `ViewPU` 已占用的 abc → `facade-init`/`bootstrap-failed` exit 1 |
 | [tests/integration/run-all.sh](tests/integration/run-all.sh) | P1–P3 一条命令全跑：cargo test、engine selftest、bootstrap selftest（缺 node 则 exit 2）、P1/P2、P3、P5-D0；缺镜像 sysroot 时 P3 不运行，打印 `HAPSIM-P1-P3-SKIPPED` 并以 exit 2 结束（显式 `HAPSIM_ALLOW_P3_SKIP=1` 时 exit 0；两种情况都不打印 OK，见下）；另跑 P5 软门：按 p5.sh 的真实前置（loader、p06 闭包或镜像包、OHOS_SRC 头文件目录）判定，可跑则执行 p5.sh，否则 stderr 打印 `HAPSIM-P5-SKIPPED reason=…` 且默认 exit 2（`HAPSIM_ALLOW_P5_SKIP=1` 才 exit 0，均不打印 OK） |
 | [arkts/bootstrap/](arkts/bootstrap/) | `bootstrap.js`/`selftest.js` 与 `hapsim-bootstrap.abc`：ES module 导出 `main(args)`；SamgrHost + 53 个注册项（2 个手写 SA + 51 个空壳） |
 | [spikes/p0/](spikes/p0/) | P0/P0.5 演示：执行 `.abc`；`hap_host` 按 `@bundle:` 记录执行 HAP 的 `ets/modules.abc` |
@@ -983,7 +983,10 @@ HAPSIM-ARKUI-PAGE-OK module=com.hapsim.Bootstrap entry=arkuiRender appStarted=fa
 
 失败全部类型化（`arkui-page-missing` / `arkui-page-invalid` /
 `arkui-page-entry-missing` / `arkui-page-failed`，exit 2；facade 安装失败
-`bootstrap-failed`，exit 1），失败不打印成功事件。
+`bootstrap-failed`，exit 1），失败不打印成功事件。页面 entry 在 launcher
+按 panda 字符串表长度标签精确匹配（标签+字节+NUL）：`Render`/`in`/
+`arkuiRend` 是 `arkuiRender`/`initialRender` 的子串，裸子串会假阳性
+`PAGE-OK`，精确匹配才拒绝。
 
 限制（诚实边界）：这是**仿真 facade**，不是 ArkUI——只实现 hello 页需要
 的三个全局，无状态/布局/属性/重渲染；帧 sink 是日志 sink，无像素、无

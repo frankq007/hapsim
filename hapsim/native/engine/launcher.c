@@ -32,6 +32,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1070,34 +1071,174 @@ static int has_panda_magic(const char *path)
     return n == (ssize_t)sizeof magic && memcmp(magic, "PANDA", 5) == 0;
 }
 
-/* True when `token` occurs verbatim in the abc.  Panda keeps export names in
- * the string table, so this proves the configured page entry exists in the
- * artifact.  It is needed because GetExportObjectFromOhmUrl falls back to the
- * default/first export on a missing name, which would otherwise turn a bogus
- * arkui_page_entry into a false PAGE-OK.  The read is capped so a hostile
- * file cannot make the preflight read unbounded memory. */
-static int file_contains_token(const char *path, const char *token)
+/* Decode one ULEB128 integer.  Panda string tags are uint32 (StringItem
+ * caps the length at 0x7fffffff), so a truncated value or one that needs
+ * more than five bytes is not a tag.  Returns the bytes consumed, or 0. */
+static size_t uleb128_decode(const unsigned char *buf, size_t avail,
+                             unsigned long long *out)
 {
-    size_t token_len = strlen(token);
-    if (token_len == 0)
+    unsigned long long value = 0;
+    size_t i;
+    for (i = 0; i < avail && i < 5; i++) {
+        unsigned char byte = buf[i];
+        value |= (unsigned long long)(byte & 0x7f) << (7 * i);
+        if ((byte & 0x80) == 0) {
+            if (value > 0xffffffffULL)
+                return 0;
+            *out = value;
+            return i + 1;
+        }
+    }
+    return 0;
+}
+
+/* Decode one UTF-8 scalar value at *pos, rejecting malformed, overlong,
+ * surrogate and out-of-range forms.  Returns 0 instead of guessing. */
+static int utf8_decode_one(const unsigned char *s, size_t len, size_t *pos,
+                           unsigned int *cp)
+{
+    size_t i = *pos;
+    unsigned char c = s[i];
+    size_t need;
+    unsigned int value;
+
+    if (c < 0x80) {
+        *cp = c;
+        *pos = i + 1;
+        return 1;
+    }
+    if ((c & 0xe0) == 0xc0) {
+        value = c & 0x1f;
+        need = 1;
+    } else if ((c & 0xf0) == 0xe0) {
+        value = c & 0x0f;
+        need = 2;
+    } else if ((c & 0xf8) == 0xf0) {
+        value = c & 0x07;
+        need = 3;
+    } else {
         return 0;
+    }
+    if (i + need >= len)
+        return 0;
+    for (size_t k = 1; k <= need; k++) {
+        unsigned char cc = s[i + k];
+        if ((cc & 0xc0) != 0x80)
+            return 0;
+        value = (value << 6) | (cc & 0x3f);
+    }
+    if ((need == 1 && value < 0x80) || (need == 2 && value < 0x800) ||
+        (need == 3 && value < 0x10000) || value > 0x10ffff ||
+        (value >= 0xd800 && value <= 0xdfff))
+        return 0;
+    *cp = value;
+    *pos = i + need + 1;
+    return 1;
+}
+
+/* Append one code point in MUTF-8, the encoding panda's StringItem writes.
+ * Supplementary characters become a CESU-8 surrogate pair (6 bytes), not the
+ * 4-byte UTF-8 form. */
+static size_t mutf8_put(unsigned char *out, size_t o, unsigned int cp)
+{
+    if (cp < 0x80) {
+        out[o++] = (unsigned char)cp;
+    } else if (cp < 0x800) {
+        out[o++] = (unsigned char)(0xc0 | (cp >> 6));
+        out[o++] = (unsigned char)(0x80 | (cp & 0x3f));
+    } else if (cp < 0x10000) {
+        out[o++] = (unsigned char)(0xe0 | (cp >> 12));
+        out[o++] = (unsigned char)(0x80 | ((cp >> 6) & 0x3f));
+        out[o++] = (unsigned char)(0x80 | (cp & 0x3f));
+    } else {
+        unsigned int v = cp - 0x10000;
+        o = mutf8_put(out, o, 0xd800 + (v >> 10));
+        o = mutf8_put(out, o, 0xdc00 + (v & 0x3ff));
+    }
+    return o;
+}
+
+/* Convert a UTF-8 export name into the panda string-table form: MUTF-8
+ * bytes, the UTF-16 code-unit length and the is_ascii flag.  Returns 0 on
+ * malformed UTF-8 or when the name does not fit `cap`. */
+static int name_to_table(const char *name, unsigned char *out, size_t cap,
+                         size_t *out_len, unsigned int *utf16_len, int *ascii)
+{
+    size_t n = strlen(name);
+    size_t i = 0;
+    size_t o = 0;
+
+    *utf16_len = 0;
+    *ascii = 1;
+    while (i < n) {
+        unsigned int cp;
+        if (!utf8_decode_one((const unsigned char *)name, n, &i, &cp))
+            return 0;
+        if (o + 6 > cap)
+            return 0;
+        o = mutf8_put(out, o, cp);
+        *utf16_len += cp >= 0x10000 ? 2 : 1;
+        if (cp >= 0x80)
+            *ascii = 0;
+    }
+    *out_len = o;
+    return 1;
+}
+
+/* True when `name` is a whole panda string-table entry in the abc.  Panda
+ * stores each string as ULEB128 tag = (utf16_length << 1) | is_ascii, then
+ * the MUTF-8 bytes and a NUL (libpandafile StringItem::Write).  Matching the
+ * tag, the exact bytes and the trailing NUL anchors the name on both sides.
+ * A bare substring search (or only a right anchor) is a false-positive
+ * machine: on the real hapsim-arkui.abc, "Render", "in" and "arkuiRend" all
+ * occur inside arkuiRender/initialRender, so they printed a full successful
+ * PAGE-OK even though the runtime's GetExportObjectFromOhmUrl had silently
+ * fallen back to the first export.  ULEB128 covers names whose tag needs
+ * more than one byte (UTF-16 length >= 64); non-ASCII names use is_ascii=0
+ * and MUTF-8 (supplementary characters as CESU-8), handled above instead of
+ * falling back to a substring.  The read is capped so a hostile file cannot
+ * make the preflight read unbounded memory. */
+static int file_has_export_name(const char *path, const char *name)
+{
+    size_t name_len = strlen(name);
+    if (name_len == 0 || name_len > (SIZE_MAX - 8) / 2)
+        return 0;
+    size_t want_cap = name_len * 2 + 8;
+    unsigned char *want = malloc(want_cap);
+    if (want == NULL)
+        return 0;
+    size_t want_len = 0;
+    unsigned int utf16_len = 0;
+    int ascii = 0;
+    if (!name_to_table(name, want, want_cap, &want_len, &utf16_len, &ascii)) {
+        free(want);
+        return 0;
+    }
+    unsigned long long tag = ((unsigned long long)utf16_len << 1) |
+                             (unsigned long long)ascii;
+
     int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
+    if (fd < 0) {
+        free(want);
         return 0;
+    }
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
         close(fd);
+        free(want);
         return 0;
     }
     const off_t cap = 64 * 1024 * 1024;
     if (st.st_size <= 0 || st.st_size > cap) {
         close(fd);
+        free(want);
         return 0;
     }
     size_t size = (size_t)st.st_size;
     unsigned char *buf = malloc(size);
     if (buf == NULL) {
         close(fd);
+        free(want);
         return 0;
     }
     size_t off = 0;
@@ -1115,14 +1256,22 @@ static int file_contains_token(const char *path, const char *token)
     close(fd);
     int found = 0;
     if (ok) {
-        for (size_t i = 0; i + token_len <= off; i++) {
-            if (memcmp(buf + i, token, token_len) == 0) {
+        for (size_t i = 0; i + 1 < off; i++) {
+            unsigned long long value;
+            size_t used = uleb128_decode(buf + i, off - i, &value);
+            if (used == 0 || value != tag)
+                continue;
+            size_t p = i + used;
+            if (p + want_len >= off)
+                continue;
+            if (memcmp(buf + p, want, want_len) == 0 && buf[p + want_len] == 0) {
                 found = 1;
                 break;
             }
         }
     }
     free(buf);
+    free(want);
     return found;
 }
 #endif /* HAPSIM_NO_RUNTIME */
@@ -1315,8 +1464,9 @@ int main(int argc, char **argv)
             status_fail("arkui-page-invalid", 2);
         }
         /* The runtime falls back to the first export for an unknown name, so
-         * prove the entry is really in the artifact before executing it. */
-        if (!file_contains_token(arkui_page_abc, arkui_page_entry)) {
+         * prove the entry is a whole string-table name before executing it
+         * (a substring check would accept "Render" inside "arkuiRender"). */
+        if (!file_has_export_name(arkui_page_abc, arkui_page_entry)) {
             fprintf(stderr, "engine: arkui_page_entry '%s' not found in %s\n",
                     arkui_page_entry, arkui_page_abc);
             printf("HAPSIM-ARKUI-FAIL reason=page-entry-missing module=%s"

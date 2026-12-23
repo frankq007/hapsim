@@ -37,7 +37,10 @@ with the `Column`/`Text` component builders.  Nothing is fabricated: the same
    including a plain `print()` script; `Execute`, `ExecuteModuleBuffer`,
    `ExecuteModuleFromBuffer`, `ExecuteSecureWithOhmUrl` and
    `SetModuleName`/`SetModuleInfo` do not change that.  The image really runs
-   one merged `modules.abc` per app.  So `arkuiRender` cannot live in a
+   one merged `modules.abc` per app.  Rerunnable proof (not gated):
+   [`spikes/p5d/two_abc_probe.c`](../../spikes/p5d/two_abc_probe.c) +
+   [`run-two-abc-probe.sh`](../../spikes/p5d/run-two-abc-probe.sh).  So
+   `arkuiRender` cannot live in a
    separate page abc executed after the bootstrap: `build.sh` merges
    `bootstrap.js` + `hello.js` into the single record `com.hapsim.Bootstrap`,
    which then exports both `main` and `arkuiRender`.
@@ -65,6 +68,15 @@ ark_disasm /tmp/arkui.abc /tmp/arkui.pa
 grep 'local_name: \(main\|arkuiRender\),' /tmp/arkui.pa
 ```
 
+Before executing the page the engine also preflights `arkui_page_entry`: the
+name must be a whole panda string-table entry (ULEB128 length tag + exact
+MUTF-8 bytes + NUL), not a substring.  The runtime's
+`GetExportObjectFromOhmUrl` falls back to the first export for an unknown
+name, so a substring check is a false-positive machine — `Render`, `in` and
+`arkuiRend` all occur inside `arkuiRender`/`initialRender` and would have
+printed a full success sequence.  `tests/integration/p5d0.sh` locks this with
+those three inputs plus long (`>=64` UTF-16 units) and non-ASCII names.
+
 ## Globals this page needs (the D0 facade minimum)
 
 `arkts/page/hello.js` loads exactly three globals (verify with
@@ -74,8 +86,12 @@ grep 'local_name: \(main\|arkuiRender\),' /tmp/arkui.pa
 
 ## What the real image HAP needs (ams census)
 
-`ark_disasm` on the image's `ams` HAP (`ets/modules.abc`) lists these
-`tryldglobalbyname` names, by frequency:
+`ark_disasm` on the image's `ams` HAP (`ets/modules.abc`, sha256
+`1fe4bacd…249092`) yields 1690 `tryldglobalbyname` call sites and **68
+distinct names**.  The complete census — every name with its call count, the
+source HAP hashes and a one-line reproduction command — is
+[`spikes/p5d/ams-globals.txt`](../../spikes/p5d/ams-globals.txt).  The table
+below is that inventory grouped by frequency:
 
 | count | global | D0 |
 |---|---|---|
@@ -95,24 +111,23 @@ grep 'local_name: \(main\|arkuiRender\),' /tmp/arkui.pa
 | 30 | `ObservedPropertySimplePU` | deferred |
 | 24 | `FontWeight` | deferred |
 | 23 | `FlexAlign` | deferred |
-| 18 | `ObservedPropertyObjectPU` | deferred |
-| 18 | `FlexDirection` | deferred |
+| 18 | `ObservedPropertyObjectPU`, `FlexDirection` | deferred |
 | 17 | `LocalStorage` | deferred |
 | 16 | `TextAlign`, `Scroll`, `Math` | deferred / runtime |
 | 15 | `loadDocument`, `ForEach` | deferred |
-| 14 | `Number`, `SubscriberManager`, `Reflect` | runtime / deferred |
-| 13 | `SubscriberManager`, `TextOverflow` | deferred |
+| 14 | `Number` | runtime |
+| 13 | `SubscriberManager`, `Reflect` | deferred / runtime |
 | 12 | `TextOverflow` | deferred |
 | 11 | `Stack` | deferred |
-| 9 | `Grid`, `Panel` | deferred |
-| 8 | `ButtonType`, `Alignment` | deferred |
+| 9 | `Grid` | deferred |
+| 8 | `Panel`, `ButtonType`, `Alignment` | deferred |
 | 7 | `UIExtensionComponent`, `Swiper`, `DialogAlignment`, `Checkbox`, `AppStorage` | deferred |
 | 6 | `registerNamedRoute`, `RelativeContainer`, `DialogButtonStyle` | deferred |
 | 5 | `GridItem` | deferred |
 | 4 | `__Common__` | deferred |
 | 3 | `getContext`, `VerticalAlign`, `List`, `ImageFit` | deferred |
-| 2 | `Visibility`, `SynchedPropertySimpleOneWayPU`, `String`, `Map`, `LazyForEach`, `HorizontalAlign`, `EdgeEffect`, `DialogButtonDirection`, `Color`, `Boolean` | deferred |
-| 1 | `SynchedPropertyObjectTwoWayPU`, `Scroller`, `ScrollDirection`, `Promise`, `PanelType`, `PanelHeight`, `ObservedObject`, `CustomDialogController`, `Context`, `BarState`, `AlertDialog` | deferred |
+| 2 | `Visibility`, `SynchedPropertySimpleOneWayPU`, `String`, `Map`, `LazyForEach`, `HorizontalAlign`, `EdgeEffect`, `DialogButtonDirection`, `Color`, `Boolean` | deferred / runtime |
+| 1 | `SynchedPropertyObjectTwoWayPU`, `Scroller`, `ScrollDirection`, `Promise`, `PanelType`, `PanelHeight`, `ObservedObject`, `CustomDialogController`, `Context`, `BarState`, `AlertDialog` | deferred / runtime |
 
 The D0 facade is intentionally the hello-page minimum, not this list.  A page
 that needs a deferred global fails at execution (`ReferenceError` → typed

@@ -255,7 +255,14 @@ bootstrap/engine 不打任何 ARKUI 行）。验收：`tests/integration/p5d0.sh
 - `Execute`、`ExecuteModuleBuffer`、`ExecuteModuleFromBuffer`、
   `ExecuteSecureWithOhmUrl`、`ExecuteSecure`，以及先
   `SetModuleName`/`SetModuleInfo`/`SetExecuteBufferMode`，都改变不了这个
-  结果（`spikes/p5d` 的临时 harness，未入库）。
+  结果。可重跑的最小证明：`spikes/p5d/two_abc_probe.c`，由
+  `spikes/p5d/run-two-abc-probe.sh [secure|buffer|frombuffer|ohm|script]`
+  用 es2abc 编两个小 abc、按镜像 loader 编译并运行；默认不接门禁。依赖
+  镜像 sysroot（loader + `libark_jsruntime.so`）与 SDK 的 OHOS clang /
+  es2abc（可用 `HAPSIM_IMAGE_SYSROOT`/`OHOS_SDK`/`ES2ABC` 覆盖），日志写到
+  `spikes/p5d/out/two-abc.log`。实测：
+  `TWO-ABC first ok=1 pending=0` → `TWO-ABC second mode=secure ok=0
+  pending=1` → `TWO-ABC-OK first-executed second-rejected`。
 - 镜像里的真实应用同样是一个 `ets/modules.abc` 承载所有模块；es2abc
   `--merge-abc` 只把**一个**输入文件编成一条 record（import 依赖仍是
   external module request，不会合并）。
@@ -288,9 +295,11 @@ D0 的可行路线 = **等价手写**：`hello.js` 是编译器本应生成的�
 
 本页 abc 实际 `tryldglobalbyname` 只有 3 个：**`ViewPU`、`Column`、`Text`**
 （`ark_disasm` 可复现）。facade 只装这三个 + 宿主 sink。真实 ams HAP 的
-全局清单（98 个名字，含 `ViewStackProcessor`、`Flex`、`Image`、`Button`、
-`If`/`ForEach`、状态类 `ObservedProperty*PU` 等）与逐项「D0 实现/延后」在
-`arkts/page/README.md`；D0 不假装覆盖它们——缺哪个就在执行时报
+`tryldglobalbyname` 清点为 **68 个去重名字 / 1690 次调用**（含
+`ViewStackProcessor`、`Flex`、`Image`、`Button`、`If`/`ForEach`、状态类
+`ObservedProperty*PU` 等）；完整清单（每名字频次、来源 HAP 哈希、一行复现
+命令）见 `spikes/p5d/ams-globals.txt`，逐项「D0 实现/延后」见
+`arkts/page/README.md`。D0 不假装覆盖它们——缺哪个就在执行时报
 `ReferenceError` → 类型化 `arkui-page-failed`。
 
 ### 8.5 类型化失败（都不会被当成成功）
@@ -305,9 +314,12 @@ D0 的可行路线 = **等价手写**：`hello.js` 是编译器本应生成的�
 | sink 缺失/抛异常 | `... reason=sink-call detail=missing\|throw` → page-failed | `arkui-page-failed` | 2 |
 
 全部 `appStarted=false`，且失败路径不打印 `HAPSIM-ARKUI-PAGE-OK`/
-`HAPSIM-BOOTSTRAP-OK`。entry 预检在 launcher 里做，因为真实镜像的
-`GetExportObjectFromOhmUrl` 对**不存在**的导出名会回退到默认/首个导出；
-不预检就会把错误 entry 误报成 `PAGE-OK`。
+`HAPSIM-BOOTSTRAP-OK`。entry 预检在 launcher 里按 panda 字符串表**长度标签
+精确匹配**（ULEB128 标签 + 精确字节 + NUL），不是子串：真实镜像的
+`GetExportObjectFromOhmUrl` 对**不存在**的导出名会回退到默认/首个导出，
+而 `Render`/`in`/`arkuiRend` 都是 `arkuiRender`/`initialRender` 的子串，
+裸子串（或只做右锚定）会把这些名字放过去并打印假 `PAGE-OK`；按长度标签
+精确匹配才不会误报。
 
 ### 8.6 到 D1 的量级
 

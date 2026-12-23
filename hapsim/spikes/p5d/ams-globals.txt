@@ -1,0 +1,88 @@
+# ams HAP global-name census (P5-D spike)
+#
+# Every name loaded by `tryldglobalbyname` in the image's ams HAP, with the
+# number of call sites.  This is the raw census behind the "what the real
+# image HAP needs" table in arkts/page/README.md; it is an inventory, not a
+# D0 coverage list.
+#
+# Source artifact (not committed; extracted from the local image):
+#   .work/hap/ams.hap                 sha256 6682c3b4d76af09f795c3d37443eb002422f4e1a0be385bbe6f7a4e28e5a2469
+#   .work/hap/ams/ets/modules.abc     sha256 1fe4bacd41b4f412c2fb2bfeb10a550a22d79f8cac82d4db46a7bff580249092
+#
+# Reproduce (one command, from the repo root, with the HAP extracted):
+#   unzip -p .work/hap/ams.hap ets/modules.abc > /tmp/ams-modules.abc &&
+#   /opt/command-line-tools/sdk/default/openharmony/toolchains/ark_disasm \
+#       /tmp/ams-modules.abc /tmp/ams.pa &&
+#   sed -n 's/.*tryldglobalbyname [^,]*, "\(.*\)".*/\1/p' /tmp/ams.pa |
+#       sort | uniq -c | sort -rn
+#
+# Totals: 1690 tryldglobalbyname call sites, 68 distinct names.
+# count name
+   318 ViewStackProcessor
+   212 Text
+   151 Flex
+   121 console
+   100 Image
+    79 Button
+    63 JSON
+    45 If
+    44 ViewPU
+    41 Row
+    37 Column
+    36 ItemAlign
+    34 ListItem
+    30 ObservedPropertySimplePU
+    24 FontWeight
+    23 FlexAlign
+    18 ObservedPropertyObjectPU
+    18 FlexDirection
+    17 LocalStorage
+    16 TextAlign
+    16 Scroll
+    16 Math
+    15 loadDocument
+    15 ForEach
+    14 Number
+    13 SubscriberManager
+    13 Reflect
+    12 TextOverflow
+    11 Stack
+     9 Grid
+     8 Panel
+     8 ButtonType
+     8 Alignment
+     7 UIExtensionComponent
+     7 Swiper
+     7 DialogAlignment
+     7 Checkbox
+     7 AppStorage
+     6 registerNamedRoute
+     6 RelativeContainer
+     6 DialogButtonStyle
+     5 GridItem
+     4 __Common__
+     3 getContext
+     3 VerticalAlign
+     3 List
+     3 ImageFit
+     2 Visibility
+     2 SynchedPropertySimpleOneWayPU
+     2 String
+     2 Map
+     2 LazyForEach
+     2 HorizontalAlign
+     2 EdgeEffect
+     2 DialogButtonDirection
+     2 Color
+     2 Boolean
+     1 SynchedPropertyObjectTwoWayPU
+     1 Scroller
+     1 ScrollDirection
+     1 Promise
+     1 PanelType
+     1 PanelHeight
+     1 ObservedObject
+     1 CustomDialogController
+     1 Context
+     1 BarState
+     1 AlertDialog

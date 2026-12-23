@@ -10,6 +10,12 @@
 #      (HAPSIM-VIEW-TREE / HAPSIM-FRAME-SINK-CALL), with appStarted=false;
 #   4. each failure path is typed and distinct: page-missing, page-invalid,
 #      page-entry-missing, page-failed; all exit 2 with appStarted=false.
+#      The entry precheck matches a whole panda string-table name (length tag
+#      + bytes + NUL), not a substring: Render/in/arkuiRend inside
+#      arkuiRender/initialRender must not reach PAGE-OK.  Long (>=64 UTF-16
+#      units) and non-ASCII names prove the ULEB128/MUTF-8 paths.
+#   5. a top-level ViewPU in the merged abc makes the facade install fail
+#      (facade-init already-present) -> bootstrap-failed, exit 1.
 #
 # The page is not a separate abc: the 1.1 JSNApi VM executes exactly one abc
 # (a second ExecuteModuleBufferSecure fails for any buffer), so
@@ -30,6 +36,10 @@ loader=$sysroot/system/lib/ld-musl-x86_64.so.1
 ark_lib=$sysroot/system/lib64/platformsdk/libark_jsruntime.so
 [ -f "$loader" ] || { echo "p5d0: missing $loader (extract the image sysroot first)" >&2; exit 2; }
 [ -f "$ark_lib" ] || { echo "p5d0: missing $ark_lib (image runtime)" >&2; exit 2; }
+
+es2abc=${ES2ABC:-/opt/command-line-tools/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build/bin/es2abc}
+[ -x "$es2abc" ] || { echo "p5d0: missing es2abc at $es2abc (set ES2ABC)" >&2; exit 2; }
+api=${HAPSIM_API:-26}
 
 toolchain=$root/.work/toolchain
 cargo_bin=${CARGO:-}
@@ -172,6 +182,35 @@ sink_line=$(grep -n 'HAPSIM-FRAME-SINK-CALL ' "$tmp/on.log" | head -n 1 | cut -d
 [ -n "$tree_line" ] && [ -n "$sink_line" ] && [ "$tree_line" -lt "$sink_line" ] \
     || fail "the node tree was not emitted before the frame-sink call"
 
+echo "== exact entry match: long (>=64 UTF-16 units) and non-ASCII names"
+# The precheck compares the panda string-table tag, bytes and NUL.  The tag is
+# a ULEB128 (utf16_length << 1) | is_ascii, so names of 64/128 characters use
+# a multi-byte tag, and non-ASCII names use the even-tag MUTF-8 form.  A
+# one-byte ASCII-only matcher would fail these as page-entry-missing.
+long64=$(printf '%64s' '' | tr ' ' a)
+long128=$(printf '%128s' '' | tr ' ' b)
+{
+    cat "$root/arkts/bootstrap/bootstrap.js"
+    cat "$root/arkts/page/hello.js"
+    printf '\nexport function %s() {}\nexport function %s() {}\nexport function naïve() {}\n' \
+        "$long64" "$long128"
+} >"$tmp/long.js"
+"$es2abc" --module --merge-abc --target-api-version "$api" \
+    --record-name com/hapsim/Bootstrap --output "$tmp/long.abc" "$tmp/long.js" >/dev/null \
+    || fail "es2abc failed on the long-export variant"
+for entry in "$long64" "$long128" naïve; do
+    sed -e "s|^arkui_page_abc.*|arkui_page_abc = $tmp/long.abc|" \
+        -e "s|^arkui_page_entry.*|arkui_page_entry = $entry|" \
+        "$on_conf" >"$tmp/f-long.conf"
+    run_engine "$tmp/f-long.conf" "$tmp/f-long.log"
+    [ "$code" -eq 0 ] || { tail -20 "$tmp/f-long.log"; fail "long entry (len ${#entry}): expected exit 0, got $code"; }
+    grep -q 'HAPSIM-ARKUI-PAGE-OK' "$tmp/f-long.log" \
+        || fail "long entry (len ${#entry}) was not matched as an export"
+    if grep -q 'reason=page-entry-missing' "$tmp/f-long.log"; then
+        fail "long entry (len ${#entry}) was rejected by the string-table precheck"
+    fi
+done
+
 echo "== typed failure: page abc missing"
 sed 's|^arkui_page_abc.*|arkui_page_abc = /nonexistent/hapsim-arkui.abc|' \
     "$on_conf" >"$tmp/f-missing.conf"
@@ -205,6 +244,24 @@ if grep -q 'HAPSIM-ARKUI-PAGE-OK' "$tmp/f-entry.log"; then
     fail "a missing page entry was reported as PAGE-OK"
 fi
 
+echo "== typed failure: entry is only a substring of a real name"
+# On hapsim-arkui.abc these occur inside arkuiRender/initialRender.  A bare
+# substring precheck accepted them and the runtime's export fallback printed
+# a full success sequence (PAGE-OK) for a name that is not an export.
+for bad in Render in arkuiRend; do
+    sed "s|^arkui_page_entry.*|arkui_page_entry = $bad|" \
+        "$on_conf" >"$tmp/f-sub.conf"
+    run_engine "$tmp/f-sub.conf" "$tmp/f-sub.log"
+    [ "$code" -eq 2 ] || { tail -20 "$tmp/f-sub.log"; fail "substring entry '$bad': expected exit 2, got $code"; }
+    grep -q 'HAPSIM-ARKUI-FAIL reason=page-entry-missing .*appStarted=false' "$tmp/f-sub.log" \
+        || fail "substring entry '$bad' did not emit page-entry-missing"
+    grep -q 'reason=arkui-page-entry-missing' "$tmp/f-sub.log" \
+        || fail "substring entry '$bad' did not map to arkui-page-entry-missing"
+    if grep -q 'HAPSIM-ARKUI-PAGE-OK' "$tmp/f-sub.log"; then
+        fail "substring entry '$bad' was reported as PAGE-OK"
+    fi
+done
+
 echo "== typed failure: page entry throws"
 # main() called as the page entry with no argv throws inside the page step; the
 # engine must report page-failed, not a bootstrap failure or success.
@@ -218,6 +275,31 @@ grep -q 'reason=arkui-page-failed' "$tmp/f-failed.log" \
     || fail "page-failed did not map to arkui-page-failed"
 if grep -q 'HAPSIM-ARKUI-PAGE-OK' "$tmp/f-failed.log"; then
     fail "a throwing page entry was reported as PAGE-OK"
+fi
+
+echo "== typed failure: facade already present at module top level"
+# A real page abc may install a ViewPU global itself.  The bootstrap refuses
+# to shadow it: the facade install throws during main(), which is a failed
+# bootstrap (exit 1), not a page failure.  The top-level assignment runs at
+# module evaluation, before main() installs the facade.
+{
+    echo 'globalThis.ViewPU = function () {};'
+    cat "$root/arkts/bootstrap/bootstrap.js"
+    cat "$root/arkts/page/hello.js"
+} >"$tmp/stub.js"
+"$es2abc" --module --merge-abc --target-api-version "$api" \
+    --record-name com/hapsim/Bootstrap --output "$tmp/stub.abc" "$tmp/stub.js" >/dev/null \
+    || fail "es2abc failed on the top-level-ViewPU variant"
+sed "s|^arkui_page_abc.*|arkui_page_abc = $tmp/stub.abc|" \
+    "$on_conf" >"$tmp/f-facade.conf"
+run_engine "$tmp/f-facade.conf" "$tmp/f-facade.log"
+[ "$code" -eq 1 ] || { tail -20 "$tmp/f-facade.log"; fail "facade-init: expected exit 1, got $code"; }
+grep -q 'HAPSIM-ARKUI-FAIL reason=facade-init detail=already-present appStarted=false' \
+    "$tmp/f-facade.log" || fail "facade-init did not emit its typed event"
+grep -q 'reason=bootstrap-failed' "$tmp/f-facade.log" \
+    || fail "facade-init did not map to bootstrap-failed"
+if grep -q 'HAPSIM-ARKUI-PAGE-OK' "$tmp/f-facade.log"; then
+    fail "a failed facade install was reported as PAGE-OK"
 fi
 
 echo "P5D0-INTEGRATION-OK"

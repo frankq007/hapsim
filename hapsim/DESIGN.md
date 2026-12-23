@@ -3374,7 +3374,9 @@ com.hapsim.fixture/
     - **硬发现（D0 新增）**：1.1 `EcmaVM` 一个进程只执行一个 abc——第二次
       `ExecuteModuleBufferSecure`（以及 `Execute`/`ExecuteModuleBuffer`/
       `ExecuteModuleFromBuffer`/`ExecuteSecureWithOhmUrl`）对任何 buffer 都
-      失败。因此页面不能是 bootstrap 之后另跑的 page abc；D0 按真实应用
+      失败（可重跑探针：`spikes/p5d/two_abc_probe.c` +
+      `run-two-abc-probe.sh`，默认不接门禁）。因此页面不能是 bootstrap
+      之后另跑的 page abc；D0 按真实应用
       形态把 bootstrap + 页面合进同一 record（`hapsim-arkui.abc`，导出
       `main` + `arkuiRender`），只执行一次。facade 全局在 `main` 运行时装，
       晚于模块实例化，故页面类在 `arkuiRender()` 内创建（偏差已记录）。
@@ -3383,8 +3385,10 @@ com.hapsim.fixture/
       `observeComponentCreation2` + `Column`/`Text`），生成与校验见
       `arkts/page/`（`build.sh` 用 `ark_disasm` 断言两个导出）。
     - **facade 最小集**：hello 页实际只加载 `ViewPU`/`Column`/`Text`；ams
-      真实 HAP 的 98 个全局逐项「实现/延后」见 `arkts/page/README.md`。
-      缺的全局在页面执行时报 `ReferenceError` → `arkui-page-failed`，不静默。
+      真实 HAP 的 `tryldglobalbyname` 清点为 68 个去重名字 / 1690 次调用
+      （完整清单与复现命令见 `spikes/p5d/ams-globals.txt`），逐项「实现/
+      延后」见 `arkts/page/README.md`。缺的全局在页面执行时报
+      `ReferenceError` → `arkui-page-failed`，不静默。
     - **证据**：`HAPSIM-ARKUI-FACADE-OK` → `HAPSIM-VIEW-TREE n=2
       types=Column>Text text="hello"` → `HAPSIM-FRAME-SINK-CALL` →
       `HAPSIM-ARKUI-PAGE-OK`，`appStarted=false`。验收
@@ -3394,8 +3398,11 @@ com.hapsim.fixture/
       `arkui-page-entry-missing` / `arkui-page-failed`（exit 2），facade
       安装失败为 `bootstrap-failed`（exit 1），sink 失败为 `sink-call` →
       `arkui-page-failed`；全部 `appStarted=false`，失败不打印成功事件。
-      entry 预检在 launcher 做，因为镜像 `GetExportObjectFromOhmUrl` 对未知
-      名字会回退到首个导出。
+      entry 预检在 launcher 做：按 panda 字符串表**长度标签精确匹配**
+      （ULEB128 标签 + 精确字节 + NUL），因为镜像
+      `GetExportObjectFromOhmUrl` 对未知名字会回退到首个导出。裸子串或只
+      右锚定会假阳性（`Render`/`in`/`arkuiRend` 都是
+      `arkuiRender`/`initialRender` 的子串），按长度标签精确匹配才不会误报。
     - **量级/边界**：D0 完成；P5-D1（CPU Skia + 自有帧 sink）约 1–2 周，
       不需要 static VM、不需要真实 WMS/RS。像素、窗口、`UIContent` 首帧
       仍属 D1–D3，本项不做。
