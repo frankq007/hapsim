@@ -408,3 +408,261 @@ deflate）编码 + 内置 SHA-256 + realpath 容器校验。非 ASCII 码点显�
 
 验收与像素断言见 `tests/integration/p5d1.sh`；接口与失败 token 见
 DESIGN §7.13 与 §18.1 第 24 项。
+
+## 10. P5-D2 路线评估：A（libwm 同 SONAME + 本地 Window）vs B（4606 SA stub）（2026-12-23）
+
+本节是**只读评估**：用真实镜像取证，不改 D2 行为代码、不动 D1 契约、不加
+外部依赖。证据命令全部列在 §10.6；产物只落在 `/tmp`，不入库。
+
+### 10.1 环境与两条路线
+
+- 运行时仍来自模拟器镜像：`version=7.0.0.130`、`api=26`、`x86_64`
+  （`docs/RUNTIME-FROM-IMAGE.md` §6）；本机 `OHOS_SRC` 源码树是
+  **OpenHarmony 7.0.0.21**（`base/startup/init/services/etc/param/ohos.para:32`），
+  两者不是同一构建，§10.2 的 vtable 漂移即来自这里。
+- **libwm 只在 p06 闭包里**：`.work/sysroot-p06/system/lib64/libwm.z.so`
+  （2,927,784 B），**主 `.work/sysroot` 没有**。P5-D0/D1 的硬门禁用主
+  sysroot，所以“把真实 libwm 接进运行链”不是免费项。
+- A：提供同 SONAME `libwm.z.so`，只实现客户端真正 import 的入口
+  （`Window::Create` 等）+ 一个本地 `Window` 派生对象；其余符号不转发时
+  必须 fail-closed。
+- B：让 P5-C 的本地 SAM 在 4606 上返回本地 `IWindowManager` stub；客户端
+  仍是镜像的 `WindowAdapter`/`WindowManagerProxy`。
+
+### 10.2 方案 A 证据
+
+**导出面**。libwm 的 `.dynsym` 共 571 个定义符号，`OHOS::Rosen::Window::`
+只有 21 个，且全是静态工厂/查询：
+
+```text
+$ nm -D --defined-only .work/sysroot-p06/system/lib64/libwm.z.so | c++filt \
+    | grep -c 'OHOS::Rosen::Window::'
+21
+$ nm -D --defined-only …/libwm.z.so | c++filt | grep 'Window::Create'
+T … Window::Create(std::__h::basic_string… const&, sptr<WindowOption>&,
+                    shared_ptr<AbilityRuntime::Context> const&, WMError&, shared_ptr<RSUIContext> const&)   # 0x162130
+T … Window::Create(std::__h::basic_string… const&, sptr<WindowOption>&, std::__h::… string&, …)          # 0x1621a0
+T … Window::Create(sptr<WindowOption>&, …, sptr<IRemoteObject> const&, …)                                # 0x1627b0
+```
+
+`Show`/`Destroy`/`Hide`/`SetUIContent` **不是导出符号**：它们在
+`interfaces/innerkits/wm/window.h` 里是**带内联默认实现的 virtual**
+（`Destroy` 1644、`Show` 1668、`SetUIContentByName` 2559、`GetUIContent`
+2612），客户端通过这些 slot 做虚调用，不需要符号。`libace_compatible.z.so`
+实际从 libwm import 的 `Window*` 也只有 6 个（Create/Find/Get*），全表
+并集见下。
+
+**对象布局与 vtable 槽数**（用镜像同款 OHOS clang + 源码头编译探针，
+`-Xclang -fdump-vtable-layouts` / `-fdump-record-layouts`）：
+
+```text
+sizeof(OHOS::Rosen::Window) = 24      # vptr + virtual RefBase(vptr, refs_)，无其它字段
+HapsimProbeWindow vtable    = 506 entries = 3 header + 503 function slots
+关键 slot（去掉 3 个 header 后的下标）：
+  Destroy                   54
+  Show(uint32_t,bool,bool)  57
+  Hide(uint32_t,bool,bool)  61
+  SetUIContentByName        162
+  GetUIContent              167
+```
+
+镜像侧：`Window` 自身没有导出的 `_ZTV`（键函数全内联，被 strip）；
+`WindowSceneSessionImpl` 的 vtable 有导出（8,392 B，主组 **692 slots**），
+而它继承 `WindowSessionImpl : public Window`。本地 Window 基类 503 slots，
+派生两层的增量约 189 —— 与镜像主组 692 的数量级一致。**只有 1 个 slot
+能解出动态符号名**（`WindowSceneSessionImpl::SetPrivacyMode`），所以
+“逐槽名字基线”在镜像侧不可得，D2 的 vtable 检查只能做槽数 + 少数可命名
+slot。
+
+**ABI 漂移（重要风险，已实测）**：镜像里 `WindowSceneSessionImpl::
+SetPrivacyMode` 位于主组 function slot **103**
+（`(0x360-0x28)/8`，address point `+0x28`），同一方法在 7.0.0.21 头文件里
+是 slot **88**（dump index 91 − 3）。**镜像的 window.h 在该方法之前比源码树
+多约 15 个 virtual**。结论：用当前 `OHOS_SRC` 头编译的本地 Window 对象，
+**不能安全地交给镜像里预编译的 ACE/AbilityRuntime 做虚调用**；如果 D2
+的调用方也是我们自己的 shim（同一份头），ABI 自洽，这一条不触发。
+
+**可构建性**。A 的探针已实际编译、链接成功（`/tmp/libwm_probe2.z.so`，
+199 KB），且 `Window::Create` 的 mangling 与镜像逐字节一致：
+
+```text
+本地：_ZN4OHOS5Rosen6Window6CreateERKNSt3__h12basic_string…
+镜像：_ZN4OHOS5Rosen6Window6CreateERKNSt3__h12basic_string…
+```
+
+前提是 OHOS clang 的 libc++ 必须用 **`std::__h`** 命名空间：SDK 头默认
+`__n1`（`llvm/include/libcxx-ohos/include/c++/v1/__config_site:13`），
+一个仓库内 shadow 的 `__config_site`（仅把 `_LIBCPP_ABI_NAMESPACE` 改为
+`__h`）放在 `-I` 最前即可，实测 mangling 从 `__n1` 变为 `__h`。不需要新
+外部依赖。
+
+**依赖闭包（关键对比）**：
+
+```text
+镜像 libwm 的 NEEDED = 39 项
+  其中 26 项在主 .work/sysroot 里不存在（libwmutil/librender_service_client/
+  libace_uicontent/libimage_native/lib2d_graphics/…）
+传递闭包（p06+主 sysroot 解析）= 216 个 so、约 111.7 MiB，另有 7 个连 p06 都缺
+A 的本地探针 NEEDED = libc++.so / libutils.z.so / libc.so       # 3 项，全在主 sysroot
+```
+
+**转发其余符号的成本**：全量 571 个导出；把 app 侧 8 个主要消费者
+（`libace_compatible`、`libruntime`、`libabilityms`、`libappexecfwk_core`、
+`libui_extension`、`libwindow_native_kit`、`libabilitykit_native`、
+`libappkit_native`）的 undefined 与 libwm 导出求交，**并集 80 个**
+（ACE 一个库只要 24 个；其中 WindowOption 的 setter/ctor 约 31 个）。
+若“转发”实现为 dlopen 真实 libwm，则重新拖入 216-lib/111.7 MiB 闭包且
+只有 p06 有该库；若只做本地实现，未实现的符号必须在加载期 fail-closed
+（版本脚本 + 明确错误），不能静默返回成功。
+
+**与门禁/构建的耦合**：A 的 shim 走 P5-A 的 `LD_LIBRARY_PATH` 前言注入
+（§18.1 第 10 项），构建放在 `native/shims/build.sh` 体系；本地探针只有
+3 个 NEEDED，**不引入 p06**，P3/P5-D0/D1 的主 sysroot 门禁保持不变。
+新增成本是：WindowOption 等本地数据类的实现、`__config_site` 兼容头、
+以及一份本地 vtable 基线检查。
+
+### 10.3 方案 B 证据
+
+**SA 4606 与客户端路径**：
+
+```text
+system_ability_definition.h:286   WINDOW_MANAGER_SERVICE_ID = 4606
+sa_profile/4606.json              name: 4606
+window_adapter.cpp:576-593        SystemAbilityManagerClient → GetSystemAbility(4606)
+                                  → iface_cast<IWindowManager>(remoteObject)
+window_manager_proxy.cpp:32-76    CreateWindow → SendRequest(TRANS_ID_CREATE_WINDOW)
+```
+
+**接口规模**（`wmserver/include/zidl/window_manager_interface.h`）：
+
+```text
+IWindowManager virtual 声明            138
+  纯虚 (= 0)                          40
+  带内联默认实现                      98
+镜像 WindowManagerProxy vtable        1,352 B；主组 extract 到 151 slots
+客户端 proxy 实际发 IPC 的 TRANS_ID   41   （window_manager_proxy.cpp 的 41 次 SendRequest）
+```
+
+**为什么 B 不能省掉真实 libwm**：B 只替换服务端。`Window::Create` →
+`WindowSceneSessionImpl`/`WindowAdapter`/`Session`/`WindowManagerProxy` 仍然
+在 libwm 里，要先把它们加载起来；那 26 个主 sysroot 缺失的 NEEDED 和
+216-lib 闭包一个都不少。B 还需要客户端能把请求编码成**与镜像逐字节一致的
+parcel**：
+
+```text
+CreateWindow（window_manager_proxy.cpp:32-76）
+  WriteInterfaceToken(GetDescriptor())
+  WriteRemoteObject(window->AsObject())          # 客户端 IWindow stub
+  WriteParcelable(property.GetRefPtr())          # WindowProperty，字段多
+  surfaceNode->Marshalling(data)                 # RSSurfaceNode，真实图形类
+  WriteRemoteObject(token)
+  reply: ReadUint32 windowId, WindowFlags, ApiCompatibleVersion
+```
+
+`WindowProperty`/`RSSurfaceNode` 的 Marshalling 需要真实类型实现；自己没有
+这些类就只能继续加载 libwm/RS。**最小 Create/Show 路径**要处理的 code
+至少包括 CreateWindow、AddWindow、RemoveWindow、DestroyWindow、
+RequestFocus、GetAvoidArea、UpdateProperty（+ 注册/注销回调），即 41 个
+code 里的 ~8 个；每个还有 reply 解析、`sptr<IRemoteObject>` 生命周期、
+死亡回调与 `IWindow`/`IWindowManagerAgent` 回调对象。CDE/parcel 面明显
+大于 A。
+
+**fail-closed 弱点**：138 个 virtual 里 98 个有内联默认实现（不少返回
+`WM_OK`）。B 的服务端 stub 若只回“成功”而不真正实现，客户端会**静默假
+成功**；要区分“没实现”只能对 41 个 code 逐个返回受控负 errno，并保证
+客户端不把默认 OK 当成功。这与 D1 的“每个失败都有类型化 token”口径冲突，
+需要额外设计。
+
+**与 P5-C 的衔接**：本地 SAM 已经有注册表（`native/shims/local_sa.cpp:247`
+默认 180/401），加 4606 是机械改动；但 `iface_cast` 会把本地对象包成真实
+`WindowManagerProxy`，所以本地对象实现的是 `IRemoteObject::OnRemoteRequest`
+而不是 138 个 virtual。
+
+### 10.4 对比
+
+| 维度 | A：同 SONAME libwm + 本地 Window | B：本地 4606 IWindowManager stub |
+|---|---|---|
+| 是否仍需真实 libwm | 否（自包含），可选转发 | **是**（客户端全在 libwm） |
+| 主 sysroot 可跑 | 是（探针 NEEDED 仅 3 项） | 否（26 个 NEEDED 缺，需 p06） |
+| 依赖闭包 | 本地实现≈0；转发=216 libs/111.7 MiB | 与真实 libwm 相同 + 服务端 stub |
+| 需要覆盖的 ABI | 21 个 Window 导出 + 用到的 WindowOption；本地 vtable 503 slots（自洽） | 138 virtual / 41 个 IPC code（实现 OnRemoteRequest） |
+| parcel/CDE 复杂度 | 低（同进程直接调用） | 高（WindowProperty/RSSurfaceNode/回调 parcel 逐字节一致） |
+| 与 D1 sink 耦合 | 直接：本地 Window::Show 可调 `hapsim_frame_sink_write` | 间接：先要让真实窗口客户端跑起来 |
+| 与 P5-A/B/C 注入一致 | 是（LD_LIBRARY_PATH 前言 + 同 SONAME + 本地对象） | 是（扩展本地 SAM 注册表） |
+| fail-closed | 可控（显式 override，其余拒绝） | 弱（98 个默认 `WM_OK`，易假成功） |
+| 主要风险 | 头文件与镜像差 ~15 个 vtable slot（§10.2） | 客户端/服务端 parcel 漂移 + 仍绑 p06 |
+
+### 10.5 结论
+
+**主路径选 A（同 SONAME `libwm.z.so` + 本地 `Window` 派生对象）**，理由按
+优先级：1) 只有 A 能在主 sysroot / 现有硬门禁上自洽运行，探针 NEEDED 仅
+`libc++/libutils/libc`，不把 p06 的 111.7 MiB 闭包绑进 P3/P5-D0/D1；
+2) A 与 P5-A/B/C 的注入模型完全一致（前置搜索路径 + 同 SONAME + 本地
+对象），不需要新的注入点；3) A 的 CDE/parcel 面为零（同进程虚调用），B
+必须逐字节复刻 41 个 IPC code 的 parcel 且仍加载真实 libwm；4) A 的
+fail-closed 由我们自己的 override 决定，B 的 98 个默认 `WM_OK` 会把“没做”
+伪装成成功；5) 与 D1 frame sink 的耦合点最直接：`Window::Show()` 里把
+draw/帧配置交给现有 `native/framesink`。
+
+**A 的实施前提（D2 范围）**：
+
+1. D2 的调用方是**我们自己的** window facade（engine/runtime shim 侧），
+   与本地 Window 对象用同一份头编译；D2 **不承诺**镜像预编译 ACE 能直接
+   拿这个对象。镜像 ACE 兼容留给 D3 决策。
+2. 构建补两个确定项：仓库内 shadow `__config_site` 把
+   `_LIBCPP_ABI_NAMESPACE` 设为 `__h`；链接用 `-nostdlib++` + 镜像
+   `libc++.so`/`libutils.z.so`，DT_NEEDED 只允许这三项。
+3. 本地 shim 提供 `Window::Create`（用到的那一个重载）+ D2 路径用到的
+   `WindowOption` 方法；其余符号不 dlopen 真实 libwm，加载期 fail-closed。
+4. D2 的 “surface” 定义为 **D1 frame sink 句柄**，不是 `RSSurfaceNode`；
+   `GetSurfaceNode()` 返回空并打类型化事件，绝不伪造 RS 对象。
+5. 加一个像 `p5.sh` A0 的本地 vtable 基线检查：提交本地对象前 N 个 slot
+   的名字/顺序基线，并把镜像 `WindowSceneSessionImpl` 主组的 **692** 与
+   本地基类 **503** 作为数量校验；一旦镜像版本变化，检查先红，而不是
+   运行时踩错 slot。
+
+**风险与退路**：
+
+- R1（已实测）头文件漂移：镜像 `SetPrivacyMode` slot 103 vs 源码 88。
+  这是 A 对**预编译镜像消费者**的硬风险。退路：(a) 若 D3 必须让 ACE 调
+  本地 Window，先固定与镜像同版本的 window 头（按镜像 `7.0.0.130` 取源），
+  再用 vtable 基线校验；(b) 否则回到 B，但必须接受真实 libwm + p06 闭包。
+- R2 默认 virtual 返回 `WM_OK` 会造成假成功：D2 对调用路径上的方法全部
+  override 为显式成功/`WM_ERROR_DEVICE_NOT_SUPPORT`，并用事件断言“未实现
+  的方法不会被调用”。
+- R3 `Window::Find`/`GetTopWindow*` 的全局身份需要最小本地表；没有表就
+  返回空 + 类型化事件，不返回悬空对象。
+- R4 若后续要求真实 `RSSurfaceNode`/RS，A 的“无图形闭包”优势消失，需
+  重新评估 B 或引入 p06；这不是 D2 的目标。
+
+### 10.6 复现命令
+
+```bash
+cd hapsim
+so=.work/sysroot-p06/system/lib64/libwm.z.so
+
+# 1) 导出面/依赖
+nm -D --defined-only "$so" | c++filt | grep -c 'OHOS::Rosen::Window::'
+readelf -d "$so" | grep NEEDED
+for lib in $(readelf -d "$so" | sed -n 's/.*NEEDED.*\[\(.*\)\]/\1/p'); do
+  test -e ".work/sysroot/system/lib64/$lib" ||
+  test -e ".work/sysroot/system/lib64/platformsdk/$lib" ||
+  echo "missing-main $lib"; done
+
+# 2) vtable（复用 p5 的解析器，脚本见 /tmp/dump_vtable.py 的同款逻辑）
+python3 native/shims/vtable_check.py --so "$so" --dump 2>&1 | grep P5-VTABLE-DUMP
+
+# 3) 本地 Window 探针（只读评估用，不入库）
+#    头文件：$OHOS_SRC/foundation/window/window_manager/...（见 §10.2 的 include 列表）
+#    编译：x86_64-unknown-linux-ohos-clang++ -std=c++17 -fno-exceptions -fno-rtti \
+#          -Wno-c++11-narrowing -I<shadow __config_site> <includes> \
+#          -c -Xclang -fdump-vtable-layouts        # 506 entries / Show slot 57
+#          -c -Xclang -fdump-record-layouts        # Window sizeof=24
+#    链接：-fPIC -shared -nostdlib++ -Wl,-soname,libwm.z.so \
+#          -L$sys/system/lib64 -L$sys/system/lib64/chipset-pub-sdk \
+#          -l:libc++.so -l:libutils.z.so           # NEEDED = 3
+
+# 4) 接口规模
+grep -c 'virtual ' $OHOS_SRC/foundation/window/window_manager/wmserver/include/zidl/window_manager_interface.h
+grep -c 'SendRequest(' $OHOS_SRC/foundation/window/window_manager/wmserver/src/zidl/window_manager_proxy.cpp   # 41
+```

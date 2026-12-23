@@ -3574,3 +3574,10 @@ com.hapsim.fixture/
    JSNApi 1.1 + bootstrap ArkUI facade，按 P5-D0→D3 推进（见 §18.1 第 23
    项）。P5-D0 已实现；static VM（b）不采用。窗口/真实 RS 仍是 D2/D1 的
    独立卡点，证据见 `spikes/p5d/README.md`。
+7. **P5-D2 路线（A/B）待 owner 裁决**：评估结论与证据在
+   `spikes/p5d/README.md` §10（2026-12-23，只读取证）。建议主路径 A
+   （同 SONAME `libwm.z.so` + 本地 `Window` 派生对象），前提是 D2 调用方
+   与本地对象同头编译，且镜像头漂移（实测 `SetPrivacyMode` vtable slot
+   103 vs 源码 88）在 D3 前处理；B（4606 本地 stub）不能免掉真实 libwm
+   与 p06 闭包，且 parcel/fail-closed 成本更高。本项只登记建议，不改变
+   任何现有契约。
