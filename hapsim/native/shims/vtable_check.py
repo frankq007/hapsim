@@ -23,6 +23,18 @@ The interface slots are compared against two independent, committed files:
 Both baselines are hand-transcribed from those sources (see the header of each
 file); this script never parses the OHOS source tree and never generates them.
 
+With ``--local-obj native/shims/out/<arch>/local_sa.o`` it also compares the
+shim's *own* table: the 40 interface slots at ``_ZTV8LocalSAM`` +0x30..+0x168
+are read from the object's ``.rela.data.rel.ro``, demangled and normalized,
+and compared slot by slot against baseline A.  This closes the gap where the
+image could match the baseline while local_sa.cpp's declarations drifted (a
+swap of the last two virtuals).  local_sa.cpp uses opaque stand-ins for the
+image's reference parameters and distinct names for its overloads, so the
+local comparison pins declaration order by method name (after the documented
+alias map) and parameter shape (value vs reference), not by wire-type
+spelling.  Group B has no local
+counterpart and is not compared.
+
 Slot offsets in the report are printed relative to the "interface base", i.e.
 the first interface slot is ``+0x18`` in both groups, matching the offsets used
 by the P5-C probe and by the P5-C review.  The absolute address of each slot
@@ -46,14 +58,39 @@ DEFAULT_A = os.path.join(HERE, "surface", "vtable_group_a.txt")
 DEFAULT_B = os.path.join(HERE, "surface", "vtable_group_b.txt")
 
 VTABLE_SYMBOL = "_ZTVN4OHOS25SystemAbilityManagerProxyE"
-SHT_DYNSYM = 11
+SHT_SYMTAB = 2
 SHT_RELA = 4
+SHT_DYNSYM = 11
 SHF_EXECINSTR = 0x4
-STT_FUNC = 2
 STT_OBJECT = 1
+STT_FUNC = 2
+STT_SECTION = 3
 R_X86_64_64 = 1
 R_X86_64_GLOB_DAT = 6
 R_X86_64_RELATIVE = 8
+
+# Local-table mode (--local-obj).  local_sa.o is a relocatable ELF; its own
+# _ZTV8LocalSAM carries the interface slots the shim actually dispatches
+# through.  The 40 named slots sit at +0x30..+0x168 after the inherited
+# dtor/AsObject entries (+0x18/+0x20/+0x28); the tail is a RefBase group for
+# the LocalStub part of the object, not part of this check.
+LOCAL_VTABLE_SYMBOL = "_ZTV8LocalSAM"
+LOCAL_SLOT_START = 0x30
+LOCAL_SLOT_END = 0x168
+# local_sa.cpp deliberately spells the image's overloads with separate names
+# (C++ needs distinct declarations for the opaque stand-ins it uses).  Map
+# those names back to the image overload family before comparing; the check
+# is declaration order by name + parameter shape (value vs reference), not
+# wire-type spelling: local_sa's parameters are intentional stand-ins (void*,
+# int32 type ids), so comparing kind strings would flag 29 slots by design
+# and prove nothing.
+LOCAL_NAME_ALIASES = {
+    "GetSystemAbilityRemote": "GetSystemAbility",
+    "CheckSystemAbilityRemote": "CheckSystemAbility",
+    "CheckSystemAbilityExist": "CheckSystemAbility",
+    "LoadSystemAbilityCb": "LoadSystemAbility",
+    "LoadSystemAbilityDevice": "LoadSystemAbility",
+}
 
 INTERFACE_OFFSET = 0x18  # first interface slot, as used by the P5-C probe
 GROUP_B_OFFSET = -112    # offset-to-top of the ISystemAbilityManager subobject
@@ -102,25 +139,34 @@ class Elf:
         self.shstr = self._slice(shstr["offset"], shstr["size"])
         for section in self.sections:
             section["name"] = self._cstr(self.shstr, section["name_off"])
-        self.dynsyms = []
-        dynsym = self._section_by_type(SHT_DYNSYM)
-        if dynsym is None:
-            raise ValueError("no dynamic symbol table")
-        dynstr = self.sections[dynsym["link"]]
-        strings = self._slice(dynstr["offset"], dynstr["size"])
-        entsize = dynsym["entsize"] or 24
-        for offset in range(0, dynsym["size"], entsize):
+        self.dynsyms = self._parse_symbols(self._section_by_type(SHT_DYNSYM))
+        self.symtab = self._parse_symbols(self._section_by_type(SHT_SYMTAB))
+        if not self.dynsyms and not self.symtab:
+            raise ValueError("no dynamic or static symbol table")
+
+    def _parse_symbols(self, section):
+        if section is None:
+            return []
+        strings = self._slice(
+            self.sections[section["link"]]["offset"],
+            self.sections[section["link"]]["size"],
+        )
+        symbols = []
+        entsize = section["entsize"] or 24
+        for offset in range(0, section["size"], entsize):
             fields = struct.unpack_from(
-                "<IBBHQQ", self._slice_raw(dynsym["offset"] + offset, 24)
+                "<IBBHQQ", self._slice_raw(section["offset"] + offset, 24)
             )
-            self.dynsyms.append(
+            symbols.append(
                 {
                     "name": self._cstr(strings, fields[0]),
                     "info": fields[1],
+                    "shndx": fields[3],
                     "value": fields[4],
                     "size": fields[5],
                 }
             )
+        return symbols
 
     def _slice_raw(self, offset, size):
         return self.data[offset : offset + size]
@@ -302,6 +348,120 @@ def load_baseline(path):
     return entries
 
 
+def signature_key(signature_text, aliases=None):
+    """Comparison key for one slot: method name plus parameter shape.
+
+    local_sa.cpp spells the image's overloads with separate names (and opaque
+    parameter stand-ins), so exact kind spelling cannot be compared.  The key
+    keeps the whole declaration order comparable: the name (after the alias
+    map for the five renamed overloads) and, per parameter, whether it is a
+    value (primitive or enum) or a reference/pointer.  That separates the
+    by-value and by-reference overloads of the same name and catches swaps
+    such as OnUserStateChanged / SetSamgrIpcPrior.  Only slots that differ
+    solely in the referred-to C++ type while sharing name and shape (e.g.
+    CheckSystemAbility's string&/bool& out-params at slots 7 and 9) are
+    indistinguishable, because local_sa deliberately uses one opaque stand-in
+    for both.
+    """
+    match = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\((.*)\)$", signature_text)
+    if not match:
+        return signature_text
+    name, params = match.group(1), match.group(2).strip()
+    if aliases:
+        name = aliases.get(name, name)
+    shapes = []
+    for kind in split_params(params) if params else []:
+        shapes.append("obj" if kind.endswith("&") or kind.endswith("*") else "int")
+    return "%s(%s)" % (name, ",".join(shapes))
+
+
+def read_local_vtable(path):
+    """Return the 40 interface slots of local_sa.o's own _ZTV8LocalSAM."""
+    elf = Elf(path)
+    if not elf.symtab:
+        raise ValueError("no static symbol table in " + path)
+    vtable = next(
+        (
+            symbol
+            for symbol in elf.symtab
+            if symbol["name"] == LOCAL_VTABLE_SYMBOL
+            and (symbol["info"] & 0xF) == STT_OBJECT
+        ),
+        None,
+    )
+    if vtable is None:
+        raise ValueError("%s not found in %s" % (LOCAL_VTABLE_SYMBOL, path))
+    if vtable["shndx"] >= len(elf.sections):
+        raise ValueError("%s has no defining section" % LOCAL_VTABLE_SYMBOL)
+    rela = next(
+        (
+            section
+            for section in elf.sections
+            if section["type"] == SHT_RELA and section["info"] == vtable["shndx"]
+        ),
+        None,
+    )
+    if rela is None:
+        raise ValueError("no relocation section for " + LOCAL_VTABLE_SYMBOL)
+    reloc_symbols = elf._parse_symbols(elf.sections[rela["link"]])
+    relocs = {}
+    entsize = rela["entsize"] or 24
+    for offset in range(0, rela["size"], entsize):
+        r_offset, r_info, addend = struct.unpack(
+            "<QQq", elf._slice_raw(rela["offset"] + offset, 24)
+        )
+        relocs[r_offset] = (r_info & 0xFFFFFFFF, r_info >> 32, addend)
+    entries = []
+    for relative in range(LOCAL_SLOT_START, LOCAL_SLOT_END + 1, 8):
+        reloc = relocs.get(relative)
+        if reloc is None:
+            raise ValueError(
+                "%s has no relocation at +0x%x" % (LOCAL_VTABLE_SYMBOL, relative)
+            )
+        rtype, index, addend = reloc
+        if rtype != R_X86_64_64:
+            raise ValueError(
+                "%s slot +0x%x uses unsupported relocation type %d"
+                % (LOCAL_VTABLE_SYMBOL, relative, rtype)
+            )
+        symbol = reloc_symbols[index]
+        if (symbol["info"] & 0xF) == STT_SECTION:
+            # R_X86_64_64 against a section symbol: resolve the function
+            # symbol covering the section-relative offset.
+            mangled = None
+            size = None
+            for candidate in elf.symtab:
+                if (candidate["info"] & 0xF) != STT_FUNC:
+                    continue
+                if candidate["shndx"] != symbol["shndx"]:
+                    continue
+                if candidate["value"] != addend:
+                    continue
+                if mangled is None or (candidate["size"] and candidate["size"] < size):
+                    mangled = candidate["name"]
+                    size = candidate["size"]
+            if mangled is None:
+                raise ValueError(
+                    "%s slot +0x%x has no function symbol at section offset +0x%x"
+                    % (LOCAL_VTABLE_SYMBOL, relative, addend)
+                )
+        else:
+            mangled = symbol["name"]
+        if not mangled:
+            raise ValueError(
+                "%s slot +0x%x resolves to an unnamed symbol"
+                % (LOCAL_VTABLE_SYMBOL, relative)
+            )
+        entries.append({"rel": relative, "mangled": mangled})
+    demangled = demangle([entry["mangled"] for entry in entries])
+    for entry, pretty in zip(entries, demangled):
+        _, normalized = signature(pretty)
+        entry["demangled"] = pretty
+        entry["normalized"] = normalized
+        entry["key"] = signature_key(normalized, LOCAL_NAME_ALIASES)
+    return entries
+
+
 def find_groups(elf, relocs, base, size):
     """Return (address_point, offset_to_top) for every vtable header found in
     [base, base+size).  A header is ``[offset_to_top][0][first slot...]`` with
@@ -370,11 +530,25 @@ def main():
     parser.add_argument("--baseline-a", default=DEFAULT_A)
     parser.add_argument("--baseline-b", default=DEFAULT_B)
     parser.add_argument(
+        "--local-obj",
+        default=None,
+        help="also compare this local_sa.o's own _ZTV8LocalSAM against baseline A",
+    )
+    parser.add_argument(
+        "--local-swap",
+        default=None,
+        metavar="OFF1,OFF2",
+        help="swap two local slot offsets before comparing (A0 negative proof)",
+    )
+    parser.add_argument(
         "--dump",
         action="store_true",
         help="print every resolved slot and exit without comparing",
     )
     args = parser.parse_args()
+    if args.local_swap and not args.local_obj:
+        err("vtable_check: --local-swap requires --local-obj")
+        return 2
 
     try:
         elf = Elf(args.so)
@@ -476,6 +650,53 @@ def main():
                    mark, expected, entry["normalized"]))
             if mark == "MISMATCH":
                 failures += 1
+
+    if args.local_obj:
+        try:
+            local_entries = read_local_vtable(args.local_obj)
+        except (ValueError, OSError) as exc:
+            err("vtable_check: " + str(exc))
+            return 2
+        if args.local_swap:
+            try:
+                first, second = (
+                    int(part, 0) for part in args.local_swap.split(",")
+                )
+            except ValueError:
+                err("vtable_check: --local-swap expects two offsets like 0x160,0x168")
+                return 2
+            indexes = {
+                entry["rel"]: index for index, entry in enumerate(local_entries)
+            }
+            if first not in indexes or second not in indexes:
+                err("vtable_check: --local-swap offsets are not local slots: %s"
+                    % args.local_swap)
+                return 2
+            left, right = indexes[first], indexes[second]
+            # Swap the resolved methods, keeping each entry's own slot offset,
+            # exactly as swapping the two virtual declarations would shift
+            # their relocations.
+            for field in ("mangled", "demangled", "normalized", "key"):
+                local_entries[left][field], local_entries[right][field] = (
+                    local_entries[right][field],
+                    local_entries[left][field],
+                )
+            err("P5-VTABLE-LOCAL-SWAP swapped=+0x%x,+0x%x" % (first, second))
+        local_failures = 0
+        if len(local_entries) != len(baseline_a):
+            err("P5-VTABLE-LOCAL-LENGTH local=%d baseline=%d"
+                % (len(local_entries), len(baseline_a)))
+            local_failures += 1
+        for index, (entry, expected) in enumerate(zip(local_entries, baseline_a)):
+            mark = "OK" if entry["key"] == signature_key(expected) else "MISMATCH"
+            err("P5-VTABLE-LOCAL-SLOT slot=%d rel=+0x%x %s expected=%s actual=%s key=%s"
+                % (index, entry["rel"], mark, expected,
+                   entry["normalized"], entry["key"]))
+            if mark == "MISMATCH":
+                local_failures += 1
+        failures += local_failures
+        if local_failures == 0:
+            err("P5-VTABLE-LOCAL-OK slots=%d" % len(local_entries))
 
     if failures:
         err("P5-VTABLE-MISMATCH failures=%d" % failures)

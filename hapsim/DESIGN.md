@@ -1435,6 +1435,19 @@ hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
     来源：它含 32 个 `__cxa_pure_virtual` + 5 个 RefBase 槽，没有任何
     命名的 `SystemAbilityManagerProxy` override。篡改任一基线必须 exit 1
     （`p5.sh` A0 场景的负向证明）。
+    - **本地表也各比一次**（2026-12-23 补）：只比 image vs 基线会漏掉
+      `local_sa.cpp` 自己声明的漂移（例如把末尾
+      `OnUserStateChanged`/`SetSamgrIpcPrior` 对调后，镜像仍 MATCH-OK）。
+      同一脚本的 `--local-obj` 读 `local_sa.o` 的 `.rela.data.rel.ro`，
+      取 `_ZTV8LocalSAM` +0x30…+0x168 的 40 个具名槽，按脚本已有的
+      demangle+normalize 归一后与基线 A 逐槽比对（`P5-VTABLE-LOCAL-OK
+      slots=40`）。local_sa 的引用参数是刻意的 opaque 替身（`void*`、
+      int32 型别 id），且为镜像重载起了独立名字（`...Remote`/`...Cb`/
+      `...Device`/`...Exist`），所以本地比较固定的是**声明顺序**：方法名
+      （经脚本内 alias 表回到镜像重载族）加“值/引用”参数形状，而不是 wire 类型
+      拼写。`p5.sh` A0 同时断言两个 marker；`--local-swap 0x160,0x168`
+      把末尾两槽对调，必须 exit 1 并报 `P5-VTABLE-LOCAL-SLOT … MISMATCH`
+      （A0 的自动化负例，等价于对调声明后重编）。
 - **本地 stub 与引用计数**：每个注册 id 一个 `LocalStub`，派生
   `virtual Parcelable, virtual RefBase`——这正是 `IRemoteObject` 的两个
   虚基形状，镜像内联 `sptr` 代码用 `vptr[-0x20]` 求 `RefBase*`（管理器是

@@ -240,7 +240,17 @@ Check +0x28, Remove +0x30, Check(id,bool&) +0x60).  The construction vtables
 (`_ZTC...ISystemAbilityManagerE`) are not usable as a naming source: they
 hold 32 `__cxa_pure_virtual` slots plus 5 RefBase slots and no named
 `SystemAbilityManagerProxy` override.  `p5.sh` scenario A0 runs the check on
-the image and proves that tampering either baseline exits 1.
+the image and proves that tampering either baseline exits 1.  The same run
+passes `--local-obj`, which reads *our* table from `local_sa.o`
+(`_ZTV8LocalSAM` +0x30..+0x168, 40 named slots via `.rela.data.rel.ro`) and
+compares it to baseline A, so a declaration drift in `local_sa.cpp` is caught
+even while the image still matches; because local_sa uses opaque parameter
+stand-ins and distinct names for the image overloads, that comparison pins
+declaration order by method name (after a small alias map) and parameter
+shape (value vs reference).  A0
+also proves the swap negative: `--local-swap 0x160,0x168` (the relocation
+layout a swapped `OnUserStateChanged`/`SetSamgrIpcPrior` produces) must exit 1
+with a local mismatch.
 
 ## Injection and observability
 

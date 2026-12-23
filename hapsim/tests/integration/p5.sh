@@ -27,6 +27,10 @@ p06=${HAPSIM_P06_SYSROOT:-$root/.work/sysroot-p06}
 loader=$sysroot/system/lib/ld-musl-x86_64.so.1
 ark_lib=$sysroot/system/lib64/platformsdk/libark_jsruntime.so
 [ -f "$loader" ] || { echo "p5: missing $loader (extract the image sysroot first)" >&2; exit 2; }
+# Check the runtime library up front too: a loader-only sysroot used to slip
+# through here and die later in build.sh at libutils.z.so, which pointed at the
+# wrong missing file.  This is the same precondition run-all's P3/P5 gate uses.
+[ -f "$ark_lib" ] || { echo "p5: missing $ark_lib (image runtime; run-all's P3/P5 gate checks the same file)" >&2; exit 2; }
 
 # The P0.6 closure is the only extracted tree with libruntime.z.so.  Rebuild
 # it from the images when absent; a skip is never a pass.
@@ -201,29 +205,37 @@ run_cli() {
     ( unset LD_LIBRARY_PATH; "$@" )
 }
 
-echo "== A0. image vtable matches the committed declaration-order baselines"
+echo "== A0. image vtable and local table match the committed baselines"
 # The only naming source is the image's own _ZTV group (the _ZTC construction
 # vtables are not filled with overrides: they are 32 __cxa_pure_virtual plus
 # five RefBase slots and cannot name the interface).  vtable_check.py reads the
 # .so's relocations and diffs both groups slot by slot against the two
 # hand-transcribed lists under native/shims/surface/.  It never parses
 # if_system_ability_manager.h: p5.sh must stay runnable without an OHOS source
-# tree.  A mismatch is a real ABI break, not a skip.
+# tree.  A mismatch is a real ABI break, not a skip.  The same run also reads
+# our own table from local_sa.o (_ZTV8LocalSAM +0x30..+0x168) and compares it
+# to baseline A, so a drift in local_sa.cpp's declarations is caught even when
+# the image still matches.
+local_obj=$shim_src/local_sa.o
+[ -f "$local_obj" ] || fail "shim build produced no local_sa.o at $local_obj"
 set +e
 python3 -I "$root/native/shims/vtable_check.py" --so "$real_samgr" \
-    >"$tmp/a0.out" 2>"$tmp/a0.err"
+    --local-obj "$local_obj" >"$tmp/a0.out" 2>"$tmp/a0.err"
 code=$?
 set -e
 if [ "$code" -ne 0 ]; then
-    sed -n '1,160p' "$tmp/a0.err" >&2
-    fail "image vtable does not match the committed baselines"
+    sed -n '1,200p' "$tmp/a0.err" >&2
+    fail "image or local vtable does not match the committed baselines"
 fi
 grep -q 'P5-VTABLE-MATCH-OK group=A slots=40 group=B slots=40' "$tmp/a0.err" \
     || fail "the vtable check did not report P5-VTABLE-MATCH-OK"
-# Re-emit the marker on stderr: run-all pipes this script's stdout through
-# `tail -1`, so a stdout-only marker would be swallowed.  It is greppable
-# evidence that the two groups were compared, not just that p5 passed.
+grep -q 'P5-VTABLE-LOCAL-OK slots=40' "$tmp/a0.err" \
+    || fail "the local _ZTV8LocalSAM table did not report P5-VTABLE-LOCAL-OK"
+# Re-emit the markers on stderr: run-all pipes this script's stdout through
+# `tail -1`, so a stdout-only marker would be swallowed.  They are greppable
+# evidence that both tables were compared, not just that p5 passed.
 grep 'P5-VTABLE-MATCH-OK' "$tmp/a0.err" >&2
+grep 'P5-VTABLE-LOCAL-OK' "$tmp/a0.err" >&2
 # Negative proof, one group at a time: tampering a single baseline line must
 # turn the check red (exit 1, a mismatch, not a parse error).
 tampered_a=$tmp/vtable_group_a.bad
@@ -252,6 +264,20 @@ grep -q 'group=B.*MISMATCH' "$tmp/a0-bad-b.err" \
 # stderr next to the MATCH-OK marker.
 sed -n '/MISMATCH/{p;q;}' "$tmp/a0-bad-a.err" >&2
 sed -n '/MISMATCH/{p;q;}' "$tmp/a0-bad-b.err" >&2
+# Negative proof for our own table: swapping the last two declared virtuals
+# (OnUserStateChanged / SetSamgrIpcPrior) must turn the local comparison red.
+# --local-swap performs exactly that swap on the resolved slots, i.e. the
+# relocation layout a swapped declaration order produces in local_sa.o.
+set +e
+python3 -I "$root/native/shims/vtable_check.py" --so "$real_samgr" \
+    --local-obj "$local_obj" --local-swap 0x160,0x168 \
+    >/dev/null 2>"$tmp/a0-local-swap.err"
+bad_swap=$?
+set -e
+[ "$bad_swap" -eq 1 ] || { sed -n '1,20p' "$tmp/a0-local-swap.err" >&2; fail "a swapped local vtable was not rejected with a mismatch (rc=$bad_swap)"; }
+grep -q 'P5-VTABLE-LOCAL-SLOT .*MISMATCH' "$tmp/a0-local-swap.err" \
+    || fail "the local swap did not report a P5-VTABLE-LOCAL-SLOT mismatch"
+sed -n '/LOCAL-SLOT.*MISMATCH/{p;q;}' "$tmp/a0-local-swap.err" >&2
 
 echo "== A. bootstrap under launch-injected shims (real engine)"
 set +e
