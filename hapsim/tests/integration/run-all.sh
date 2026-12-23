@@ -58,20 +58,37 @@ p5_gate() {
     return 0
 }
 
-# Gate-only mode, used by the drill below: mirror the main decision (rc 2 by
-# default, rc 0 only with HAPSIM_ALLOW_P5_SKIP=1, rc 0 + HAPSIM-P5-GATE-READY
-# when the gate is ready) without running the chain.
-if [ "${HAPSIM_P5_GATE_SELFTEST:-0}" = "1" ]; then
-    if p5_gate; then
-        echo "HAPSIM-P5-GATE-READY" >&2
-        exit 0
-    else
-        rc=$?
+# The single READY/SKIP consumer.  Every caller goes through this function, so
+# the skip branch cannot drift between the drill/self-proof path and the real
+# run.  `p5_gate` prints HAPSIM-P5-SKIPPED on a skip and returns 2.
+#   - READY + mode=run: execute p5.sh, then return 0.
+#   - READY + mode=decide: print HAPSIM-P5-GATE-READY, then return 0.
+#   - SKIP: exit 0 when HAPSIM_ALLOW_P5_SKIP=1, else exit 2.  It never falls
+#     through to the caller's success path.
+p5_gate_apply() {
+    local mode=${1:-run}
+    local rc=0
+    p5_gate || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        if [ "$mode" = "run" ]; then
+            echo "== P5 (image vtable + shim ABI)"
+            "$root/tests/integration/p5.sh" | tail -1
+        else
+            echo "HAPSIM-P5-GATE-READY" >&2
+        fi
+        return 0
     fi
     if [ "${HAPSIM_ALLOW_P5_SKIP:-0}" = "1" ]; then
         exit 0
     fi
     exit "$rc"
+}
+
+# Gate-only decision mode, used by the drill: exercise the shared decision
+# without running the chain.  p5_gate_apply owns the exit semantics.
+if [ "${HAPSIM_P5_GATE_SELFTEST:-0}" = "1" ]; then
+    p5_gate_apply decide
+    exit 0
 fi
 
 # gate_run <fake-dir> <label> <want-rc> <want-stderr> [VAR=value ...]
@@ -101,6 +118,42 @@ gate_run() {
         exit 1
     fi
     rm -f "$gate_err"
+}
+
+# gate_run_main <fake-dir> <label> <want-rc> <want-stderr> <forbidden-stdout>
+#                     [VAR=value ...]
+# One sub-run through the real main gate path: HAPSIM_P5_GATE_ONLY_MAIN=1
+# skips cargo/integration but calls the same p5_gate_apply the normal run
+# does.  HAPSIM_P5_GATE_SKIP_DRILL=1 keeps that child from recursing into the
+# drill.  The forbidden marker proves a skip did not fall through to
+# HAPSIM-P1-P3-OK.
+gate_run_main() {
+    local fake=$1
+    local gate_label=$2
+    local gate_want_rc=$3
+    local gate_want_text=$4
+    local gate_forbid=$5
+    shift 5
+    local gate_out gate_err gate_rc
+    gate_out=$(mktemp "${TMPDIR:-/tmp}/hapsim-p5-main.XXXXXX")
+    gate_err=$(mktemp "${TMPDIR:-/tmp}/hapsim-p5-main.XXXXXX")
+    set +e
+    env -u HAPSIM_ALLOW_P5_SKIP -u HAPSIM_P5_FORCE_MISSING_SYSROOT \
+        -u HAPSIM_P5_GATE_SELFTEST -u HAPSIM_P5_GATE_SKIP_DRILL \
+        HAPSIM_P5_GATE_ONLY_MAIN=1 HAPSIM_P5_GATE_SKIP_DRILL=1 "$@" \
+        "$root/tests/integration/run-all.sh" >"$gate_out" 2>"$gate_err"
+    gate_rc=$?
+    set -e
+    if [ "$gate_rc" -ne "$gate_want_rc" ] ||
+        ! grep -q "$gate_want_text" "$gate_err" ||
+        grep -q "$gate_forbid" "$gate_out"; then
+        sed -n '1,20p' "$gate_err" >&2
+        sed -n '1,20p' "$gate_out" >&2
+        rm -f "$gate_out" "$gate_err"
+        echo "run-all: P5 main-gate drill '$gate_label' expected rc=$gate_want_rc + '$gate_want_text' and no '$gate_forbid', got rc=$gate_rc" >&2
+        exit 1
+    fi
+    rm -f "$gate_out" "$gate_err"
 }
 
 # Drill every branch deterministically against synthetic paths, so no branch
@@ -155,26 +208,31 @@ p5_drill() {
     gate_run "$fake" p06-only 0 'HAPSIM-P5-GATE-READY' \
         HAPSIM_IMAGE_SYSROOT="$fake/sysroot" HAPSIM_P06_SYSROOT="$fake/p06" \
         HAPSIM_IMAGES="$fake/no-images" OHOS_SRC="$fake/ohos"
+    # Real main-gate path, not the decision-only copy: a forced skip must
+    # exit 2 and must never fall through to HAPSIM-P1-P3-OK.  This is what
+    # catches a skip branch that was turned into "continue".
+    gate_run_main "$fake" forced-main 2 'HAPSIM-P5-SKIPPED reason=forced' \
+        'HAPSIM-P1-P3-OK' \
+        HAPSIM_IMAGE_SYSROOT="$fake/sysroot" HAPSIM_P06_SYSROOT="$fake/p06" \
+        HAPSIM_IMAGES="$fake/images" OHOS_SRC="$fake/ohos" \
+        HAPSIM_P5_FORCE_MISSING_SYSROOT=1
     rm -rf "$fake"
-    echo "HAPSIM-P5-GATE-DRILL-OK forced-rc=2 allow-rc=0 reasons=sysroot,p06-images,ohos-src selfheal=ready" >&2
+    echo "HAPSIM-P5-GATE-DRILL-OK forced-rc=2 allow-rc=0 reasons=sysroot,p06-images,ohos-src selfheal=ready main=skip-rc-2" >&2
 }
 
-# Self-proof short circuit: the self-proof only needs the drill plus the main
-# gate decision and exit semantics (it guards env leakage, markers and rc).
-# Running cargo/selftests/p1/p3/p4/p5 here would double the runtime and would
-# expose this child to unrelated unit-test flakes.
+# Self-proof short circuit: the self-proof only needs the drill plus the real
+# main gate path (it guards env leakage, markers and rc).  Running
+# cargo/selftests/p1/p3/p4/p5 here would double the runtime and would expose
+# this child to unrelated unit-test flakes.  p5_gate_apply is the same
+# function the normal run uses, so this child exercises the real skip branch.
+# HAPSIM_P5_GATE_SKIP_DRILL=1 lets gate_run_main reuse this path without
+# recursing into the drill.
 if [ "${HAPSIM_P5_GATE_ONLY_MAIN:-0}" = "1" ]; then
-    p5_drill
-    if p5_gate; then
-        echo "HAPSIM-P5-GATE-READY" >&2
-        exit 0
-    else
-        rc=$?
+    if [ "${HAPSIM_P5_GATE_SKIP_DRILL:-0}" != "1" ]; then
+        p5_drill
     fi
-    if [ "${HAPSIM_ALLOW_P5_SKIP:-0}" = "1" ]; then
-        exit 0
-    fi
-    exit "$rc"
+    p5_gate_apply run
+    exit 0
 fi
 
 toolchain=$root/.work/toolchain
@@ -328,20 +386,29 @@ if [ "${HAPSIM_P5_SELFPROOF_ACTIVE:-0}" != "1" ]; then
         echo "run-all: FORCE+ALLOW full run expected rc=0 + HAPSIM-P5-SKIPPED on stderr, got rc=$self_rc" >&2
         exit 1
     fi
+    # FORCE without ALLOW must exit 2 through the same main gate path and
+    # must not fall through to the success marker.  This is the direct
+    # mutation lock on the main skip branch.
+    set +e
+    env -u HAPSIM_ALLOW_P5_SKIP \
+        HAPSIM_P5_SELFPROOF_ACTIVE=1 HAPSIM_P5_GATE_ONLY_MAIN=1 \
+        HAPSIM_P5_FORCE_MISSING_SYSROOT=1 \
+        "$root/tests/integration/run-all.sh" >"$self_out" 2>"$self_err"
+    self_rc=$?
+    set -e
+    if [ "$self_rc" -ne 2 ] || ! grep -q 'HAPSIM-P5-SKIPPED' "$self_err" ||
+        grep -q 'HAPSIM-P1-P3-OK' "$self_out"; then
+        sed -n '1,20p' "$self_err" >&2
+        tail -20 "$self_out" >&2
+        rm -f "$self_out" "$self_err"
+        echo "run-all: FORCE full run expected rc=2 + HAPSIM-P5-SKIPPED and no P1-P3-OK, got rc=$self_rc" >&2
+        exit 1
+    fi
     rm -f "$self_out" "$self_err"
-    echo "HAPSIM-P5-SELFPROOF-OK forced-allow-rc=0" >&2
+    echo "HAPSIM-P5-SELFPROOF-OK forced-rc=2 forced-allow-rc=0" >&2
 fi
 
 echo "== P5 gate"
-if p5_gate; then
-    echo "== P5 (image vtable + shim ABI)"
-    "$root/tests/integration/p5.sh" | tail -1
-else
-    rc=$?
-    if [ "${HAPSIM_ALLOW_P5_SKIP:-0}" = "1" ]; then
-        exit 0
-    fi
-    exit "$rc"
-fi
+p5_gate_apply run
 
 echo "HAPSIM-P1-P3-OK"

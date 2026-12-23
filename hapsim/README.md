@@ -921,17 +921,23 @@ fallback** 真正生效（launch 用它作基底再前置 shim）；调用方已
   演练：`HAPSIM_P5_FORCE_MISSING_SYSROOT=1` 让齐全的机器也强制走 skip
   分支；run-all 每次都用合成路径自钻全部判据（`HAPSIM-P5-GATE-DRILL-OK
   forced-rc=2 allow-rc=0 reasons=sysroot,p06-images,ohos-src
-  selfheal=ready`），并断言 marker 在 stderr 上，所以跳过/放行的断言不
-  依赖本机镜像是否存在。
+  selfheal=ready main=skip-rc-2`），并断言 marker 在 stderr 上，所以跳过/
+  放行的断言不依赖本机镜像是否存在。
+  决策只有一个实现：`p5_gate` 产出 READY/SKIP，`p5_gate_apply` 是唯一的
+  消费者（READY → 跑 p5.sh 或只打 READY；SKIP → 按 `HAPSIM_ALLOW_P5_SKIP`
+  exit 0/2，绝不落到成功路径）。drill、自证子跑和主 gate 都调它；drill 另
+  有一条 `HAPSIM_P5_GATE_ONLY_MAIN=1` + `HAPSIM_P5_GATE_SKIP_DRILL=1` 的
+  forced-main 子跑走真实主路径，断言 rc=2、有 marker、且没有
+  `HAPSIM-P1-P3-OK`。
   两个子跑互不继承调用者的 `HAPSIM_ALLOW_P5_SKIP`（rc=2 那跑显式
-  `env -u`，rc=0 那跑显式 `=1`）；在此之上还有一条自证：以
-  `FORCE+ALLOW` 重新执行本脚本必须 rc=0 且 stderr 有 marker
-  （`HAPSIM-P5-SELFPROOF-OK forced-allow-rc=0`），即调用方直接组合这两个
-  变量不会再得到 rc=1。这条自证只验证环境不泄漏与退出语义，所以子跑带
-  `HAPSIM_P5_GATE_ONLY_MAIN=1` 走短路：只演练 drill、主 gate 判定和退出
-  语义，不跑 cargo/selftest/p1/p3/p4/p5，因此 run-all 耗时不再翻倍，也
-  不会把无关的单测偶发卷进自证；`HAPSIM_P5_SELFPROOF_ACTIVE` 仍阻止
-  子跑再套一层自证。
+  `env -u`，rc=0 那跑显式 `=1`）；在此之上还有两条自证：以 `FORCE+ALLOW`
+  重新执行本脚本必须 rc=0 且 stderr 有 marker（`HAPSIM-P5-SELFPROOF-OK
+  forced-rc=2 forced-allow-rc=0`），以 `FORCE`（无 ALLOW）必须 rc=2、有
+  marker 且不打印 `HAPSIM-P1-P3-OK`；即调用方直接组合这些变量不会再得到
+  rc=1 或假 OK。自证子跑带 `HAPSIM_P5_GATE_ONLY_MAIN=1`：只演练 drill、
+  真实主 gate 路径和退出语义，不跑 cargo/selftest/p1/p3/p4/p5，因此
+  run-all 耗时不再翻倍，也不会把无关的单测偶发卷进自证；
+  `HAPSIM_P5_SELFPROOF_ACTIVE` 仍阻止子跑再套一层自证。
 
 限制（诚实边界）：没有真实 IPC wire、没有 binder 线程/事务、没有
 DBinder、没有 `OnRemoteDump`；死亡/刷新 recipient 只是 trap；本地 stub
