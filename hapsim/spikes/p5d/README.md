@@ -118,6 +118,22 @@ OHOS::Ace::Platform::AceContainer::RunPage(int, shared_ptr<vector<uint8_t>> cons
 OHOS::Ace::Framework::JsAcePage::SetRootNode(RefPtr<NG::UINode> const&)
 ```
 
+### 2.1 符号面（`nm -D` 对照）
+
+```bash
+P06=.work/sysroot-p06
+nm -D --defined-only $P06/system/lib64/platformsdk/libace_uicontent.z.so | c++filt | grep 'UIContent::Create'
+nm -D --defined-only $P06/system/lib64/libwm.z.so | c++filt | grep 'Window::Create'
+nm -D --defined-only $P06/system/lib64/libwm.z.so | grep -cE 'WindowManagerService|WMSHandler'   # 0
+nm -D --defined-only $P06/system/lib64/platformsdk/libark_jsruntime.so | grep -c 'JSNApi7Execute' # 2
+grep -ci libwms /tmp/hapsim-index.txt                                                             # 0
+```
+
+结论：客户端面（`libwm` 的 `Window::Create` / `WindowManager::GetInstance`）
+在，服务面（`WindowManagerService`/`WMSHandler` 定义、`libwms.z.so` 文件）
+不在；switch 需要的 `JSNApi::Execute` 在 1.1 库里存在，所以“把文件交给
+1.1 执行”在符号层是通路的，失败点是格式/运行时，不是缺符号。
+
 ## 3. 卡点清单
 
 | # | 卡点 | 证据 | 量级 | 是否推翻现有抽象 | 风险 |
