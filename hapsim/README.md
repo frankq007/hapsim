@@ -894,6 +894,12 @@ fallback** 真正生效（launch 用它作基底再前置 shim）；调用方已
   skip 分支；run-all 每次都用它自钻两个分支（默认 rc=2、allow rc=0），
   并断言 marker 在 stderr 上（`HAPSIM-P5-GATE-DRILL-OK
   forced-rc=2 allow-rc=0`），所以跳过的断言不依赖本机镜像是否存在。
+  两个子跑互不继承调用者的 `HAPSIM_ALLOW_P5_SKIP`（rc=2 那跑显式
+  `env -u`，rc=0 那跑显式 `=1`）；在此之上还有一条整跑自证：以
+  `FORCE+ALLOW` 重新执行本脚本必须 rc=0 且 stderr 有 marker
+  （`HAPSIM-P5-SELFPROOF-OK forced-allow-rc=0`），即调用方直接组合这两个
+  变量不会再得到 rc=1。这条自证会整跑一次整链（因此 run-all 的耗时约
+  翻倍）；子跑用内部变量阻止自我递归。
 
 限制（诚实边界）：没有真实 IPC wire、没有 binder 线程/事务、没有
 DBinder、没有 `OnRemoteDump`；死亡/刷新 recipient 只是 trap；本地 stub

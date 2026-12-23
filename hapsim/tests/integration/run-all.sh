@@ -186,8 +186,13 @@ echo "== P5 soft-gate drill"
 # stderr; HAPSIM_ALLOW_P5_SKIP=1 must exit 0 with the marker still on stderr.
 # Neither prints HAPSIM-P1-P3-OK (a skip is not a pass).
 drill_err=$(mktemp "${TMPDIR:-/tmp}/hapsim-p5-drill.XXXXXX")
+# The rc=2 sub-run must not inherit the caller's HAPSIM_ALLOW_P5_SKIP: a caller
+# running with FORCE+ALLOW would otherwise make the gate-only child exit 0 and
+# this drill would fail its own run.  The rc=0 sub-run sets the variable
+# explicitly, so it is independent of the caller either way.
 set +e
-HAPSIM_P5_GATE_SELFTEST=1 HAPSIM_P5_FORCE_MISSING_SYSROOT=1 \
+env -u HAPSIM_ALLOW_P5_SKIP \
+    HAPSIM_P5_GATE_SELFTEST=1 HAPSIM_P5_FORCE_MISSING_SYSROOT=1 \
     "$root/tests/integration/run-all.sh" >/dev/null 2>"$drill_err"
 drill_rc=$?
 set -e
@@ -210,6 +215,30 @@ if [ "$drill_rc" -ne 0 ] || ! grep -q 'HAPSIM-P5-SKIPPED' "$drill_err"; then
 fi
 rm -f "$drill_err"
 echo "HAPSIM-P5-GATE-DRILL-OK forced-rc=2 allow-rc=0" >&2
+
+# Outer self-proof: the caller-facing combination from the bug report
+# (`FORCE + ALLOW` over a full run) must exit 0 with the marker on stderr, not
+# 1.  The child runs the whole chain; HAPSIM_P5_SELFPROOF_ACTIVE keeps it from
+# spawning another self-proof of its own.
+if [ "${HAPSIM_P5_SELFPROOF_ACTIVE:-0}" != "1" ]; then
+    self_out=$(mktemp "${TMPDIR:-/tmp}/hapsim-p5-self.XXXXXX")
+    self_err=$(mktemp "${TMPDIR:-/tmp}/hapsim-p5-self.XXXXXX")
+    set +e
+    HAPSIM_P5_SELFPROOF_ACTIVE=1 HAPSIM_P5_FORCE_MISSING_SYSROOT=1 \
+        HAPSIM_ALLOW_P5_SKIP=1 \
+        "$root/tests/integration/run-all.sh" >"$self_out" 2>"$self_err"
+    self_rc=$?
+    set -e
+    if [ "$self_rc" -ne 0 ] || ! grep -q 'HAPSIM-P5-SKIPPED' "$self_err"; then
+        sed -n '1,20p' "$self_err" >&2
+        tail -20 "$self_out" >&2
+        rm -f "$self_out" "$self_err"
+        echo "run-all: FORCE+ALLOW full run expected rc=0 + HAPSIM-P5-SKIPPED on stderr, got rc=$self_rc" >&2
+        exit 1
+    fi
+    rm -f "$self_out" "$self_err"
+    echo "HAPSIM-P5-SELFPROOF-OK forced-allow-rc=0" >&2
+fi
 
 echo "== P5 gate"
 if p5_gate; then
