@@ -972,3 +972,528 @@ nm -D --defined-only $P06/system/lib64/platformsdk/libace_compatible.z.so |
 spikes/p5d/run-dlopen-now.sh                       # 默认含本地 libwm -> 缺 SetWindowRect
 HAPSIM_SHIM_DIR=/tmp/p5d3/shims-nolwm spikes/p5d/run-dlopen-now.sh   # 去掉本地 libwm -> OK
 ```
+
+## 12. P5-D3-B 实现拆解（待 owner 裁决，2026-12-23）
+
+本节**只写文档，不写代码**：把 §11.5 推荐的 B 路线（不复用镜像 ACE，在
+D0/D1/D2 面上自研 facade 语义子集）拆成可排期的任务清单，供 owner 裁决
+「D3 首帧是否接受 B 的 facade 语义子集」（§11.6）时直接排期使用。
+base `d373adc`（clean，`== origin/main`）。A 路线（p06 绑定 + 镜像 ACE）
+已由 PM 否决，本拆解不再讨论 A 的排期；B 的**首帧语义未定**，本文只列
+候选与影响，不替 owner 决定。
+
+> 术语对照：派发单所称「§16 现有 D0/D1/D2 契约」在仓库里对应
+> `DESIGN.md` §18.1 第 23–25 项（P5-D0/D1/D2 的裁决与边界）与 §18.3
+> （P5-D2 窗口契约）；`DESIGN.md` §16 本身是目录/命名对照，与本任务无关。
+> 现有测试形态见 `tests/integration/p5d0.sh`、`p5d1.sh`、`p5d2.sh`，
+> 门禁入口是 `tests/integration/run-all.sh`。
+
+### 12.1 前置、口径与不变量
+
+**状态**：B1–B6 全部未开始；本文件之外没有产品代码、测试或配置改动。
+owner 未裁决前不实现 B2 的 flush/首帧行为。
+
+**B 的硬不变量**（任何子任务都不得破坏，B5 逐条门禁化）：
+
+1. **不改 D0/D1/D2 已交付契约**：`--with-arkui`、`--frame-*`、`--with-wm`
+   的开关语义与 conf 键、§7.13 的事件字段与顺序、退出码、D1 帧文件格式、
+   D2 的窗口/surface/事件契约（§18.3）逐字节保持。B 的新行为只在**自己的
+   开关**打开时出现；开关关闭时输出与 D2 逐字节相同。
+2. **`appStarted` 恒 false**：成功、失败、部分完成都一样，不新增
+   `HAPSIM-APP-STARTED` 一类“真实启动”口径。
+3. **只用主 sysroot**：不引入 p06 / `libace_compatible` /
+   `libace_uicontent` / `libruntime` / `libwm`（镜像）/ RenderService /
+   EGL/GLES / ICU / static VM / Skia。B 的 native 产物 DT_NEEDED 仍只允许
+   `{libc++.so, libutils.z.so, libc.so}`（与 D2 同一断言）。
+4. **fail-closed**：每个失败有类型化 token、exit 2（bootstrap 类失败沿用
+   exit 1）、无 `PAGE-OK`/`FRAME-WRITE`；不静默 null、不假成功、不把
+   “没实现”返回成成功。
+5. **单一 sink**：像素仍只由 `native/framesink` 的
+   `hapsim_frame_sink_write` 写；B 不新增第二个写帧实现，`--with-wm` 时仍
+   经 D2 facade 的 Show 回到同一个 sink。
+6. **不新增外部依赖**：不新增 vendored crate、不要求新 SDK 组件；构建/
+   运行前提与 D2 相同（镜像 loader、主 sysroot、SDK clang、OHOS 头）。
+
+**B 与既有模块的关系**：
+
+- `arkts/bootstrap/bootstrap.js` 里的 `ArkUI` facade 是 B1 的落点：现有
+  `arkuiRender()` 一次同步完成 build+layout+flush；B1 把它拆成显式
+  UIContent/JsAcePage 生命周期与 `FlushBuild`/`FlushLayout` 状态机。
+- `native/runtime-shim/runtime_shim.c` 的 `run_page_entry()` 是 B2 的落点：
+  页面入口调用、draw 串提取、sink 交接、事件与失败映射都在这里。
+- `native/framesink` 只复用；B3 若扩 draw list，必须先证明 D1 解析器向后
+  兼容或显式升版本。
+- `native/wm` 只复用；B2/B4 是否让首帧经过 D2 的 Show 由 owner 裁决
+  （Q6），若经过则不改 §18.3 的窗口契约。
+- `native/engine/event_sanitize` 是 B4.3 的落点：新事件字段一律走共享
+  消毒器，且每行关键键恰一次。
+
+### 12.2 任务总览、依赖与估时
+
+| ID | 任务 | 依赖 | 估时（人日） | 最小线 |
+|---|---|---|---:|---|
+| B1 | UIContent/JsAcePage 语义子集 + FlushBuild/FlushLayout 状态机（hello: Column/Text） | D0；无 B2 | 4.5–6 | 是 |
+| B2 | 接 D1 sink 的首帧路径（首帧定义落地：flush 时机、帧号、事件、PAGE-OK 关系） | B1；B2.1 需 owner 裁决 | 2.5–3.5 | 是 |
+| B3 | 控件/布局扩展（Row/Stack/Image/Button 等；hello 之外） | B1.3、B2.2 | 2.5–4.5 | 否 |
+| B4 | Context/窗口/失败 token 扩充与消毒 | B1；B4.2 需 Q6 | 1.5–3 | 仅 B4.3 |
+| B5 | 测试门禁 `p5d3.sh` + `run-all`/计数、突变红清单 | B1/B2/B4.3 | 2–3.5 | 是 |
+| B6 | 文档与偏差表（`arkts/page/README`、DESIGN §18、本 README） | 全部 | 1.5–2.5 | 仅 B6.1/B6.2 |
+| **合计** |  |  | **14.5–23** | **10–15** |
+
+依赖链（关键路径）：
+
+```text
+B1.1 -> B1.2 -> B1.3 -> B2.2 -> B2.3 -> B5.1/B5.2 -> B5.3
+                          ^
+                 B2.1（owner 裁决，阻塞 B2.2/B2.3 的语义断言）
+B1.3 -> B3.1/B3.2/B3.3（最小线之外）
+B1.3 -> B4.3；B2.1 -> B4.2；B1/B4.1（最小线之外）
+所有 -> B6
+```
+
+估时口径与 §11.5 一致（单人、含测试/文档，给区间而非承诺）。合计
+14.5–23 人日落在 §11.5 的 13–23 内；最小线 10–15 人日对应该节
+「只做 hello 最小首帧可压到 10–15 人日」。
+
+### 12.3 首帧语义：候选与待裁决点（不替 owner 决定）
+
+§11.6 只要求 owner 回答一件事（是否接受 B 的 facade 语义子集），实际排期
+还需要把「首帧」落到可断言的定义。以下是**候选**，本文不选：
+
+| 候选 | 首帧时点 | 帧号/事件含义 | 主要影响 |
+|---|---|---|---|
+| F-layout | 第一次 `FlushLayout` 产出非空布局 | 首次布局成功即“首帧”；sink 写入可能稍后 | 最贴近“UIContent 首帧”的字面语义；但像素尚未落盘，“首帧成功”可能无文件 |
+| F-sink | 第一次成功的 `hapsim_frame_sink_write`（D1 现状） | 写入文件即首帧，frame 从 1 起 | 与 D1/D2 现契约最一致；把 flush 叫作实现细节 |
+| F-window | D2 `Window::Show` 写出帧（现有 SHOW/FRAME-WRITE） | 帧号必须与 SHOW/WRITE 一致 | 与 §18.3 窗口契约最一致；要求首帧必须带窗口（可能强制 `--with-wm`） |
+
+需要 owner 逐条回答的问题（B2.1 把它们冻结成契约与断言）：
+
+- **Q1 首帧定义**：F-layout / F-sink / F-window，还是其它？
+- **Q2 一页几帧**：只允许一次 Build/Layout/Render（D0–D2 现状），还是允许
+  多次 flush/重布局？若允许，B1 的状态机与 B2 的帧号必须从一开始就支持。
+- **Q3 帧号**：从 1 起、每 UIContent 实例重置，还是进程内全局？与
+  `HAPSIM-FRAME-SINK-CALL` / `FRAME-WRITE` / `HAPSIM-WM-SHOW` 的 `frame=`
+  必须同号（现有约束，不建议改）。
+- **Q4 `window-first-frame` 事件**：DESIGN §7.13 已列
+  `HAPSIM-RUN window-first-frame width= height= frame_ms=`，D0–D2 都没有
+  发。B 是否要发？`frame_ms` 从哪一刻算起？
+- **Q5 PAGE-OK 关系**：`PAGE-OK` 表示“页面执行成功”还是“首帧成功”？现有
+  顺序是 FRAME-WRITE → DESTROY → PAGE-OK；若新增 first-frame 事件，放在
+  哪个位置？
+- **Q6 窗口**：B 的 `UIContent::Initialize` 是否必须有窗口？复刻镜像
+  `NULL_POINTER`（无窗口不建容器），还是允许无窗口 facade？首帧是否强制
+  走 `--with-wm`？
+- **Q7 空像素**：首帧是否要求非空像素（hello 的 text 必须落到像素上），
+  还是 sink 返回成功即可？
+- **Q8 控件面**：D3 只要求 hello 的 Column/Text，还是必须包含
+  Row/Stack/Image/Button？Image 在主 sysroot 没有解码器，若必须渲染真实
+  图片，会把 B 推到新依赖/D4。
+- **Q9 用户页面与鉴真**：B 是否只接受仓库内构建的文档页面？若允许用户
+  自带 page abc/entry，D0 的“manifest 不是鉴真”边界必须重评（签名或
+  构建期绑定）。
+- **Q10 Context 暴露**：页面是否需要 `getContext()`/`Context` 全局？若
+  需要，只暴露安全只读字段（bundleName/processName，无系统能力）是否
+  可接受？
+- **Q11 多实例**：一个进程一个 UIContent，还是允许多个（与 D2 窗口名
+  `hapsim-<instance>` 的关系）？
+- **Q12 新失败 token**：B 的新失败（状态机非法迁移、未支持控件、布局
+  失败等）允许新增 token，还是必须复用 D1/D2 现有 token？
+
+### 12.4 B1–B6 详细拆解
+
+每项按「目标/范围（明确不做什么）— 子步骤与验收 — 依赖 — 文件面 —
+产出 — 估时 — 风险与退路」记录。验收标准全部设计成可门禁化的断言
+（事件行、字段、顺序、退出码、文件哈希、`nm`/`readelf`/`grep`），不写
+“人工确认”。
+
+#### B1 UIContent/JsAcePage 语义子集 + FlushBuild/FlushLayout 状态机
+
+**目标/范围**：在现有 ArkTS facade 上提供**形状**接近
+`UIContent`/`JsAcePage` 的生命周期对象与显式阶段迁移，让 hello 页面
+（Column/Text）经过 `Build → Layout → Render` 三个阶段到达 draw list。
+**不做**：不加载/不链接镜像 `UIContentImpl`/`AceContainer`/`JsAcePage`，
+不实现 `GetAceLibName` 的 trampoline，不实现响应式状态、局部更新、
+自定义组件、`If`/`ForEach`、测量/换行/flex/约束；不做真实 ArkUI 布局；
+不新增页面 language 特性。
+
+**子步骤**：
+
+- **B1.1 UIContent/JsAcePage 对象骨架与状态枚举**
+  - 内容：`create(config)` → `initialize(window?)` → `runPage(module, entry)`
+    → `destroy()`；状态 `INIT → BUILD → LAYOUT → RENDER → DONE`；非法
+    迁移、重复初始化、未初始化就 runPage 都是类型化失败。
+  - 验收：`arkts/bootstrap/selftest.js` 覆盖每条合法/非法迁移（至少
+    合法 1 条、非法 4 条）；非法迁移打印唯一失败行且不产生
+    `PAGE-OK`；开关关闭时无新全局、无新事件行。
+  - 估时：1.5–2 人日。
+- **B1.2 FlushBuild：构建不可变节点树**
+  - 内容：`FlushBuild` 只执行一次 `initialRender`/`observeComponentCreation2`
+    并冻结节点树；保留现有 `unbalanced-pop`/`pop-mismatch`/`open-tree`/
+    `empty-tree` 失败；`HAPSIM-VIEW-TREE` 仍每页恰一次。
+  - 验收：hello 的 `n=2 types=Column>Text text="hello"` 与 D0 逐字段
+    相同；重复 Build 按 Q2 裁决要么幂等、要么类型化拒绝（B2.1 冻结）。
+  - 估时：1.5–2 人日。
+- **B1.3 FlushLayout：独立的布局阶段**
+  - 内容：把 D1 现有 `layoutNode` 的 Column/Text 规则提成显式
+    `FlushLayout`，产出放置后的矩形/文本行；不改变 D1 的默认规则
+    （padding=8、space=4、fontSize=16、8 像素整倍数）。
+  - 验收：开关打开时 hello 的 draw 串与 D1 的 `HAPSIMDRAW 1` 逐字节
+    相同（`cmp`），帧文件 SHA-256 相同；像素采样与 p5d1 基线一致。
+  - 估时：1.5–2 人日。
+
+**依赖**：D0（§18.1 第 23 项）；B1.2 依赖 B1.1，B1.3 依赖 B1.2；不依赖 B2。
+
+**涉及模块与文件面**：`arkts/bootstrap/bootstrap.js`（主要）、
+`arkts/bootstrap/selftest.js`、`arkts/page/hello.js`（如需一个显式走
+新状态的 hello 变体，新增而不是改旧页面）、`arkts/page/build.sh`（只在
+需要新页面时动）。
+
+**产出**：代码（JS facade）；测试（`selftest.js` 新用例）；文档留 B6。
+
+**估时**：4.5–6 人日。
+
+**风险与退路**：
+- 风险：把 facade 叫成 `UIContent` 会被误读为“真实 ArkUI”。退路：文档
+  与事件命名明确 `scope=simulated`，对象形状是子集，不导出镜像符号。
+- 风险：拆阶段后 D0/D1 输出漂移。退路：开关关闭路径不改一行；打开路径
+  用 `cmp`/SHA-256 与 D1 基线锁定；若无法保持逐字节，退回在 facade 内部
+  分阶段实现但对外 draw 串不变。
+
+#### B2 接 D1 sink 的首帧路径
+
+**目标/范围**：把 B1 的 Render 阶段接到唯一的 D1 sink（以及可选 D2
+窗口），并让“首帧”成为可断言的契约：何时 flush、帧号从几起、事件顺序、
+与 `PAGE-OK` 的关系。**不做**：不新增第二个 sink、不引入 surface/RS、
+不改 D1/D2 的既有事件语义（只按 Q4/Q5 的裁决新增），不在 owner 裁决前
+改变任何 flush 行为。
+
+**子步骤**：
+
+- **B2.1 首帧契约冻结（阻塞项）**
+  - 内容：把 Q1–Q8 的裁决写成一页契约（事件名、字段、顺序、帧号、
+    失败路径），并转成 B5 的断言；未裁决前 B2.2/B2.3 不开工。
+  - 验收：契约里每条断言在 B5 有同名用例；没有“待定”字段。
+  - 估时：0.5 人日（主要是等待裁决与复述，不含实现）。
+- **B2.2 flush → sink 交接与帧号**
+  - 内容：`FlushRender` 产出 `HAPSIMDRAW 1`，交给现有
+    `hapsim_frame_sink_write`；`--with-wm` 时按 §18.3 走
+    `Create → Show → Destroy`，Show 仍回调同一个 sink；帧号只由一处
+    分配，`SINK-CALL`/`FRAME-WRITE`/`WM-SHOW`/首帧事件同号。
+  - 验收：happy path 每次运行恰好一次 sink 写入；四条事件的 `frame=`
+    全等；`hash=` 等于帧文件 SHA-256；无 `HAPSIM-FRAME-SINK-CALL` 重复。
+  - 估时：1.5–2 人日。
+- **B2.3 事件顺序、PAGE-OK 与失败路径**
+  - 内容：按 Q4/Q5 安排首帧事件；失败路径不打印 `PAGE-OK`/
+    `FRAME-WRITE`；`appStarted=false` 每行恰一次；所有路径的
+    `SURFACE → CREATE → SHOW → FRAME-WRITE → DESTROY → PAGE-OK` 邻接关系
+    保持或按裁决显式记录。
+  - 验收：B5 用 `ordered()` 断言完整顺序；对每种失败（create/show/
+    surface/build/layout/sink）断言无成功行、exit 码正确、`appStarted`
+    恰一次且 false。
+  - 估时：0.5–1 人日。
+
+**依赖**：B1.3；B2.1（owner 裁决）阻塞 B2.2/B2.3；D2 的窗口契约
+（§18.3）若 Q6 选 F-window。
+
+**涉及模块与文件面**：`native/runtime-shim/runtime_shim.c/.h`（入口调用、
+draw 提取、sink/窗口交接、事件）；`native/framesink`（只复用，不改）；
+`native/wm`（只复用 `hapsim_wm_*`）；`native/engine/event_sanitize.*`
+（字段消毒）。
+
+**产出**：代码（C shim）；测试（B5）；文档（B2.1 契约，B6 落 DESIGN）。
+
+**估时**：2.5–3.5 人日。
+
+**风险与退路**：
+- 风险：首帧定义裁决反复，B2 返工。退路：B2.1 先冻结；实现时把
+  “首帧观测点”做成一个函数，切换定义不改数据通路。
+- 风险：Show 与直接 sink 双写。退路：断言每次运行只有一次
+  `FRAME-SINK-CALL`/`FRAME-WRITE`；`--with-wm` 分支不调用直接写。
+- 风险：帧号跨窗口/实例漂移。退路：单一分配器 + 三事件同号断言；不通过
+  就回到 D2 的单窗口单帧行为。
+- 风险：Q6 选 F-window 后必须依赖 `--with-wm`。退路：文档明确该模式下
+  `--with-wm` 是必需项；不静默降级。
+
+#### B3 控件/布局扩展（hello 之外）
+
+**目标/范围**：在 B1 的布局/绘制子集上增加 Row、Stack、Button、有限的
+Text 样式与 Image 占位；保持确定性、无测量/换行/flex/约束。**不做**：
+不是 ArkUI 布局；不做输入/点击/IME（Button 只有视觉）；不做真实图片
+解码——主 sysroot 没有图片解码器，Image 只允许占位块+类型化事件，或按
+Q8 推迟到 D4；不做列表/滚动/动画。
+
+**子步骤**：
+
+- **B3.1 Row/Stack 布局**
+  - 内容：Row 水平堆叠（同样的 padding/space 规则），Stack 覆盖叠放
+    （固定左上对齐）；与 Column 可嵌套。draw list 规则先文档后实现。
+  - 验收：固定 fixture 的 draw 串稳定；同一页面两次运行 `cmp` 相同；
+    嵌套 Column(Row(Text), Text) 的位置由断言锁定。
+  - 估时：1–2 人日。
+- **B3.2 Button/Text 属性/Image 占位**
+  - 内容：Button = 实色矩形 + 居中 Text（无点击）；Text 允许
+    color/fontSize 子集；Image 只画占位矩形并发
+    `HAPSIM-WARN image-unsupported`（或按 Q8 直接类型化失败）。
+  - 验收：Button/Text 的像素与 draw 行断言；Image 不产生“成功渲染”假象
+    （有 WARN 或 FAIL，二者与 Q8 一致）；未知属性按 B3.3 处理。
+  - 估时：1–1.5 人日。
+- **B3.3 option/属性解析与 fail-closed**
+  - 内容：组件 option 白名单；未知/非法值类型化；不允许“忽略后继续”的
+    静默路径（除文档明确的 WARN 白名单）。
+  - 验收：非法 option 的负例全部 exit 2 或带 WARN 且无 `PAGE-OK`（按
+    Q12 口径）；白名单外属性不改变 draw 串。
+  - 估时：0.5–1 人日。
+
+**依赖**：B1.3；B2.2（可先用 D1 直写验证，再接窗口）。
+
+**涉及模块与文件面**：`arkts/bootstrap/bootstrap.js`（组件/布局）、
+`arkts/page/`（新 fixture 页面）、`native/framesink`（若新增 draw 原语，
+必须向后兼容或升 `HAPSIMDRAW` 版本）、`native/runtime-shim`（解析）。
+
+**产出**：代码、fixture、测试；文档在 B6。
+
+**估时**：2.5–4.5 人日。**整个 B3 不在最小线内**。
+
+**风险与退路**：draw list 扩展破坏 D1 解析（退路：新增行类型只被新版本
+解析，旧页面不变；必要时 `HAPSIMDRAW 2` 并保留 v1）；Image 解码不可行
+（退路：占位/推迟，明确不承诺真实图片）。
+
+#### B4 Context/窗口/失败 token 扩充与消毒
+
+**目标/范围**：补齐 B 路径需要的 Context/窗口交互与失败口径，保证所有
+输出可消毒、可 fail-closed。**不做**：不实现真实 `AbilityContext`/
+`ExtensionContext`/`AbilityInfo`/`ResourceManager`；不构造
+`RSSurfaceNode`/RS 对象；不改变 D2 的 `HapsimContext` 既有字段语义。
+
+**子步骤**：
+
+- **B4.1 Context 暴露与可见性**
+  - 内容：若 Q10 要求，facade 提供只读 `getContext()`/`Context` 安全对象
+    （bundleName/processName；无系统能力）；任何 C++ 侧新增符号用 hidden
+    visibility，避免 §11.3(f) 的符号互染。
+  - 验收：页面读到的字段与 conf/实例一致；请求未实现能力是类型化失败/
+    空值+WARN，不是假成功；`nm -D` 断言本地新增符号不外泄。
+  - 估时：0.5–1 人日。
+- **B4.2 与 D2 窗口的生命周期衔接**
+  - 内容：按 Q6 决定首帧是否经过窗口；若经过，复用
+    `Create → Show → Destroy` 与现有事件，不新增 RS/surface；若不经过，
+    文档明确 `--with-wm` 与 B 首帧互斥/可叠加的规则。
+  - 验收：两种模式的负例/正例都断言无 `HAPSIM-WM-UNIMPL`、无悬空窗口
+    （失败仍 Destroy）、`GetSurfaceNode()` 仍 null。
+  - 估时：0.5–1 人日。
+- **B4.3 失败 token 与事件消毒**（最小线）
+  - 内容：为状态机非法迁移、Build/Layout/Render 失败、未支持控件/属性
+    定义 token（新增或复用按 Q12）；所有新字段走
+    `hapsim_sanitize_event_value`，关键键每行恰一次。
+  - 验收：每个 token 至少一个负例；事件行字段数固定、`appStarted=false`
+    恰一次；注入 ` appStarted=true` 的伪造值不产生额外字段；exit 2。
+  - 估时：0.5–1 人日。
+
+**依赖**：B1；B4.2 依赖 B2.1/Q6；B4.3 依赖 Q12。
+
+**涉及模块与文件面**：`arkts/bootstrap/bootstrap.js`、
+`native/wm/context_stub.*`（如扩展）、`native/runtime-shim`、
+`native/engine/event_sanitize.*`、`native/engine/launcher.c`（仅开关/conf
+解析时）。
+
+**产出**：代码、测试；文档在 B6。
+
+**估时**：1.5–3 人日；最小线只含 B4.3（0.5–1）。
+
+**风险与退路**：新增全局会 shadow 真实运行时（退路：`already-present`
+fail-closed，保持 D0 规则）；新增 token 与既有消费者冲突（退路：复用
+现有 token + `detail=` 细分，按 Q12）。
+
+#### B5 测试门禁：`p5d3.sh` + run-all/计数 + 突变红清单
+
+**目标/范围**：给 B 的每条可观测契约建立硬门禁，并证明门禁会红。
+**不做**：不改产品代码；不放宽 D0/D1/D2 的门禁；不引入 p06 依赖。
+
+**子步骤**：
+
+- **B5.1 `p5d3.sh` 骨架与最小 happy path**（最小线）
+  - 内容：构建 CLI/engine/页面；开关关闭时与 D2 输出逐字节相同；打开时
+    断言 hello 的节点树、首帧事件、帧文件、像素、`appStarted=false`；
+    断言只用主 sysroot（无 `libace*`/p06 路径）。
+  - 验收：脚本单独可跑，成功打印 `HAPSIM-P5D3-OK`；缺 loader/运行时/
+    es2abc 时按 p5d0–p5d2 惯例 exit 2 并说明。
+  - 估时：1–1.5 人日。
+- **B5.2 负例与突变红清单**（最小线）
+  - 内容：覆盖 B1/B2/B4.3 的失败（非法迁移、Build/Layout 失败、sink
+    失败、缺库、无窗口模式冲突），并至少列出 7 条突变：①失败仍打印
+    `PAGE-OK`；②`appStarted=true`；③重复 sink 写入；④帧号偏移 1；
+    ⑤事件顺序颠倒；⑥新增 p06/`libace` NEEDED；⑦跳过消毒注入伪造字段。
+    每条突变必须让 `p5d3.sh` 变红。
+  - 验收：突变自测在脚本内执行（类似 p5d2 的 baseline mutation），
+    输出 `N/N rejected`；门禁不是橡皮图章。
+  - 估时：0.5–1 人日。
+- **B5.3 接入 `run-all` 与计数/离线门禁**（最小线）
+  - 内容：在 p5d2 之后调用 `p5d3.sh | tail -1`；若 B 增加 Rust 单测/CLI
+    契约，按 `run-all.sh` 的 test-count gate 精确更新 README 的唯一
+    声明（当前 203 = 181 + 22）；不改计数就不许漂移；`CARGO_NET_OFFLINE=true
+    cargo test --workspace --locked` 必须绿。
+  - 验收：`run-all.sh` 打印 `HAPSIM-P1-P3-OK`，计数行与 README 一致；
+    离线 locked 全绿；p5d3 在 p5d2 之后执行。
+  - 估时：0.5–1 人日。
+
+**依赖**：B1、B2、B4.3；可与实现并行写骨架，但断言在 B2.1 后冻结。
+
+**涉及模块与文件面**：`tests/integration/p5d3.sh`（新）、
+`tests/integration/run-all.sh`、`README.md`（仅计数声明，如变）、
+`arkts/bootstrap/selftest.js`（如需宿主语义用例）。
+
+**产出**：测试与门禁；无产品代码。
+
+**估时**：2–3.5 人日。
+
+**风险与退路**：门禁绑定实现细节（退路：只断言对外事件/文件，不断言
+内部函数）；测试依赖本机镜像（沿用 p5d0–p5d2 的 exit 2 skip 语义，不把
+skip 当 pass）；突变清单过长（退路：先保证 7 条核心，B3 扩展再加）。
+
+#### B6 文档与偏差表
+
+**目标/范围**：把 B 的契约、偏差和证据写进现有文档体系，保持“文档是
+唯一口径”。**不做**：不新增产品承诺；不把未裁决项写成已裁决。
+
+**子步骤**：
+
+- **B6.1 `arkts/page/README.md`**（最小线）：新增 D3-B 小节，记录
+  UIContent/JsAcePage 子集、阶段、首帧定义（裁决后）、控件/布局偏差
+  续表（在第 9–15 条之后编号）。
+  - 验收：文档中的事件/顺序/失败 token 与 p5d3 断言逐字对应；未裁决项
+    明确标注。
+  - 估时：0.5–1 人日。
+- **B6.2 `DESIGN.md` §7.13/§18**（最小线）：事件表加新事件与 token；
+  §18.1 新增 B 的裁决项（引用本文 §12）；新增/扩展首帧契约小节（编号
+  待 B2.1）；同步 §12 的估时/状态。
+  - 验收：文档中的每个事件名在代码里有唯一发出点；每个 token 在
+    §7.13 表有行；门禁能 grep 到。
+  - 估时：0.5–0.5 人日。
+- **B6.3 本 README §12 的收尾**：把 §12 的“待裁决/未实现”改成实施结果，
+  记录与计划的偏差、实际人日、B3 取舍；不删历史决策。
+  - 验收：§12.1 状态、§12.2 估时、§12.3 问题都有“已裁决/已实现”标注。
+  - 估时：0.5–1 人日。
+
+**依赖**：全部实现与裁决。
+
+**涉及模块与文件面**：`arkts/page/README.md`、`DESIGN.md`、
+`spikes/p5d/README.md`。
+
+**产出**：文档。
+
+**估时**：1.5–2.5 人日；最小线只含 B6.1+B6.2（1–1.5）。
+
+**风险与退路**：文档漂移（退路：每个断言引用 p5d3 用例名；B6 在 B5 之后
+做）；把候选写成结论（退路：保留 §12.3 的问题编号与“待裁决”字样）。
+
+### 12.5 最小可行子集（hello 最小首帧）
+
+最小线 = **B1 全部 + B2 全部 + B4.3 + B5 全部 + B6.1/B6.2**；不含 B3、
+B4.1、B4.2、B6.3。逐项估时：
+
+| 子步骤 | 估时 |
+|---|---:|
+| B1.1 | 1.5–2 |
+| B1.2 | 1.5–2 |
+| B1.3 | 1.5–2 |
+| B2.1 | 0.5 |
+| B2.2 | 1.5–2 |
+| B2.3 | 0.5–1 |
+| B4.3 | 0.5–1 |
+| B5.1 | 1–1.5 |
+| B5.2 | 0.5–1 |
+| B5.3 | 0.5–1 |
+| B6.1 | 0.5–1 |
+| B6.2 | 0.5 |
+| **合计** | **10–15** |
+
+说明：
+
+- 这条线能交付的**是一个可门禁的 hello 首帧**：Column/Text 经过
+  Build→Layout→Render、写出 D1 帧、事件顺序与 `appStarted=false` 固定。
+- 它**不包含** Row/Stack/Image/Button、Context 全局、B 与窗口的新耦合
+  方式、以及 §12.3 中除 Q1/Q2/Q6 之外的控件面承诺。
+- 排期建议：单人 2–3 周（B1 第 1 周；B2+B5 第 2 周；B5/B6 收尾第 3 周），
+  与 §11.5 的「10–15 人日（2–3 周）」一致。
+- 裁决前置：Q1/Q2/Q6 未答时，B2.2/B2.3 不能开始；B1 可以先做（状态机
+  形状不依赖首帧定义），但 B1.3 的验收需要 Q2 决定是否允许多次 flush。
+
+### 12.6 本次文档提交的门禁
+
+本提交只改文档（`spikes/p5d/README.md`），不新增/修改产品代码、测试或
+构建配置。要求：
+
+- `tests/integration/run-all.sh` 全绿，且 test-count 行仍为
+  `203 = 181 unit + 22 CLI contract`（README 唯一声明不变）。
+- 离线 locked 构建/测试绿：
+  `CARGO_NET_OFFLINE=true cargo test --workspace --locked`。
+- 不出现新的 `HAPSIM-` 事件、不改 `appStarted`、不动 `.work`。
+- 本次提交不接入 `p5d3.sh`；B5 才新增它。
+
+### 12.7 明确不做（B 的边界）
+
+- **不改 D0/D1/D2 契约**：`--with-arkui`/`--frame-*`/`--with-wm` 的开关
+  与 conf、§7.13 既有事件与字段、退出码、D1 帧格式、§18.3 窗口契约。
+- **`appStarted` 仍 false**，任何路径都不新增“真实启动”。
+- **不引入 p06/图形闭包**：`libace_compatible`/`libace_uicontent`/
+  `libruntime`/镜像 `libwm`/RS/EGL/GLES/ICU/static VM/Skia 都不加载、不
+  链接、不作为门禁前提。
+- **不引入 A 路线或 4606 stub**，不做真实 WMS/RS。
+- **不做真实 ArkUI**：控件/布局/属性/响应式/输入/IME/动画/滚动都是子集
+  或不做；偏差逐条进 §12.8。
+- **不做用户页面鉴真**：只处理仓库内构建的文档页面；若将来接受外部
+  page abc，必须重评签名/构建期绑定（D0 的边界仍然有效）。
+- **不新增外部依赖**，不改 vendor/Cargo.lock，除非 Q8 裁决要求图片解码
+  （那会把 B 推进 D4，另立任务）。
+- **不提交探针**：评估证据留在 `/tmp` 或现有 `spikes/p5d/*.sh`；B 的
+  实施证据进 `tests/integration/p5d3.sh`。
+
+### 12.8 首帧语义子集的偏离清单（逐条，留给 owner 裁决）
+
+下表只列偏差与待答问题，**不替 owner 选择**；编号与 §12.3 对应。
+
+| # | D0–D2 现状 | B 子集候选 | 与真实 ArkUI 的差 | 待答 |
+|---|---|---|---|---|
+| 1 | D1 一次 sink 写入即帧；D2 Show 写帧 | F-layout / F-sink / F-window 三选一 | 真实 ACE 的 first frame 由 RS/窗口驱动，B 没有 RS | Q1 |
+| 2 | 一次 `arkuiRender()` 同步 build+layout+flush | 显式 `FlushBuild`/`FlushLayout`，默认一次；多次待定 | 真实引擎可多次 flush/局部更新 | Q2 |
+| 3 | 帧号从 1 起，SHOW/WRITE 同号 | 保持同号；实例重置/进程全局待定 | 真实引擎帧号由 RS 产生 | Q3 |
+| 4 | §7.13 列了 `window-first-frame`，D0–D2 未发 | 按裁决新增；`frame_ms` 起点待定 | 真实事件由窗口/呈现驱动 | Q4 |
+| 5 | `PAGE-OK` 在 FRAME-WRITE/DESTROY 之后 | `PAGE-OK` 仍表示页面执行成功；首帧另有事件或沿用 | 真实 ACE 的页面成功与首帧不是同一信号 | Q5 |
+| 6 | D2 窗口可选（`--with-wm`） | 首帧可无窗口（facade）或强制窗口（D2） | 镜像 `Initialize` 无窗口返回 `NULL_POINTER`（§11.3b） | Q6 |
+| 7 | D1 要求节点树非空；像素由 text 落点验证 | 首帧是否必须非空像素待定 | 真实引擎可呈现空白帧 | Q7 |
+| 8 | hello 只有 Column/Text | 最小线同左；B3 扩 Row/Stack/Button/Image | 真实 ArkUI 控件面远大于此 | Q8 |
+| 9 | D1 布局是 Column padding/space，无测量 | B1 复用同一规则；B3 加 Row/Stack 简化规则 | 不是 ArkUI 布局（无测量/约束/flex） | Q8 |
+| 10 | 无图片解码 | Image 只占位+WARN 或类型化失败 | 真实 Image 解码/绘制不存在 | Q8 |
+| 11 | D2 的 `HapsimContext` 只满足 C++ 签名 | 可暴露只读 JS `Context`（bundleName/processName） | 无 AbilityInfo/ResourceManager/真实能力 | Q10 |
+| 12 | 页面是仓库内 abc + 构建期 manifest，不是鉴真 | 仅文档页面；外部页面不承诺 | 真实应用安装/签名链不存在 | Q9 |
+| 13 | 新失败用 D1/D2 token | 可新增状态机/控件/布局 token | 真实 ACE 的失败码体系不同 | Q12 |
+| 14 | 一个进程一个页面/窗口 | 一个 UIContent（默认）或多实例待定 | 真实应用多窗口/多实例 | Q11 |
+| 15 | surface = D1 sink 句柄，`GetSurfaceNode()` null | 保持 | 真实 `RSSurfaceNode` 不存在 | 不变量 |
+| 16 | `appStarted=false` | 保持 | 真实启动信号不存在 | 不变量 |
+
+### 12.9 实施顺序与提交建议
+
+1. **裁决**：owner 回答 Q1/Q2/Q6（阻塞 B2/B4.2/B5 断言），其余问题可在
+   B3 前回答。
+2. **B1**（可先做）：B1.1 → B1.2 → B1.3，每个子步骤一个 commit；
+   `selftest.js` 与 D1 逐字节回归先行。
+3. **B2.1**：把裁决写成契约 + B5 断言（无产品代码）。
+4. **B2.2/B2.3**：接 sink/窗口与事件；B5.1 同步长出 `p5d3.sh`。
+5. **B4.3**：token 与消毒；B5.2 突变清单。
+6. **B5.3**：接入 `run-all`，更新计数（如有 Rust 测试变化），离线 locked。
+7. **B6**：文档收尾；B3/B4.1/B4.2 若不在本次范围，保持 §12.2 的
+   “未开始”并另立任务。
+
+提交信息建议沿用仓库风格（`P5-D3-B ...`），每个 commit 以
+`Co-Authored-By: Claude Code <noreply@anthropic.com>` 结尾；B 的每个
+子步骤都必须能单独通过 `p5d3.sh` 对应断言，否则不合并。
+
+### 12.10 参考
+
+- 路线与证据：本文件 §11（A/B 对比、p06 闭包、窗口 ABI 崩溃、RS 崩溃）。
+- D0/D1/D2 契约：`DESIGN.md` §18.1 第 23–25 项、§18.3、§7.13。
+- 现有门禁：`tests/integration/run-all.sh`、`p5d0.sh`、`p5d1.sh`、
+  `p5d2.sh`；宿主语义 `arkts/bootstrap/selftest.js`。
+- 现有 facade：`arkts/bootstrap/bootstrap.js` 的 `ArkUI` 段；
+  页面 `arkts/page/hello.js`；C 侧入口
+  `native/runtime-shim/runtime_shim.c::run_page_entry`。
