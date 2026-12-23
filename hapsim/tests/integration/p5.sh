@@ -201,6 +201,58 @@ run_cli() {
     ( unset LD_LIBRARY_PATH; "$@" )
 }
 
+echo "== A0. image vtable matches the committed declaration-order baselines"
+# The only naming source is the image's own _ZTV group (the _ZTC construction
+# vtables are not filled with overrides: they are 32 __cxa_pure_virtual plus
+# five RefBase slots and cannot name the interface).  vtable_check.py reads the
+# .so's relocations and diffs both groups slot by slot against the two
+# hand-transcribed lists under native/shims/surface/.  It never parses
+# if_system_ability_manager.h: p5.sh must stay runnable without an OHOS source
+# tree.  A mismatch is a real ABI break, not a skip.
+set +e
+python3 -I "$root/native/shims/vtable_check.py" --so "$real_samgr" \
+    >"$tmp/a0.out" 2>"$tmp/a0.err"
+code=$?
+set -e
+if [ "$code" -ne 0 ]; then
+    sed -n '1,160p' "$tmp/a0.err" >&2
+    fail "image vtable does not match the committed baselines"
+fi
+grep -q 'P5-VTABLE-MATCH-OK group=A slots=40 group=B slots=40' "$tmp/a0.err" \
+    || fail "the vtable check did not report P5-VTABLE-MATCH-OK"
+# Re-emit the marker on stderr: run-all pipes this script's stdout through
+# `tail -1`, so a stdout-only marker would be swallowed.  It is greppable
+# evidence that the two groups were compared, not just that p5 passed.
+grep 'P5-VTABLE-MATCH-OK' "$tmp/a0.err" >&2
+# Negative proof, one group at a time: tampering a single baseline line must
+# turn the check red (exit 1, a mismatch, not a parse error).
+tampered_a=$tmp/vtable_group_a.bad
+tampered_b=$tmp/vtable_group_b.bad
+awk 'BEGIN { done = 0 }
+     /^[^#]/ && !done { sub(/^[A-Za-z0-9_]+/, "Tampered"); done = 1 }
+     { print }' "$root/native/shims/surface/vtable_group_a.txt" >"$tampered_a"
+awk 'BEGIN { done = 0 }
+     /^[^#]/ && !done { sub(/^[A-Za-z0-9_]+/, "Tampered"); done = 1 }
+     { print }' "$root/native/shims/surface/vtable_group_b.txt" >"$tampered_b"
+set +e
+python3 -I "$root/native/shims/vtable_check.py" --so "$real_samgr" \
+    --baseline-a "$tampered_a" >/dev/null 2>"$tmp/a0-bad-a.err"
+bad_a=$?
+python3 -I "$root/native/shims/vtable_check.py" --so "$real_samgr" \
+    --baseline-b "$tampered_b" >/dev/null 2>"$tmp/a0-bad-b.err"
+bad_b=$?
+set -e
+[ "$bad_a" -eq 1 ] || { sed -n '1,20p' "$tmp/a0-bad-a.err" >&2; fail "a tampered group A baseline was not rejected with a mismatch (rc=$bad_a)"; }
+[ "$bad_b" -eq 1 ] || { sed -n '1,20p' "$tmp/a0-bad-b.err" >&2; fail "a tampered group B baseline was not rejected with a mismatch (rc=$bad_b)"; }
+grep -q 'group=A.*MISMATCH' "$tmp/a0-bad-a.err" \
+    || fail "the group A tamper did not report a group=A mismatch"
+grep -q 'group=B.*MISMATCH' "$tmp/a0-bad-b.err" \
+    || fail "the group B tamper did not report a group=B mismatch"
+# The negative proofs are part of the evidence; put each first mismatch on
+# stderr next to the MATCH-OK marker.
+sed -n '/MISMATCH/{p;q;}' "$tmp/a0-bad-a.err" >&2
+sed -n '/MISMATCH/{p;q;}' "$tmp/a0-bad-b.err" >&2
+
 echo "== A. bootstrap under launch-injected shims (real engine)"
 set +e
 run_cli "$cli" run com.hapsim.bootstrap --headless --instance p5 \

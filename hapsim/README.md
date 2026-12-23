@@ -109,7 +109,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 | HAP 预检（P4-A）：`zip` crate（central directory + DEFLATE），取 `module.json`/`config.json`，`hap_meta::validate_metadata` 已接线；同时提取 `app.versionName`/`versionCode` 与 abilities 列表（不改变既有文本/JSON 字段） | 已实现；预检本身不安装、不写 data root、不 exec、不校验签名 | `cargo test`（`hapsim-hap` 单测）+ `p4.sh`（32 个 fixture：两种压缩、FA/stage、缺条目、坏元数据、zip-slip/绝对路径/符号链接、空名/NUL/反斜杠/盘符、EOCD 少报条目、cd_size 缩短隐藏条目、前置字节（相对 cd_offset）、条目数超限、实际遍历超 4 MiB 而 cd_size 谎报、超大/zip-bomb/声明总量超限、非 ZIP、加密、bundle 不一致，以及 P4-B 的 installable-v1/v2、version-missing/version-invalid） |
 | HAP 安装（P4-B 第 1 轮）：真实 `run --hap` 在实例锁内预检 → 安装 → 写 launcher.conf → exec；`<data-root>/data/bundles/<bundle>/<version>/` 含解压树 + `bundle.json`（0600）+ `base.hap`（0600）；同版本重装幂等、不同版本共存；失败时回滚，正常成功与本机可复现的失败都不留 `.tmp-*`/`.old-*`；若新版本已激活但删除上一版本树失败，返回 `install-atomic`、错误文本给出残留 `.old-*` 路径，新版本保持 active 且不打印 `HAPSIM-BUNDLE-INSTALLED`；锁被占用时 `install-locked` | 已实现；P4-B 第 2 轮的 bootstrap 入口已接线（见上行）；AppRunner、签名校验仍未实现 | `cargo test`（`hapsim-install` 单测：树/权限/manifest/SHA-256/幂等/共存/失败原子性）+ `p4.sh`（安装树/0600/0700/bundle.json 字段/base.hap 摘要/engine 标记、--json 单文档、幂等、共存、install-locked、版本拒绝零写、0555 失败后旧版本完好；root 跳过打印 `HAPSIM-P4B-ATOMIC-SKIPPED reason=root`） |
 | AbilityRuntime / ArkUI / 首帧 / dump-views / 输入 | 未实现（P5–P8）；只有 P0.6 的离屏绘制 spike 证据 | `spikes/p06/` |
-| native `libsamgr_proxy` / `libipc_single` 同 SONAME shim | **P5-B 语义 + P5-C framework 路径已实现**（2026-12-23）：纯 buffer 的 MessageParcel 方法透明转发真实库（Append 同时合并本地句柄表）；remote object/fd/Ashmem 用本地世代句柄表（不伪造内核对象）；`IPCObjectStub` 分发返回受控负 errno；BrokerRegistration 转发真实注册表、仅成功时记本地索引且 Unregister 删除；身份 token 稳定可复现；`CheckInputSysAbilityId` 按真实范围；**P5-C**：`GetSystemAbilityManager` 返回本地 ISystemAbilityManager sptr（43 个镜像顺序虚函数），默认注册 180/401 本地 stub，Get/Check 返回真实 sptr、未注册 NULL、注销生效，broker 对本地 stub 返回类型化 -38；stub 仍非完整 IRemoteObject；未列出的导出不提供 | `tests/integration/p5.sh`（A/B/A2–A4/C/D/E1–E2 保持绿，G/H1–H3/I/I2/I4/J/J2–J7 覆盖 P5-B，新增 **B2**：`p5c_probe` 经镜像 vtable 走本地代理/注册/引用计数/注销/broker -38，含 `CheckSystemAbility(id,bool&)` 的 `isExist=1/0`；B 追加 PreConnect 到达 401 stub；宿主 `native/shims/tests/run.sh` 198 checks） |
+| native `libsamgr_proxy` / `libipc_single` 同 SONAME shim | **P5-B 语义 + P5-C framework 路径已实现**（2026-12-23）：纯 buffer 的 MessageParcel 方法透明转发真实库（Append 同时合并本地句柄表）；remote object/fd/Ashmem 用本地世代句柄表（不伪造内核对象）；`IPCObjectStub` 分发返回受控负 errno；BrokerRegistration 转发真实注册表、仅成功时记本地索引且 Unregister 删除；身份 token 稳定可复现；`CheckInputSysAbilityId` 按真实范围；**P5-C**：`GetSystemAbilityManager` 返回本地 ISystemAbilityManager sptr（40 个界面槽，加 D1/D0 与 AsObject 共 43 个 vtable 表项；P5-D 起由 `vtable_check.py` 按镜像 `_ZTV` 逐槽比对），默认注册 180/401 本地 stub，Get/Check 返回真实 sptr、未注册 NULL、注销生效，broker 对本地 stub 返回类型化 -38；stub 仍非完整 IRemoteObject；未列出的导出不提供 | `tests/integration/p5.sh`（A/B/A2–A4/C/D/E1–E2 保持绿，G/H1–H3/I/I2/I4/J/J2–J7 覆盖 P5-B，新增 **B2**：`p5c_probe` 经镜像 vtable 走本地代理/注册/引用计数/注销/broker -38，含 `CheckSystemAbility(id,bool&)` 的 `isExist=1/0`；B 追加 PreConnect 到达 401 stub；新增 **A0**：`vtable_check.py` 对 A/B 两组各 40 槽逐槽比对，篡改基线必须 exit 1；宿主 `native/shims/tests/run.sh` 198 checks） |
 | CLI 并发拒绝 | 已实现：写 conf 前用非阻塞 `flock` 探测并持有 `.lock` 整个写路径（不看 `control.sock`）；`--fresh` 的删除在 engine 持锁后执行，`p1.sh` 用外部 `flock` 验证不会删除活实例的数据 | 见下 |
 | `--desktop-notifications`、`--deny-permissions` 等其余列出的选项 | 未接受（unknown option → exit 2） | — |
 
@@ -819,8 +819,18 @@ fallback** 真正生效（launch 用它作基底再前置 shim）；调用方已
     `ISystemAbilityManager` 的 sptr 写进 sret（进程永久引用 + 调用者引用），
     日志 `HAPSIM-SHIM-SA-MANAGER result=local object=...`；工厂缺失时仍
     返回 NULL（`reason=local-factory-missing`），不伪造。
-  - 本地管理器按镜像 `_ZTVN4OHOS25SystemAbilityManagerProxyE` 的 43 个
-    虚函数顺序手写（源码头文件顺序与镜像不同）；sptr 返回走一指针 sret，
+  - 本地管理器按镜像 `_ZTVN4OHOS25SystemAbilityManagerProxyE` 手写：采用
+    complete-object 组（group A）的 40 个界面槽（加 D1/D0 与 AsObject
+    共 43 个 vtable 表项）。P5-D 起 `native/shims/vtable_check.py` 拿镜像
+    与两份独立提交的基线逐槽比对：A 对应本文件 `LocalSAM` 的声明顺序
+    （40/40），B 对应 `if_system_ability_manager.h` 的声明顺序（接口子
+    对象视图，槽是 `_ZThn112_` thunk，40/40）；两组只在尾部 9 槽错位
+    一位。机械验证的是声明顺序；探针实走的仍只有 5 个槽
+    （+0x18/+0x20/+0x28/+0x30/+0x60，两组一致），其余实现都是单行
+    `-38` unimplemented，所以错位的后果是报错方法名不同，不是内存破坏。
+    `_ZTC` construction vtable 不能当命名来源（32 个
+    `__cxa_pure_virtual` + 5 个 RefBase 槽，没有命名的 override）。sptr
+    返回走一指针 sret，
     vector 返回是清零的 24 字节 POD。工程只借用 `IRemoteBroker`/`RefBase`
     声明，无 `std::__n1` 引用，链接时 `-nostdlib++` 并显式 NEEDED
     `libutils.z.so`（真实 RefBase，和真实 `libipc_single` 一样）。
@@ -866,11 +876,24 @@ fallback** 真正生效（launch 用它作基底再前置 shim）；调用方已
   off 模式不注入、不写状态/日志，输出与 P5 之前逐字节一致。
 - **跑法**：`tests/integration/p5.sh`（需要 `.work/sysroot` 与
   `.work/sysroot-p06`；后者缺失时会尝试用 `tools/image` 从镜像重建，
-  失败则 exit 2，不假绿）。它有意独立于 `run-all.sh`（后者只跑
-  P1–P3），因为 P5 需要 P0.6 闭包。宿主语义测试
-  `native/shims/tests/run.sh` 现为 198 checks（含 P5-C 的注销/按 id
-  分发）；镜像侧新增 B2（`p5c_probe`，37 checks，含
+  失败则 exit 2，不假绿）。第一个场景 A0 是镜像 vtable 比对
+  （`vtable_check.py`，两组各 40 槽；篡改任一基线 exit 1）。宿主语义
+  测试 `native/shims/tests/run.sh` 现为 198 checks（含 P5-C 的注销/按
+  id 分发），它不依赖镜像；镜像侧 B2（`p5c_probe`，37 checks，含
   `CheckSystemAbility(id,bool&)` 的 `isExist=1/0`）。
+- **`run-all.sh` 的 P5 软门**：p5.sh 需要三样真实前置——`.work/sysroot`
+  的 loader + `libark_jsruntime.so`、`.work/sysroot-p06/system/lib64/
+  platformsdk/libruntime.z.so`（可用 `HAPSIM_IMAGE_SYSROOT` /
+  `HAPSIM_P06_SYSROOT` 覆盖）、以及可见的镜像包（`HAPSIM_IMAGES`，默认
+  `~/.Huawei/Emulator/deployed/phone7`）。任缺其一就在 stderr 打印
+  `HAPSIM-P5-SKIPPED reason=sysroot|p06|images` 并 **exit 2**；设
+  `HAPSIM_ALLOW_P5_SKIP=1` 则 exit 0，但**两种都不打印 OK**——skip 不是
+  pass（与 P3 同一口径）。前置齐全时 p5.sh 的真实退出码原样传播，其
+  stderr 上会先出现 `P5-VTABLE-MATCH-OK group=A slots=40 group=B
+  slots=40`。`HAPSIM_P5_FORCE_MISSING_SYSROOT=1` 让齐全的机器也强制走
+  skip 分支；run-all 每次都用它自钻两个分支（默认 rc=2、allow rc=0），
+  并断言 marker 在 stderr 上（`HAPSIM-P5-GATE-DRILL-OK
+  forced-rc=2 allow-rc=0`），所以跳过的断言不依赖本机镜像是否存在。
 
 限制（诚实边界）：没有真实 IPC wire、没有 binder 线程/事务、没有
 DBinder、没有 `OnRemoteDump`；死亡/刷新 recipient 只是 trap；本地 stub

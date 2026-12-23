@@ -1398,11 +1398,14 @@ hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
   -fno-exceptions -fno-rtti` 编译，头文件只借 `IRemoteBroker`/`RefBase`
   的声明，不 odr-use 任何 libc++ 类型（`nm -u local_sa.o` 无
   `std::__n1`）。`LocalSAM : IRemoteBroker` 按镜像
-  `_ZTVN4OHOS25SystemAbilityManagerProxyE` 的顺序手写 43 个 virtual
-  （List +0x18、Get +0x20、Check +0x28、Remove +0x30、SetSamgrIpcPrior
-  最后），sptr 返回走一指针 sret，vector 返回用 24 字节 POD 清零，
-  其余引用参数一律不透明指针。**源码头文件的顺序与镜像不一致**，所以
-  不能用 `ISystemAbilityManager` 生成 vtable。
+  `_ZTVN4OHOS25SystemAbilityManagerProxyE` 的 complete-object 组
+  （group A）手写 40 个界面槽（加 D1/D0 与 AsObject 共 43 个 vtable
+  表项；List +0x18、Get +0x20、Check +0x28、Remove +0x30、
+  SetSamgrIpcPrior 最后），sptr 返回走一指针 sret，vector 返回用 24
+  字节 POD 清零，其余引用参数一律不透明指针。**源码头文件的声明顺序与
+  镜像的 group A 不一致**（它对齐的是接口子对象组 group B，槽为
+  `_ZThn112_` thunk，两组只在尾部 9 槽错位一位），所以不能用
+  `ISystemAbilityManager` 生成 vtable。
   - `CheckSystemAbility(int32_t, bool& isExist)`（镜像 vtable +0x60）与
     一参版本返回同一 stub，并按镜像契约（`if_system_ability_manager.h:154`，
     true 表示成功）只在调用者指针非空时写
@@ -1414,13 +1417,24 @@ hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
     framework 当作 `IRemoteObject` 包装/保留/分发；虚表槽仍然存在以保持
     镜像的 `IRemoteBroker` 形状，但需要 `IRemoteObject` 的调用者必须按
     “不可用”处理而不是解包它。
-  - **P5-D 前置项**：43 槽顺序目前是**手读**
-    `_ZTVN4OHOS25SystemAbilityManagerProxyE` 的结果，探针只实际走过 5 个
-    槽（List +0x18、Get +0x20、Check +0x28、Remove +0x30、
-    Check(id,bool&) +0x60）。P5-D 依赖更多槽之前，应改用镜像导出的
-    construction vtable（`_ZTCN4OHOS25SystemAbilityManagerProxyE` 的
-    `...ISystemAbilityManagerE` 段与 `_ZTV...`）逐槽复现完整顺序并与手写表
-    比对，而不是继续信任手读表。
+  - **P5-D vtable 比对**（2026-12-23 落地）：`native/shims/vtable_check.py`
+    直接解析镜像 `.so` 的 `_ZTV...`（108 qword，按 offset-to-top 分成
+    group A=0 / group B=-112），与两份**独立提交**的基线逐槽比对：
+    `surface/vtable_group_a.txt` 是 `local_sa.cpp` 的声明顺序
+    （complete-object 视图），`surface/vtable_group_b.txt` 是
+    `if_system_ability_manager.h` 的声明顺序（接口子对象视图）；两份都是
+    手抄的、不是脚本生成的，脚本也不解析 OHOS 源码树。比对窗口是绝对
+    vptr +0x18…+0x150 的 40 槽（不从“第一个具名槽”推断起点，否则 group A
+    的私有槽会整体错位）；vptr+0x00/+0x08 两组都是无 dynsym 名的裸 0、
+    +0x10 是本地 AsObject，这些前导槽不可比、不断言。结论：**两组各
+    40/40 匹配的是声明顺序本身**；探针实走的仍只有 5 槽（List +0x18、
+    Get +0x20、Check +0x28、Remove +0x30、Check(id,bool&) +0x60，两组
+    一致）。尾部 9 槽两组错位一位，而这些实现都返回单行 `-38`
+    unimplemented，所以错位的后果是报错里的方法名不同，不是内存破坏。
+    `_ZTC...ISystemAbilityManagerE` construction vtable **不可用**作命名
+    来源：它含 32 个 `__cxa_pure_virtual` + 5 个 RefBase 槽，没有任何
+    命名的 `SystemAbilityManagerProxy` override。篡改任一基线必须 exit 1
+    （`p5.sh` A0 场景的负向证明）。
 - **本地 stub 与引用计数**：每个注册 id 一个 `LocalStub`，派生
   `virtual Parcelable, virtual RefBase`——这正是 `IRemoteObject` 的两个
   虚基形状，镜像内联 `sptr` 代码用 `vptr[-0x20]` 求 `RefBase*`（管理器是
@@ -3260,10 +3274,12 @@ com.hapsim.fixture/
 21. **P5-C：本地 SA 代理/注册 + AbilityHost 最小骨架**（owner 2026-12-23
     派发，2026-12-23 实现）：
     - **代理**：`GetSystemAbilityManager` 返回本地 `ISystemAbilityManager`
-      sptr（43 个按镜像 vtable 顺序手写的虚函数），不再返回 NULL；只有
-      本地工厂缺失时才 NULL + `reason=local-factory-missing`。framework
-      （`BundleMgrHelper::PreConnect`）因此真实到达 `GetSystemAbility(401)`。
-      代理只借用 `IRemoteBroker`/`RefBase` 声明，无 libc++ `__n1`。
+      sptr（40 个界面槽、共 43 个 vtable 表项，按镜像 vtable 顺序手写；
+      P5-D 起由 `vtable_check.py` 对两套独立基线逐槽比对），不再返回
+      NULL；只有本地工厂缺失时才 NULL + `reason=local-factory-missing`。
+      framework（`BundleMgrHelper::PreConnect`）因此真实到达
+      `GetSystemAbility(401)`。代理只借用 `IRemoteBroker`/`RefBase`
+      声明，无 libc++ `__n1`。
     - **stub 形状**：本地 SA stub 派生 `virtual Parcelable, virtual
       RefBase`，复现 `IRemoteObject` 的双虚基 vtable 头；镜像内联 sptr
       用 `vptr[-0x20]`（管理器单虚基用 `-0x18`）。stub **不是**完整

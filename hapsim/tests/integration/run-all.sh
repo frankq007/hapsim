@@ -11,6 +11,53 @@ set -o pipefail
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$root"
 
+# P5 soft gate.  p5.sh needs three real preconditions (tests/integration/
+# p5.sh:33-45): the image sysroot (loader + libark_jsruntime.so), the P0.6
+# closure (libruntime.z.so, which p5.sh rebuilds from the images when absent),
+# and a visible image package.  Reusing P3's two-file predicate would let
+# "sysroot but no p06 and no images" fall into p5.sh and exit 2 with no skip
+# marker.  A skip is not a pass.
+p5_gate() {
+    local sysroot=${HAPSIM_IMAGE_SYSROOT:-$root/.work/sysroot}
+    local p06=${HAPSIM_P06_SYSROOT:-$root/.work/sysroot-p06}
+    local images=${HAPSIM_IMAGES:-$HOME/.Huawei/Emulator/deployed/phone7}
+    local reason=""
+    if [ ! -f "$sysroot/system/lib/ld-musl-x86_64.so.1" ] ||
+        [ ! -f "$sysroot/system/lib64/platformsdk/libark_jsruntime.so" ]; then
+        reason=sysroot
+    elif [ ! -f "$p06/system/lib64/platformsdk/libruntime.z.so" ]; then
+        reason=p06
+    elif [ ! -d "$images" ]; then
+        reason=images
+    fi
+    # Deterministic drill hook: force the missing branch on a machine that has
+    # everything, so the skip assertion never depends on the host's contents.
+    if [ "${HAPSIM_P5_FORCE_MISSING_SYSROOT:-0}" = "1" ] && [ -z "$reason" ]; then
+        reason=forced
+    fi
+    if [ -n "$reason" ]; then
+        # stderr: the `| tail -1` summaries below must not swallow the marker.
+        echo "HAPSIM-P5-SKIPPED reason=$reason" >&2
+        return 2
+    fi
+    return 0
+}
+
+# Gate-only mode, used by the drill below: mirror the main decision (rc 2 by
+# default, rc 0 only with HAPSIM_ALLOW_P5_SKIP=1) without running the chain.
+if [ "${HAPSIM_P5_GATE_SELFTEST:-0}" = "1" ]; then
+    if p5_gate; then
+        echo "run-all: P5 gate self-test expected a skip but the gate is ready" >&2
+        exit 1
+    else
+        rc=$?
+    fi
+    if [ "${HAPSIM_ALLOW_P5_SKIP:-0}" = "1" ]; then
+        exit 0
+    fi
+    exit "$rc"
+fi
+
 toolchain=$root/.work/toolchain
 cargo_bin=${CARGO:-}
 if [ -z "$cargo_bin" ]; then
@@ -131,6 +178,49 @@ else
         exit 0
     fi
     exit 2
+fi
+
+echo "== P5 soft-gate drill"
+# Drill both outcomes deterministically by re-running this script in gate-only
+# mode.  The forced-missing branch must exit 2 with HAPSIM-P5-SKIPPED on
+# stderr; HAPSIM_ALLOW_P5_SKIP=1 must exit 0 with the marker still on stderr.
+# Neither prints HAPSIM-P1-P3-OK (a skip is not a pass).
+drill_err=$(mktemp "${TMPDIR:-/tmp}/hapsim-p5-drill.XXXXXX")
+set +e
+HAPSIM_P5_GATE_SELFTEST=1 HAPSIM_P5_FORCE_MISSING_SYSROOT=1 \
+    "$root/tests/integration/run-all.sh" >/dev/null 2>"$drill_err"
+drill_rc=$?
+set -e
+if [ "$drill_rc" -ne 2 ] || ! grep -q 'HAPSIM-P5-SKIPPED' "$drill_err"; then
+    sed -n '1,20p' "$drill_err" >&2
+    rm -f "$drill_err"
+    echo "run-all: forced-missing P5 gate expected rc=2 + HAPSIM-P5-SKIPPED on stderr, got rc=$drill_rc" >&2
+    exit 1
+fi
+set +e
+HAPSIM_P5_GATE_SELFTEST=1 HAPSIM_P5_FORCE_MISSING_SYSROOT=1 HAPSIM_ALLOW_P5_SKIP=1 \
+    "$root/tests/integration/run-all.sh" >/dev/null 2>"$drill_err"
+drill_rc=$?
+set -e
+if [ "$drill_rc" -ne 0 ] || ! grep -q 'HAPSIM-P5-SKIPPED' "$drill_err"; then
+    sed -n '1,20p' "$drill_err" >&2
+    rm -f "$drill_err"
+    echo "run-all: allowed P5 skip expected rc=0 + HAPSIM-P5-SKIPPED on stderr, got rc=$drill_rc" >&2
+    exit 1
+fi
+rm -f "$drill_err"
+echo "HAPSIM-P5-GATE-DRILL-OK forced-rc=2 allow-rc=0" >&2
+
+echo "== P5 gate"
+if p5_gate; then
+    echo "== P5 (image vtable + shim ABI)"
+    "$root/tests/integration/p5.sh" | tail -1
+else
+    rc=$?
+    if [ "${HAPSIM_ALLOW_P5_SKIP:-0}" = "1" ]; then
+        exit 0
+    fi
+    exit "$rc"
 fi
 
 echo "HAPSIM-P1-P3-OK"

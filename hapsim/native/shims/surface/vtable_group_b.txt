@@ -1,0 +1,57 @@
+# P5-D vtable baseline - group B (ISystemAbilityManager subobject view)
+#
+# Source: the virtual declaration order in
+#         foundation/systemabilitymgr/samgr/interfaces/innerkits/
+#         samgr_proxy/include/if_system_ability_manager.h
+#         (hand-transcribed from that header; NOT produced by vtable_check.py).
+#         The header is not copied into this repository, so the checker never
+#         reads it: this committed list is the only baseline it compares.
+# Written: 2026-12-23
+#
+# The slots in the image are `_ZThn112_` non-virtual thunks; vtable_check.py
+# restores the member mangling and demangles it before comparing.  Signature
+# spelling rules are the same as vtable_group_a.txt.
+#
+# Note the one ordering difference from group A: the source header declares
+# SetSamgrIpcPrior before GetRunningSaExtensionInfoList, while the image's
+# complete-object table puts SetSamgrIpcPrior last.  Both are real layouts.
+ListSystemAbilities(uint)
+GetSystemAbility(int32)
+CheckSystemAbility(int32)
+RemoveSystemAbility(int32)
+SubscribeSystemAbility(int32, sptr&)
+UnSubscribeSystemAbility(int32, sptr&)
+GetSystemAbility(int32, string&)
+CheckSystemAbility(int32, string&)
+AddOnDemandSystemAbilityInfo(int32, string&)
+CheckSystemAbility(int32, bool&)
+AddSystemAbility(int32, sptr&, SAExtraProp&)
+AddSystemProcess(string&, sptr&)
+LoadSystemAbility(int32, int32)
+LoadSystemAbility(int32, sptr&)
+LoadSystemAbility(int32, string&, sptr&)
+UnloadSystemAbility(int32)
+CancelUnloadSystemAbility(int32)
+UnloadAllIdleSystemAbility()
+UnloadProcess(string&)
+GetLruIdleSystemAbilityProc(vector&)
+OnStartSystemAbilityFail(int32, int32)
+GetSystemProcessInfo(int32, SystemProcessInfo&)
+GetRunningSystemProcess(list&)
+SubscribeSystemProcess(sptr&)
+SubscribeLowMemSystemProcess(sptr&)
+UnSubscribeLowMemSystemProcess(sptr&)
+SendStrategy(int32, vector&, int32, string&)
+UnSubscribeSystemProcess(sptr&)
+GetExtensionSaIds(string&, vector&)
+GetExtensionRunningSaList(string&, vector&)
+GetLocalAbilityManagerProxy(int32)
+SetSamgrIpcPrior(bool)
+GetRunningSaExtensionInfoList(string&, vector&)
+GetCommonEventExtraDataIdlist(int32, vector&, string&)
+GetOnDemandReasonExtraData(int64, MessageParcel&)
+GetOnDemandPolicy(int32, OnDemandPolicyType, vector&)
+UpdateOnDemandPolicy(int32, OnDemandPolicyType, vector&)
+GetOnDemandSystemAbilityIds(vector&)
+SubscribeSystemAbilityInImage(int32, sptr&)
+OnUserStateChanged(int32, UserState)
