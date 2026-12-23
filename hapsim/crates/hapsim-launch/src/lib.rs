@@ -111,6 +111,56 @@ pub const SHIM_LOG_ENV: &str = "HAPSIM_SHIM_LOG";
 /// acceptance 3), so a broken pack is never a legitimate zero result.
 pub const SHIM_STATUS_ENV: &str = "HAPSIM_SHIM_STATUS";
 
+/// Basename of the status file inside the instance directory.  The launcher
+/// removes it before every launch so a previous run's failure cannot be read
+/// as this run's.
+pub const SHIM_STATUS_FILE: &str = "hapsim-shim-status";
+
+/// The per-instance status path (same file whether or not shims are injected).
+pub fn status_path(instance_dir: &Path) -> PathBuf {
+    instance_dir.join(SHIM_STATUS_FILE)
+}
+
+/// Reset the status channel before a launch, while the caller still holds the
+/// instance lock.
+///
+/// A stale file is removed unconditionally (off mode must not leave a failure
+/// visible either).  When shims are injected, an empty 0600 file is then
+/// created and checked writable: the engine treats "present but unreadable or
+/// not regular" as a failure, so the channel must be known-good before the
+/// shim can use it.  A path that cannot be reset is a configuration error
+/// rather than a silently skipped check.
+pub fn prepare_shim_status(instance_dir: &Path, inject: bool) -> Result<()> {
+    let path = status_path(instance_dir);
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            if meta.file_type().is_dir() {
+                return Err(Error::config(format!(
+                    "shim status path {} is a directory",
+                    path.display()
+                )));
+            }
+            std::fs::remove_file(&path).map_err(|e| Error::io(&path, e))?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(Error::io(&path, e)),
+    }
+    if !inject {
+        return Ok(());
+    }
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|e| Error::io(&path, e))?;
+    // The umask can only remove bits; make the documented 0600 exact.
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| Error::io(&path, e))?;
+    file.sync_all().map_err(|e| Error::io(&path, e))?;
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShimMode {
     Prepend,
@@ -198,7 +248,7 @@ pub fn plan_shim(
     Some(ShimPlan {
         dir,
         log: instance_dir.join("hapsim-shim.log"),
-        status: instance_dir.join("hapsim-shim-status"),
+        status: status_path(instance_dir),
     })
 }
 
@@ -1048,6 +1098,39 @@ mod tests {
         // inventing one.
         std::fs::write(&engine, "#!/bin/sh\n").unwrap();
         assert_eq!(target_abi(&engine), host_abi());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn status_prepare_removes_stale_and_creates_a_0600_file() {
+        let root = std::env::temp_dir().join(format!(
+            "hapsim-launch-shim-status-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let instance = root.join("run/p5");
+        std::fs::create_dir_all(&instance).unwrap();
+        let path = status_path(&instance);
+        assert_eq!(path, instance.join("hapsim-shim-status"));
+
+        // A stale failure from a previous run must not survive the next launch.
+        std::fs::write(&path, "HAPSIM-SHIM-REAL-FAIL stale\n").unwrap();
+        prepare_shim_status(&instance, true).unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        assert!(meta.is_file());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read(&path).unwrap().len(), 0);
+
+        // Off mode also clears the residue and creates nothing.
+        std::fs::write(&path, "HAPSIM-SHIM-REAL-FAIL stale\n").unwrap();
+        prepare_shim_status(&instance, false).unwrap();
+        assert!(!path.exists());
+
+        // A directory where the file belongs is refused, not ignored.
+        std::fs::remove_file(&path).ok();
+        std::fs::create_dir(&path).unwrap();
+        let err = prepare_shim_status(&instance, true).unwrap_err();
+        assert!(err.to_string().contains("is a directory"), "{err}");
         std::fs::remove_dir_all(&root).ok();
     }
 

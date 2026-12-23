@@ -726,13 +726,32 @@ fn parse_seconds(value: &str, flag: &str) -> Result<u64> {
 
 /// A token that selects what to trace, as opposed to a file path.  This is the
 /// only form `--trace-sa` consumes from the next argv slot; a bare bundle name
-/// therefore cannot be eaten by accident.
+/// therefore cannot be eaten by accident.  An `saId=` token is always taken as
+/// a spec so its value can be validated (a malformed id is a usage error, not
+/// a bundle and not a silent saId=0 filter).
 fn is_trace_spec(value: &str) -> bool {
-    value == "off"
-        || value == "all"
-        || value
-            .strip_prefix("saId=")
-            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    value == "off" || value == "all" || value.starts_with("saId=")
+}
+
+/// Validate the numeric value of `saId=N` in either `--trace-sa=N` or
+/// `--trace-sa N` form.  Digits only, non-empty, and within the u32 range the
+/// shim parses; overflow is rejected instead of wrapping.
+fn validate_trace_spec(value: &str) -> Result<()> {
+    let Some(digits) = value.strip_prefix("saId=") else {
+        return Ok(());
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Error::usage(format!(
+            "--trace-sa: 'saId={digits}' must be a non-negative decimal SA id"
+        )));
+    }
+    match digits.parse::<u64>() {
+        Ok(n) if n <= u32::MAX as u64 => Ok(()),
+        _ => Err(Error::usage(format!(
+            "--trace-sa: 'saId={digits}' is out of range (maximum {})",
+            u32::MAX
+        ))),
+    }
 }
 
 /// `--trace-sa[=SPEC]` (DESIGN §7.5.3).
@@ -757,6 +776,9 @@ fn parse_trace_sa(
             _ => None,
         },
     };
+    if let Some(spec) = &value {
+        validate_trace_spec(spec)?;
+    }
     match value.as_deref() {
         None | Some("all") => {
             parsed.trace_sa = Some("all".into());
@@ -1287,6 +1309,42 @@ mod tests {
         let parsed = parse_run(&args).unwrap();
         assert_eq!(parsed.trace_sa.as_deref(), Some("all"));
         assert_eq!(parsed.trace_sa_file, Some(PathBuf::from("/tmp/t.tsv")));
+    }
+
+    #[test]
+    fn trace_sa_rejects_a_malformed_or_overflowing_inline_id() {
+        for value in [
+            "--trace-sa=saId=abc",
+            "--trace-sa=saId=",
+            "--trace-sa=saId=12x",
+            "--trace-sa=saId=99999999999999999999",
+            "--trace-sa=saId=4294967296",
+        ] {
+            let args: Vec<String> = ["com.example.app", value].iter().map(|a| a.to_string()).collect();
+            let err = match parse_run(&args) {
+                Err(err) => err,
+                Ok(_) => panic!("{value} must be a usage error"),
+            };
+            assert!(matches!(err, Error::Usage(_)), "{value}: {err}");
+            assert_eq!(err.exit_code(), 2);
+        }
+        // The same validation applies to the space-separated form.
+        let args: Vec<String> = ["com.example.app", "--trace-sa", "saId=abc"]
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
+        let err = match parse_run(&args) {
+            Err(err) => err,
+            Ok(_) => panic!("--trace-sa saId=abc must be a usage error"),
+        };
+        assert!(matches!(err, Error::Usage(_)), "{err}");
+        // A valid boundary value still parses.
+        let args: Vec<String> = ["com.example.app", "--trace-sa", "saId=4294967295"]
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
+        let parsed = parse_run(&args).unwrap();
+        assert_eq!(parsed.trace_sa.as_deref(), Some("saId=4294967295"));
     }
 
     #[test]

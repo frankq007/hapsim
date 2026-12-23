@@ -13,8 +13,12 @@ out=${OUT:-$shims/out/host-tests}
 cc=${CC:-cc}
 
 mkdir -p "$out"
-"$cc" -std=c11 -O2 -Wall -Wextra -Werror -pthread \
+# -Wno-format-truncation: glibc sees PATH_MAX-sized buffers feeding a smaller
+# field in shim_common.c; the shims themselves build against musl, where this
+# diagnostic does not fire.  It is unrelated to the semantics under test.
+"$cc" -std=c11 -O2 -Wall -Wextra -Werror -Wno-format-truncation -pthread \
     -I"$shims" \
-    -o "$out/semantics_test" "$shims/semantics.c" "$here/semantics_test.c"
+    -o "$out/semantics_test" "$shims/semantics.c" "$shims/shim_common.c" \
+    "$here/semantics_test.c" -ldl
 
 "$out/semantics_test"

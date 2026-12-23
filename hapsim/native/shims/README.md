@@ -32,7 +32,7 @@ native/shims/
 ├── ldpath.h                  # HAPSIM-LDPATH diagnostic shared with the engine
 ├── generated/                # committed trap assembly generated from surface/
 ├── surface/                  # symbol lists, version scripts, coverage tables
-├── tests/{run.sh,semantics_test.c}  # host unit test for semantics.c (97 checks)
+├── tests/{run.sh,semantics_test.c}  # host unit test for semantics.c (154 checks)
 ├── probe/p5_probe.c          # loads libruntime.z.so, calls PreConnect
 ├── probe/resolve_probe.c     # verifies the resolver does not return the shim
 ├── probe/p5b_probe.c         # on-image semantics probe (fake SA, handles, trace)
@@ -109,6 +109,13 @@ methods are local:
   wrong-kind or already-released id returns a negative errno and logs
   `HAPSIM-SHIM-FAIL`; it never aliases a reused slot and never crashes. No
   binder/ashmem kernel object is faked: these handles are process-local.
+- `Append` transfers the local ownership with the copied bytes. After the real
+  `Append` ran, the semantics core adds each source object to the destination
+  with one more owner (each parcel releases its own reference; the slot lives
+  until the last owner is gone) and duplicates each fd under its globally
+  unique id. The destination can read what it appended, and destroying the
+  source first does not invalidate it. fd ids are process-global for exactly
+  this reason.
 
 **Dispatch.** `IPCObjectStub::{SendRequest,OnRemoteRequest,ProcessProto}` look
 the stub up in a 64-entry local SA registry:
@@ -130,7 +137,10 @@ will use the same entry.
 **BrokerRegistration.** `Get/Register/Unregister/NewInstance` forward to the
 real registry (so `NewInstance` keeps the real behavior), and the shim also
 records a local name→delegator index plus an observation counter, logged as
-`HAPSIM-SHIM-BROKER-REGISTER name=... index=N result=1 count=N`. The real
+`HAPSIM-SHIM-BROKER-REGISTER name=... index=N result=N count=N`. The local
+entry is added only when the real `Register` returns success, `Unregister`
+removes it, and `Get` returns NULL (after writing the fatal status) when the
+real library is unavailable instead of a fabricated fallback object. The real
 `std::function` creator is forwarded, not copied. The local table is protected
 by one mutex; the real call sites are single-threaded during start-up.
 
@@ -167,32 +177,48 @@ HAPSIM-SHIM-FAIL reason=bad-handle|bad-handle-blob|fd-get|sa-register|...
 
 **Fail-closed status.** A forward that cannot reach the real library writes one
 line to `$HAPSIM_SHIM_STATUS` (the launcher sets it to
-`<instance>/hapsim-shim-status`; `O_TRUNC|O_NOFOLLOW|O_NONBLOCK`, 0600, regular
-file only, first failure only):
+`<instance>/hapsim-shim-status`; `O_TRUNC|O_NOFOLLOW|O_NONBLOCK`, `fchmod` 0600
+on every open, regular file only):
 
 ```
 HAPSIM-SHIM-REAL-FAIL soname=... symbol=... reason=real-unavailable
 ```
 
-The engine reads it after the runtime starts and before reporting READY, and
-maps it to the existing `symbols` failure: `reason=symbols`, exit 3, no
-`HAPSIM-BOOTSTRAP-OK`. This is the only channel that turns a shim forward
-failure into a process failure; a zero from the forward itself is never treated
-as success. Off mode removes the variable and creates no file.
+The "already wrote" flag is only set after a successful write; an open or write
+failure logs `status-open-failed`/`status-write-failed` and leaves the channel
+retryable, so a bad real library is never turned into a silent success.
+
+The launcher, while holding the instance lock and before spawning the engine,
+removes any status file from a previous run (off mode included) and, when shims
+are injected, pre-creates an empty 0600 and writable file. The engine reads it
+after the runtime starts and before reporting READY with
+`open(O_NOFOLLOW)` + `fstat(S_ISREG)` (not `fopen`), and maps a failure to the
+existing `symbols` failure: `reason=symbols`, exit 3, no `HAPSIM-BOOTSTRAP-OK`.
+"Absent" (or the pre-created empty file) is no failure; "present but unreadable
+or not a regular file" is itself a failure. The read only applies when
+`HAPSIM_SHIM_DIR` is set, i.e. when launch actually injected shims; the
+`HAPSIM_SHIM_*` status channel is an internal contract between the launcher,
+shim and engine, not a user interface. The bootstrap's own reason is kept on
+stderr when the status forces the failure. Off mode removes the variable and
+creates no file.
 
 **SA trace.** `--trace-sa[=off|all|saId=N|<file>]` becomes `HAPSIM_TRACE_SA`
-(and `HAPSIM_TRACE_SA_FILE` for a path; a path implies `all`). Every dispatched
-SA call writes
+(and `HAPSIM_TRACE_SA_FILE` for a path; a path implies `all`). The `saId=`
+value is validated in both the `=` and space forms (digits only, non-empty,
+≤ 0xFFFFFFFF); `--trace-sa=saId=abc` is a usage error. Every dispatched SA call
+writes
 
 ```
 HAPSIM-SA-TRACE saId=... saName=... command=... result=<ok|invalid-parcel|invalid-handle|unimplemented|unknown-object|error> layer=shim-native
 ```
 
 to stderr and the instance log, and appends a TSV row (`saId, name, command,
-result, layer`, 0600, `O_APPEND|O_NOFOLLOW`) when a file is given. This is
-**shim-layer observability only**: there is no wire, so "an SA request arrived"
-means it passed through a shim dispatch entry. The default is off, and the
-launcher strips inherited `HAPSIM_TRACE_SA*` variables.
+result, layer`, `fchmod` 0600 on every open, `O_APPEND|O_NOFOLLOW`) when a file
+is given. An open failure logs `HAPSIM-SHIM-FAIL reason=trace-open-failed` once
+instead of failing silently. This is **shim-layer observability only**: there
+is no wire, so "an SA request arrived" means it passed through a shim dispatch
+entry. The default is off, and the launcher strips inherited `HAPSIM_TRACE_SA*`
+variables.
 
 The resolver logs `HAPSIM-SHIM-SKIP ... reason=shim-dir|self|not-regular` and
 `HAPSIM-SHIM-REAL soname=... path=... status=ok|fail`. It requires a regular
@@ -235,7 +261,7 @@ absolute components if the process may change its working directory.
 
 ```sh
 native/shims/build.sh            # writes out/x86_64/ (shims + three probes)
-native/shims/tests/run.sh        # host unit test of semantics.c (97 checks)
+native/shims/tests/run.sh        # host unit test of semantics.c (154 checks)
 tests/integration/p5.sh          # full acceptance (needs .work/sysroot + p06)
 ```
 
@@ -247,10 +273,12 @@ P5-B scenarios in `p5.sh`:
 
 | scenario | what it proves |
 |---|---|
-| G | parcel/token forwarding, object/Ashmem/fd round-trips, forged ids rejected, fake-SA dispatch errors and a non-zero handler result, stable identity, broker singleton |
-| H1/H2/H3 | trace to a 0600 TSV file, `saId=` filtering, and default-off |
-| I | with no real library on the path the shim writes `HAPSIM-SHIM-REAL-FAIL` (0600) and still does not crash |
-| J | the engine maps that status to `reason=symbols`/exit 3 and never prints `HAPSIM-BOOTSTRAP-OK` |
+| G | parcel/token forwarding, object/Ashmem/fd round-trips, `Append` carrying the local handle tables (source destroyed first), forged ids rejected, fake-SA dispatch errors and a non-zero handler result, stable identity, broker singleton, `CheckInputSysAbilityId` boundaries |
+| H1/H2/H3 | trace to a TSV file (a pre-existing 0644 file is tightened to 0600 under umask 000), `saId=` filtering, and default-off |
+| I/I2 | with no real library on the path the shim writes `HAPSIM-SHIM-REAL-FAIL` (0600 even from a pre-existing 0644 file) and does not crash; a directory/unwritable destination logs `status-open-failed` |
+| J | end-to-end in one process: the real engine loads the shims, a forward fails and writes the status, the engine reads it and exits `reason=symbols`/3 without `HAPSIM-BOOTSTRAP-OK`, keeping the bootstrap reason on stderr |
+| J2/J3 | after that failure the same instance, and a `--fresh` rerun, succeed because the launcher removes the stale status before spawning |
+| J4–J7 | direct engine: a directory, symlink (O_NOFOLLOW), or unreadable status is a failure (exit 3); without `HAPSIM_SHIM_DIR` the same file is ignored |
 
 The host (`HAPSIM_NO_RUNTIME`) engine has no dlopen path and never loads these
 shims; there is deliberately no glibc variant pretending otherwise. Note the
@@ -290,15 +318,21 @@ image loader because the probes are OHOS musl binaries.
 - The per-instance log is written by the shim on first hit; a run that loads
   no shim produces no log file.
 - **Log/status trust boundary**: the shim appends to `HAPSIM_SHIM_LOG` and
-  writes `HAPSIM_SHIM_STATUS` with `O_NOFOLLOW | O_NONBLOCK` and only if
-  `fstat` says `S_ISREG`, so a symlink or FIFO planted in a shared/pre-extracted
-  data root cannot redirect or block the write. The instance directory itself
-  is created 0700 by the launcher/engine; the shim does not re-check its
-  ownership or mode. Treat the data root as belonging to the launching user.
-  The engine reads the status file with `fopen` and only trusts a first line
-  beginning `HAPSIM-SHIM-REAL-FAIL`; a stale file from a previous run can
-  therefore mask a good run, which is why the launcher uses a per-instance
-  path and the file is 0600 inside a 0700 directory.
+  writes `HAPSIM_SHIM_STATUS` with `O_NOFOLLOW | O_NONBLOCK`, only if `fstat`
+  says `S_ISREG`, and calls `fchmod(0600)` on every open (an existing 0644 file
+  must not stay world-readable). A symlink or FIFO planted in a shared/
+  pre-extracted data root therefore cannot redirect or block the write. The
+  instance directory itself is created 0700 by the launcher/engine; the shim
+  does not re-check its ownership or mode. Treat the data root as belonging to
+  the launching user.
+  The stale-status problem is fixed rather than mitigated: the launcher, while
+  holding the instance lock and before spawning the engine, unlinks
+  `<instance>/hapsim-shim-status` (off mode too) and, when shims are injected,
+  pre-creates an empty 0600 file and verifies it is writable. The engine reads
+  it with `open(O_NOFOLLOW)` + `fstat(S_ISREG)` (not `fopen`), treats "absent"
+  as no failure and "present but unreadable/not regular" as a failure, and
+  only consults it when `HAPSIM_SHIM_DIR` is set. `p5.sh` J2/J3 prove a failed
+  run followed by a fix (same instance, or `--fresh`) succeeds.
 - **Thread safety**: the semantics core guards its tables with one mutex. The
   hit table (`g_hits`) is not locked (only its counters are atomic); this is
   safe for the single-threaded start-up path P5 exercises. Broker registration

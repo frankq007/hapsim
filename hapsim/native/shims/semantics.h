@@ -69,6 +69,13 @@ int hapsim_parcel_register(void *self);
 int hapsim_parcel_known(const void *self);
 void hapsim_parcel_release(void *self);
 
+/* Merge the local object/fd ownership of `src` into `dst`, matching the raw
+ * buffer the real MessageParcel::Append copied.  Every shared object takes one
+ * more reference (owners is counted, so each parcel releases its own); every
+ * fd is duplicated for the destination.  Source and destination may then be
+ * destroyed independently.  `dst == src` is a no-op. */
+int hapsim_parcel_append(void *dst, void *src);
+
 /* ---- object handle table ---------------------------------------------- */
 int hapsim_handle_put(void *parcel, void *refs, int kind, uint64_t *out_id);
 int hapsim_handle_get(uint64_t id, int kind, void **out_refs);
@@ -81,6 +88,12 @@ int hapsim_parcel_has_fds(const void *self);
 
 /* ---- broker registration index ---------------------------------------- */
 int hapsim_broker_record(const char *utf8_name, const void *delegator, uint32_t *out_index);
+/* Record only when the real BrokerRegistration::Register returned success
+ * (`ok == 1`).  A failed registration must not appear in the local index. */
+int hapsim_broker_record_if_ok(int ok, const char *utf8_name, const void *delegator,
+                               uint32_t *out_index);
+/* Drop this name from the local index (BrokerRegistration::Unregister). */
+void hapsim_broker_remove(const char *utf8_name);
 size_t hapsim_broker_count(void);
 size_t hapsim_broker_unique(void);
 int hapsim_broker_contains(const char *utf8_name);
@@ -91,6 +104,13 @@ typedef int (*HapsimSaHandlerFn)(uint32_t sa_id, uint32_t code, void *data, void
 int hapsim_sa_register(uint32_t sa_id, const char *name, void *stub, HapsimSaHandlerFn handler);
 void *hapsim_sa_lookup(uint32_t sa_id);
 size_t hapsim_sa_count(void);
+/* Real range check for a SystemAbility id: non-negative and below 0x1000000
+ * (read from the image's CheckInputSysAbilityId).  Inline so the samgr shim
+ * can use it without linking the whole ipc semantics core. */
+static inline int hapsim_sa_id_valid(int32_t id)
+{
+    return id >= 0 && id < 0x1000000;
+}
 int hapsim_sa_dispatch(void *self, uint32_t code, void *data, void *reply, void *option,
                        const char *via);
 

@@ -929,22 +929,65 @@ static void emit_bootstrap_success(const char *instance, const char *dir,
  * status file (HAPSIM_SHIM_STATUS, per instance).  It is a process-level fact,
  * not a legitimate zero result, so the engine maps it to the existing
  * `symbols` runtime-init failure and exit 3 (DESIGN §7.3.2 acceptance 3).
- * Reading it is side-effect free and only happens when launch injected a shim
- * (the variable is set with HAPSIM_SHIM_DIR). */
-static int shim_real_failure(char *line, size_t line_size)
+ *
+ * "Absent" and "unreadable/not a regular file" are different: an absent file
+ * (or an empty one the launcher pre-created) means no failure, while a path
+ * that exists but cannot be read as a regular file is itself a failure.  The
+ * launcher strips/creates the channel and removes a stale file, but a path
+ * swapped afterwards must still fail closed.  The variable only counts when
+ * launch actually injected shims (HAPSIM_SHIM_DIR is set with it), so a stray
+ * HAPSIM_SHIM_STATUS alone cannot force exit 3. */
+typedef enum {
+    SHIM_STATUS_ABSENT = 0, /* no channel / file does not exist: no failure */
+    SHIM_STATUS_OK,         /* empty, or a line that is not our failure marker */
+    SHIM_STATUS_FAIL,       /* HAPSIM-SHIM-REAL-FAIL */
+    SHIM_STATUS_ERROR       /* exists but unreadable or not a regular file */
+} ShimStatus;
+
+static ShimStatus shim_status_read(char *line, size_t line_size, int *err)
 {
+    if (err != NULL)
+        *err = 0;
+    line[0] = '\0';
+    const char *shim_dir = getenv("HAPSIM_SHIM_DIR");
+    if (shim_dir == NULL || shim_dir[0] == '\0')
+        return SHIM_STATUS_ABSENT;
     const char *path = getenv("HAPSIM_SHIM_STATUS");
     if (path == NULL || path[0] == '\0')
-        return 0;
-    FILE *file = fopen(path, "re");
-    if (file == NULL)
-        return 0;
-    int failed = 0;
-    if (fgets(line, (int)line_size, file) != NULL &&
-        strncmp(line, "HAPSIM-SHIM-REAL-FAIL", 21) == 0)
-        failed = 1;
-    fclose(file);
-    return failed;
+        return SHIM_STATUS_ABSENT;
+    /* open + fstat, never fopen: O_NOFOLLOW refuses a planted symlink and the
+     * S_ISREG check refuses a directory/FIFO without blocking on it. */
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) {
+        if (errno == ENOENT)
+            return SHIM_STATUS_ABSENT;
+        if (err != NULL)
+            *err = errno;
+        return SHIM_STATUS_ERROR;
+    }
+    struct stat st;
+    errno = 0;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        if (err != NULL)
+            *err = (errno != 0) ? errno : EINVAL;
+        close(fd);
+        return SHIM_STATUS_ERROR;
+    }
+    ssize_t n = read(fd, line, line_size - 1);
+    close(fd);
+    if (n < 0) {
+        if (err != NULL)
+            *err = errno;
+        line[0] = '\0';
+        return SHIM_STATUS_ERROR;
+    }
+    line[n] = '\0';
+    if (n == 0)
+        return SHIM_STATUS_OK; /* pre-created empty file: no failure */
+    if (strncmp(line, "HAPSIM-SHIM-REAL-FAIL", 21) == 0)
+        return SHIM_STATUS_FAIL;
+    /* Non-empty but not our marker: do not trust a half-written/foreign file. */
+    return SHIM_STATUS_ERROR;
 }
 
 static void runtime_result_fields(HapsimRuntimeResult result, const char **reason,
@@ -1165,13 +1208,22 @@ int main(int argc, char **argv)
      * entry counts.  entry-missing and every pre-bootstrap failure stay false. */
     g_status.bootstrap_only = hapsim_runtime_started(result) ? 1 : 0;
     char shim_line[256] = "";
-    if (shim_real_failure(shim_line, sizeof shim_line)) {
+    int shim_err = 0;
+    ShimStatus shim = shim_status_read(shim_line, sizeof shim_line, &shim_err);
+    if (shim == SHIM_STATUS_FAIL || shim == SHIM_STATUS_ERROR) {
         /* The bootstrap's own result does not matter: a forwarding failure
          * means the pack's real library is unusable, which is exactly the
-         * `symbols` (exit 3) condition, not a success. */
-        fprintf(stderr, "engine: shim forward failure: %s", shim_line);
-        if (shim_line[0] != '\0' && shim_line[strlen(shim_line) - 1] != '\n')
-            fputc('\n', stderr);
+         * `symbols` (exit 3) condition, not a success.  Keep the bootstrap
+         * reason on stderr instead of silently replacing it. */
+        if (shim == SHIM_STATUS_FAIL) {
+            fprintf(stderr, "engine: shim forward failure: %s", shim_line);
+            if (shim_line[0] != '\0' && shim_line[strlen(shim_line) - 1] != '\n')
+                fputc('\n', stderr);
+        } else {
+            fprintf(stderr, "engine: shim status unreadable (errno=%d)\n", shim_err);
+        }
+        fprintf(stderr, "engine: bootstrap result reason=%s code=%d (overridden by shim status)\n",
+                reason, code);
         g_status.reason = "symbols";
         status_fail("symbols", 3);
     } else if (code != 0) {

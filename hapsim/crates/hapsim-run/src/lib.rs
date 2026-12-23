@@ -343,6 +343,22 @@ pub fn execute(
             Some(plan.launcher_conf.clone()),
         )
     };
+    // P1: reset the shim status channel while the instance lock is still held
+    // and before the engine is spawned.  A stale `hapsim-shim-status` from an
+    // earlier (failed) run must never be read as this run's result.  Removing
+    // it unconditionally also covers off mode; when shims are injected the
+    // file is re-created empty 0600 and checked writable so the engine can
+    // tell "absent" from "unreadable".
+    if mode == Mode::Launch {
+        let inject = hapsim_launch::plan_shim(
+            shim_mode,
+            &paths.host,
+            &paths.engine_binary(),
+            &instance_dir,
+        )
+        .is_some();
+        hapsim_launch::prepare_shim_status(&instance_dir, inject)?;
+    }
     drop(write_lock);
     let (exit_code, engine_stdout, status) = match mode {
         Mode::ConfigOnly | Mode::DryRun => (

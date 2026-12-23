@@ -152,9 +152,19 @@ int hapsim_mp_append(void *self, void *other) __asm__("_ZN4OHOS13MessageParcel6A
 int hapsim_mp_append(void *self, void *other)
 {
     sem_ready();
-    int (*real)(void *, void *) =
-        (int (*)(void *, void *))ipc_real_or_fatal(SYM_MP_APPEND, "append");
-    return real != NULL ? real(self, other) : 0;
+    /* The real entry returns bool: only AL is defined, so read it as a byte. */
+    unsigned char (*real)(void *, void *) =
+        (unsigned char (*)(void *, void *))ipc_real_or_fatal(SYM_MP_APPEND, "append");
+    if (real == NULL)
+        return 0;
+    int ok = real(self, other) != 0;
+    /* The real Append copied the raw buffer, including any local handle blobs.
+     * Merge the local ownership so the destination can actually read them:
+     * objects take one more reference, fds are duplicated.  Neither parcel is
+     * invalidated by the other's destruction afterwards. */
+    if (ok)
+        (void)hapsim_parcel_append(self, other);
+    return ok;
 }
 
 const void *hapsim_mp_read_raw(void *self, size_t size)
@@ -172,10 +182,10 @@ int hapsim_mp_write_raw(void *self, const void *data, size_t size)
 int hapsim_mp_write_raw(void *self, const void *data, size_t size)
 {
     sem_ready();
-    int (*real)(void *, const void *, size_t) =
-        (int (*)(void *, const void *, size_t))ipc_real_or_fatal(SYM_MP_WRITE_RAW,
-                                                                  "write-raw");
-    return real != NULL ? real(self, data, size) : 0;
+    unsigned char (*real)(void *, const void *, size_t) =
+        (unsigned char (*)(void *, const void *, size_t))ipc_real_or_fatal(SYM_MP_WRITE_RAW,
+                                                                          "write-raw");
+    return real != NULL ? (real(self, data, size) != 0) : 0;
 }
 
 size_t hapsim_mp_raw_size(const void *self) __asm__("_ZNK4OHOS13MessageParcel14GetRawDataSizeEv");
@@ -202,9 +212,9 @@ int hapsim_mp_write_token(void *self, void *token)
 int hapsim_mp_write_token(void *self, void *token)
 {
     sem_ready();
-    int (*real)(void *, void *) =
-        (int (*)(void *, void *))ipc_real_or_fatal(SYM_MP_WRITE_TOKEN, "write-token");
-    return real != NULL ? real(self, token) : 0;
+    unsigned char (*real)(void *, void *) =
+        (unsigned char (*)(void *, void *))ipc_real_or_fatal(SYM_MP_WRITE_TOKEN, "write-token");
+    return real != NULL ? (real(self, token) != 0) : 0;
 }
 
 void hapsim_mp_read_token(void *sret, void *self)
@@ -236,12 +246,13 @@ typedef struct {
 
 static int real_write_blob(void *self, const HandleBlob *blob)
 {
-    int (*real)(void *, const void *, size_t) =
-        (int (*)(void *, const void *, size_t))ipc_real_or_fatal(SYM_MP_WRITE_RAW,
-                                                                  "write-handle");
+    /* WriteRawData returns bool; read only AL. */
+    unsigned char (*real)(void *, const void *, size_t) =
+        (unsigned char (*)(void *, const void *, size_t))ipc_real_or_fatal(SYM_MP_WRITE_RAW,
+                                                                          "write-handle");
     if (real == NULL)
         return 0;
-    return real(self, blob, sizeof(*blob));
+    return real(self, blob, sizeof(*blob)) != 0;
 }
 
 static int real_read_blob(void *self, uint32_t magic, HandleBlob *out)
@@ -324,7 +335,6 @@ int hapsim_mp_write_fd(void *self, int fd)
         return 0;
     return real_write_blob(self, &blob);
 }
-
 int hapsim_mp_read_fd(void *self) __asm__("_ZN4OHOS13MessageParcel18ReadFileDescriptorEv");
 int hapsim_mp_read_fd(void *self)
 {
@@ -380,8 +390,6 @@ void hapsim_mp_read_ashmem(void *sret, void *self)
 
 /* ---- BrokerRegistration: the real registry, with a local index --------- */
 
-static char g_broker_fallback[64];
-
 /* libc++ basic_string<char16_t> layout (verified against the image's
  * BrokerRegistration::Register and Str16ToStr8): is_long is bit 0 of byte 0;
  * long form has size at 8 and data at 16; short form has size = byte0 >> 1
@@ -428,11 +436,10 @@ void *hapsim_broker_get(void)
 {
     sem_ready();
     void *(*real)(void) = (void *(*)(void))ipc_real_or_fatal(SYM_BROKER_GET, "broker-get");
-    if (real != NULL)
-        return real();
-    /* Keep callers from dereferencing NULL; a later Register/NewInstance still
-     * reports the missing real library as fatal. */
-    return g_broker_fallback;
+    /* No fabricated fallback object: a missing real registry returns NULL and
+     * has already written the fatal status, so the engine stops the run
+     * (symbols/exit 3) instead of letting a fake singleton be used. */
+    return real != NULL ? real() : NULL;
 }
 
 int hapsim_broker_register(void *self, const void *descriptor, const void *creator,
@@ -442,14 +449,18 @@ int hapsim_broker_register(void *self, const void *descriptor, const void *creat
                            const void *object)
 {
     sem_ready();
-    int (*real)(void *, const void *, const void *, const void *) =
-        (int (*)(void *, const void *, const void *, const void *))ipc_real_or_fatal(
+    /* Register returns bool: only AL is meaningful. */
+    unsigned char (*real)(void *, const void *, const void *, const void *) =
+        (unsigned char (*)(void *, const void *, const void *, const void *))ipc_real_or_fatal(
             SYM_BROKER_REG, "broker-register");
-    int ok = real != NULL ? real(self, descriptor, creator, object) : 0;
+    int ok = real != NULL ? (real(self, descriptor, creator, object) != 0) : 0;
     char name[128];
     u16_descriptor(descriptor, name, sizeof name);
     uint32_t index = 0;
-    (void)hapsim_broker_record(name, object, &index);
+    /* The local index only mirrors the real registry: a failed Register is not
+     * recorded, so unique()/contains() cannot claim an entry that the real
+     * library rejected. */
+    (void)hapsim_broker_record_if_ok(ok, name, object, &index);
     char line[320];
     int n = snprintf(line, sizeof line,
                      "HAPSIM-SHIM-BROKER-REGISTER name=%s index=%u result=%d count=%zu\n",
@@ -471,6 +482,8 @@ void hapsim_broker_unregister(void *self, const void *descriptor)
         real(self, descriptor);
     char name[128];
     u16_descriptor(descriptor, name, sizeof name);
+    /* Unregister removes the local observation too. */
+    hapsim_broker_remove(name);
     char line[256];
     int n = snprintf(line, sizeof line, "HAPSIM-SHIM-BROKER-UNREGISTER name=%s\n", name);
     if (n > 0 && (size_t)n < sizeof line)

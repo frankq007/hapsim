@@ -124,6 +124,41 @@ fi
 cp "$shim_src"/*.so "$shim_dir/"
 for probe in p5_probe resolve_probe p5b_probe; do cp "$shim_src/$probe" "$tmp/$probe"; done
 
+# A second layer with the same shims but WITHOUT the real libipc_single/
+# libsamgr_proxy in the image order.  The engine can still start (the shims
+# provide the imported symbols), but the first forwarded entry cannot reach a
+# real library and must write the fail-closed status in this very process.
+badlayer=$tmp/badlayer
+bad_shim_dir=$badlayer/host/lib64/hapsim/shims/$shim_arch
+mkdir -p "$badlayer/host/lib64" "$bad_shim_dir"
+for entry in "$p06/system/lib64"/*; do
+    name=${entry##*/}
+    if [ -d "$entry" ]; then
+        mkdir -p "$badlayer/host/lib64/$name"
+        for inner in "$entry"/*; do
+            base=${inner##*/}
+            case "$base" in
+                libipc_single.z.so|libsamgr_proxy.z.so) continue ;;
+            esac
+            ln -s "$inner" "$badlayer/host/lib64/$name/$base"
+        done
+    else
+        ln -s "$entry" "$badlayer/host/lib64/$name"
+    fi
+done
+[ -d "$p06/vendor" ] && ln -s "$p06/vendor" "$badlayer/vendor"
+[ -d "$p06/sys_prod" ] && ln -s "$p06/sys_prod" "$badlayer/sys_prod"
+if [ ! -e "$badlayer/host/lib64/libffrt.so" ] && [ -e "$badlayer/host/lib64/ndk/libffrt.so" ]; then
+    ln -s "$badlayer/host/lib64/ndk/libffrt.so" "$badlayer/host/lib64/libffrt.so"
+fi
+cp "$shim_src"/*.so "$bad_shim_dir/"
+# The bad layer must genuinely lack the real libraries, not merely shadow them.
+# (The shim directory itself legitimately holds same-named shim files.)
+for missing in libipc_single.z.so libsamgr_proxy.z.so; do
+    found=$(find "$badlayer" -path '*/hapsim/shims' -prune -o -name "$missing" -print 2>/dev/null | head -n 1)
+    [ -z "$found" ] || fail "bad layer still contains $missing ($found)"
+done
+
 # The conf-declared image order (no shim), used for the off scenario and to
 # check that launch's fallback order is exactly that order.
 "$cli" run com.hapsim.bootstrap --config-only --profile phone \
@@ -408,23 +443,31 @@ grep -q 'HAPSIM-SHIM-FAIL reason=bad-handle' "$tmp/g.err" || fail "no bad-handle
 grep -q 'HAPSIM-SHIM-DISPATCH .*result=unimplemented' "$tmp/g.err" \
     || fail "the dispatch log has no unimplemented line"
 # The real library was reachable, so the shim must not have written a failure.
-[ ! -e "$tmp/data/run/p5b/hapsim-shim-status" ] \
-    || fail "the shim wrote a failure status although the real library loaded"
+# The launcher pre-creates the file empty, so "no failure" is empty-or-absent.
+status_file=$tmp/data/run/p5b/hapsim-shim-status
+if [ -f "$status_file" ]; then
+    [ ! -s "$status_file" ] || fail "the shim wrote a failure status although the real library loaded"
+fi
 grep -q 'HAPSIM-SHIM-DISPATCH' "$tmp/data/run/p5b/hapsim-shim.log" \
     || fail "the per-instance log has no dispatch line"
 
 echo "== H1. --trace-sa=<file> records the shim-observable SA traffic"
 trace=$tmp/trace.tsv
+# Pre-create the file 0644 under a permissive umask: O_CREAT's mode does not
+# touch an existing file, so only an explicit fchmod can make it 0600.
+: >"$trace"
+chmod 644 "$trace"
 set +e
-run_cli "$cli" run com.hapsim.bootstrap --headless --instance p5b-trace \
+( umask 000
+  run_cli "$cli" run com.hapsim.bootstrap --headless --instance p5b-trace \
     --host "$layer/host" --sysroot "$sysroot" --data-root "$tmp/data" \
-    --engine "$tmp/p5b_probe" --trace-sa="$trace" >"$tmp/h1.out" 2>"$tmp/h1.err"
+    --engine "$tmp/p5b_probe" --trace-sa="$trace" ) >"$tmp/h1.out" 2>"$tmp/h1.err"
 code=$?
 set -e
 [ "$code" -eq 0 ] || { tail -20 "$tmp/h1.err"; fail "trace run exited $code"; }
 grep -q 'P5B-TRACE spec=all' "$tmp/h1.err" || fail "the probe did not see the trace spec"
 [ -f "$trace" ] || fail "no trace file was written"
-[ "$(stat -c %a "$trace")" = "600" ] || fail "the trace file is not 0600"
+[ "$(stat -c %a "$trace")" = "600" ] || fail "the pre-existing 0644 trace file was not tightened to 0600"
 grep -q '^401[[:space:]]probe\.sa[[:space:]]' "$trace" \
     || fail "the trace file has no 401 record"
 grep -q '^402[[:space:]]' "$trace" || fail "trace-all did not record the 402 dispatch"
@@ -452,8 +495,12 @@ if grep -q 'HAPSIM-SA-TRACE' "$tmp/g.err"; then fail "SA traffic was traced with
 
 echo "== I. a forward that cannot reach the real library is fail-closed (status file)"
 status=$tmp/g1.status
+# Pre-create 0644 under umask 000: the shim must enforce 0600 itself.
+: >"$status"
+chmod 644 "$status"
 set +e
-( unset LD_LIBRARY_PATH
+( umask 000
+  unset LD_LIBRARY_PATH
   HAPSIM_SHIM_STATUS="$status" HAPSIM_SHIM_LOG="$tmp/g1-shim.log" \
   LD_LIBRARY_PATH="$shim_dir:$sysroot/system/lib64" \
       "$loader" "$tmp/p5b_probe" ) >"$tmp/i.out" 2>"$tmp/i.err"
@@ -468,31 +515,167 @@ grep -q 'P5B-PROBE-OK checks=[0-9][0-9]* failures=0 real=0' "$tmp/i.err" \
 grep -q 'HAPSIM-SHIM-FAIL .*reason=real-unavailable' "$tmp/i.err" \
     || fail "the shim did not report the missing real symbol"
 [ -f "$status" ] || fail "no shim status file was written"
-[ "$(stat -c %a "$status")" = "600" ] || fail "the status file is not 0600"
+[ "$(stat -c %a "$status")" = "600" ] || fail "the pre-existing 0644 status file was not tightened to 0600"
 grep -q '^HAPSIM-SHIM-REAL-FAIL soname=libipc_single.z.so symbol=' "$status" \
     || fail "the status file has no REAL-FAIL line"
 
-echo "== J. the engine maps a shim failure to reason=symbols / exit 3"
-# The launcher hands the engine a per-instance status path; pre-seeding it is
-# equivalent to a shim having written it during the run and isolates the
-# engine's mapping from the shim's writing.
-mkdir -p "$tmp/data/run/p5b-symbols"
-printf 'HAPSIM-SHIM-REAL-FAIL soname=libipc_single.z.so symbol=x reason=real-unavailable\n' \
-    >"$tmp/data/run/p5b-symbols/hapsim-shim-status"
-chmod 600 "$tmp/data/run/p5b-symbols/hapsim-shim-status"
+echo "== I2. an unwritable/odd status destination fails closed without crashing"
+# A directory where the status file belongs: open() fails and the reason is
+# logged; the probe still completes.
+status_dir=$tmp/status-dir
+mkdir -p "$status_dir"
+set +e
+( unset LD_LIBRARY_PATH
+  HAPSIM_SHIM_STATUS="$status_dir" HAPSIM_SHIM_LOG="$tmp/g2-shim.log" \
+  LD_LIBRARY_PATH="$shim_dir:$sysroot/system/lib64" \
+      "$loader" "$tmp/p5b_probe" ) >"$tmp/i2.out" 2>"$tmp/i2.err"
+code=$?
+set -e
+[ "$code" -eq 0 ] || { tail -30 "$tmp/i2.err"; fail "directory-status probe exited $code"; }
+grep -q 'HAPSIM-SHIM-FAIL reason=status-open-failed' "$tmp/i2.err" \
+    || fail "a directory status path was not reported as status-open-failed"
+
+# An unwritable destination (non-root only: root ignores the mode bits).
+if [ "$(id -u)" -ne 0 ]; then
+    ro_dir=$tmp/ro-status
+    mkdir -p "$ro_dir"
+    chmod 500 "$ro_dir"
+    set +e
+    ( unset LD_LIBRARY_PATH
+      HAPSIM_SHIM_STATUS="$ro_dir/status" HAPSIM_SHIM_LOG="$tmp/g3-shim.log" \
+      LD_LIBRARY_PATH="$shim_dir:$sysroot/system/lib64" \
+          "$loader" "$tmp/p5b_probe" ) >"$tmp/i3.out" 2>"$tmp/i3.err"
+    code=$?
+    set -e
+    chmod 700 "$ro_dir"
+    [ "$code" -eq 0 ] || { tail -30 "$tmp/i3.err"; fail "unwritable-status probe exited $code"; }
+    grep -q 'HAPSIM-SHIM-FAIL reason=status-open-failed' "$tmp/i3.err" \
+        || fail "an unwritable status path was not reported as status-open-failed"
+else
+    echo "p5: skipping I3 unwritable-status check as root"
+fi
+
+echo "== J. a real shim forward failure in this process → engine reason=symbols / exit 3"
+# End-to-end: the shims are injected, the real libraries are absent from the
+# image order, so a forwarded entry writes the status file during this run.
+# Nothing is pre-seeded; the engine must have read what the shim just wrote.
 set +e
 run_cli "$cli" run com.hapsim.bootstrap --headless --instance p5b-symbols \
-    --host "$layer/host" --sysroot "$sysroot" --data-root "$tmp/data" \
+    --host "$badlayer/host" --sysroot "$sysroot" --data-root "$tmp/data" \
     --engine "$engine" >"$tmp/j.out" 2>"$tmp/j.err"
 code=$?
 set -e
-[ "$code" -eq 3 ] || { tail -20 "$tmp/j.out"; tail -10 "$tmp/j.err"; fail "engine exited $code, expected 3"; }
+[ "$code" -eq 3 ] || { tail -30 "$tmp/j.out"; tail -20 "$tmp/j.err"; fail "engine exited $code, expected 3"; }
 grep -q 'reason=symbols' "$tmp/j.out" || fail "the engine did not report reason=symbols"
 grep -q 'HAPSIM-RUN exit status=3' "$tmp/j.out" || fail "the CLI did not forward exit 3"
 grep -q 'engine: shim forward failure: HAPSIM-SHIM-REAL-FAIL' "$tmp/j.err" \
     || fail "the engine did not log the shim failure"
+# The bootstrap's own reason is preserved on stderr, not silently replaced.
+grep -q 'engine: bootstrap result reason=' "$tmp/j.err" \
+    || fail "the engine swallowed the bootstrap reason when the shim failed"
 if grep -q 'HAPSIM-BOOTSTRAP-OK' "$tmp/j.out" "$tmp/j.err"; then
     fail "a shim forward failure was reported as a successful bootstrap"
+fi
+symbols_status=$tmp/data/run/p5b-symbols/hapsim-shim-status
+[ -f "$symbols_status" ] || fail "no status file was written by this run"
+grep -q '^HAPSIM-SHIM-REAL-FAIL' "$symbols_status" || fail "the status file has no REAL-FAIL line"
+[ "$(stat -c %a "$symbols_status")" = "600" ] || fail "the status file is not 0600"
+
+echo "== J2. the same instance succeeds once the pack is fixed (stale status removed)"
+set +e
+run_cli "$cli" run com.hapsim.bootstrap --headless --instance p5b-symbols \
+    --host "$layer/host" --sysroot "$sysroot" --data-root "$tmp/data" \
+    --engine "$engine" >"$tmp/j2.out" 2>"$tmp/j2.err"
+code=$?
+set -e
+[ "$code" -eq 0 ] || { tail -30 "$tmp/j2.out"; tail -20 "$tmp/j2.err"; fail "fixed-pack rerun exited $code"; }
+grep -q 'HAPSIM-BOOTSTRAP-OK instance=p5b-symbols' "$tmp/j2.out" \
+    || fail "the fixed-pack rerun did not bootstrap"
+if [ -f "$symbols_status" ]; then
+    [ ! -s "$symbols_status" ] || fail "the stale status survived the rerun"
+fi
+
+echo "== J3. --fresh then rerun after a failed run also succeeds"
+set +e
+run_cli "$cli" run com.hapsim.bootstrap --headless --instance p5b-fresh \
+    --host "$badlayer/host" --sysroot "$sysroot" --data-root "$tmp/data" \
+    --engine "$engine" >"$tmp/j3a.out" 2>"$tmp/j3a.err"
+first=$?
+run_cli "$cli" run com.hapsim.bootstrap --headless --instance p5b-fresh --fresh \
+    --host "$layer/host" --sysroot "$sysroot" --data-root "$tmp/data" \
+    --engine "$engine" >"$tmp/j3b.out" 2>"$tmp/j3b.err"
+second=$?
+set -e
+[ "$first" -eq 3 ] || { tail -20 "$tmp/j3a.err"; fail "the failing run exited $first, expected 3"; }
+[ "$second" -eq 0 ] || { tail -30 "$tmp/j3b.err"; fail "--fresh rerun exited $second"; }
+grep -q 'HAPSIM-BOOTSTRAP-OK instance=p5b-fresh' "$tmp/j3b.out" \
+    || fail "the --fresh rerun did not bootstrap"
+
+echo "== J4. the engine treats a present-but-unreadable status as a failure"
+# Direct engine run (no CLI): the launcher normally owns the pre-created file,
+# so these cases exercise the engine's own fail-closed read path.
+status_dir_engine=$tmp/engine-status-dir
+mkdir -p "$status_dir_engine"
+set +e
+( unset LD_LIBRARY_PATH
+  HAPSIM_SHIM_DIR="$shim_dir" HAPSIM_SHIM_STATUS="$status_dir_engine" \
+  LD_LIBRARY_PATH="$shim_dir:$image_order" \
+      "$engine" "$conf" --bundle com.hapsim.bootstrap --headless ) \
+    >"$tmp/j4.out" 2>"$tmp/j4.err"
+code=$?
+set -e
+[ "$code" -eq 3 ] || { tail -20 "$tmp/j4.out"; tail -10 "$tmp/j4.err"; fail "directory status: engine exited $code, expected 3"; }
+grep -q 'reason=symbols' "$tmp/j4.out" || fail "directory status was not reason=symbols"
+grep -q 'engine: shim status unreadable' "$tmp/j4.err" || fail "directory status was not logged"
+
+# A symlink is refused by O_NOFOLLOW even if it points at a REAL-FAIL file
+# (the old fopen followed it).
+target=$tmp/engine-status-target
+printf 'HAPSIM-SHIM-REAL-FAIL soname=x symbol=y reason=real-unavailable\n' >"$target"
+link=$tmp/engine-status-link
+ln -s "$target" "$link"
+set +e
+( unset LD_LIBRARY_PATH
+  HAPSIM_SHIM_DIR="$shim_dir" HAPSIM_SHIM_STATUS="$link" \
+  LD_LIBRARY_PATH="$shim_dir:$image_order" \
+      "$engine" "$conf" --bundle com.hapsim.bootstrap --headless ) \
+    >"$tmp/j5.out" 2>"$tmp/j5.err"
+code=$?
+set -e
+[ "$code" -eq 3 ] || { tail -20 "$tmp/j5.out"; tail -10 "$tmp/j5.err"; fail "symlink status: engine exited $code, expected 3"; }
+grep -q 'engine: shim status unreadable' "$tmp/j5.err" || fail "symlink status was followed instead of refused"
+
+# The status channel is bound to shim injection: without HAPSIM_SHIM_DIR the
+# same REAL-FAIL file must be ignored.
+set +e
+( unset LD_LIBRARY_PATH HAPSIM_SHIM_DIR
+  HAPSIM_SHIM_STATUS="$target" \
+  LD_LIBRARY_PATH="$shim_dir:$image_order" \
+      "$engine" "$conf" --bundle com.hapsim.bootstrap --headless ) \
+    >"$tmp/j6.out" 2>"$tmp/j6.err"
+code=$?
+set -e
+[ "$code" -eq 0 ] || { tail -20 "$tmp/j6.err"; fail "status without HAPSIM_SHIM_DIR exited $code, expected 0"; }
+grep -q 'HAPSIM-BOOTSTRAP-OK' "$tmp/j6.out" || fail "a status file without shim injection blocked a good run"
+
+# An unreadable regular file (non-root: chmod 000 is meaningful).
+if [ "$(id -u)" -ne 0 ]; then
+    unreadable=$tmp/engine-status-unreadable
+    printf 'HAPSIM-SHIM-REAL-FAIL x\n' >"$unreadable"
+    chmod 000 "$unreadable"
+    set +e
+    ( unset LD_LIBRARY_PATH
+      HAPSIM_SHIM_DIR="$shim_dir" HAPSIM_SHIM_STATUS="$unreadable" \
+      LD_LIBRARY_PATH="$shim_dir:$image_order" \
+          "$engine" "$conf" --bundle com.hapsim.bootstrap --headless ) \
+        >"$tmp/j7.out" 2>"$tmp/j7.err"
+    code=$?
+    set -e
+    chmod 600 "$unreadable"
+    [ "$code" -eq 3 ] || { tail -20 "$tmp/j7.out"; tail -10 "$tmp/j7.err"; fail "unreadable status: engine exited $code, expected 3"; }
+    grep -q 'engine: shim status unreadable' "$tmp/j7.err" || fail "an unreadable status was not reported"
+else
+    echo "p5: skipping J7 unreadable-status check as root"
 fi
 
 echo "== F. host stub with a shim-bearing pack stays a stub (no false green)"

@@ -11,12 +11,15 @@
  */
 #define _GNU_SOURCE
 #include "semantics.h"
+#include "shim_common.h"
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static int g_failures;
@@ -186,6 +189,65 @@ static void test_fd_lifecycle(void)
     close(fds[1]);
 }
 
+static void test_parcel_append(void)
+{
+    int src, dst;
+    CHECK_EQ(hapsim_parcel_register(&src), HAPSIM_IPC_OK);
+    CHECK_EQ(hapsim_parcel_register(&dst), HAPSIM_IPC_OK);
+
+    int ref_obj = 0x31, ref_ashmem = 0x32;
+    uint64_t obj_id = 0, ashmem_id = 0, fd_id = 0;
+    int before = g_retains;
+    CHECK_EQ(hapsim_handle_put(&src, &ref_obj, HAPSIM_HANDLE_REMOTE, &obj_id), HAPSIM_IPC_OK);
+    CHECK_EQ(hapsim_handle_put(&src, &ref_ashmem, HAPSIM_HANDLE_ASHMEM, &ashmem_id),
+             HAPSIM_IPC_OK);
+    int fds[2];
+    CHECK_EQ(pipe(fds), 0);
+    CHECK_EQ(hapsim_fd_put(&src, fds[0], &fd_id), HAPSIM_IPC_OK);
+    CHECK_EQ(g_retains - before, 2);
+
+    /* Append shares each object (one more reference) and dups each fd. */
+    CHECK_EQ(hapsim_parcel_append(&dst, &src), HAPSIM_IPC_OK);
+    CHECK_EQ(g_retains - before, 4);
+    CHECK_EQ(hapsim_parcel_has_fds(&dst), 1);
+
+    /* Destroying the source releases its two references but the destination
+     * still owns the ids and can read them. */
+    int releases = g_releases;
+    hapsim_parcel_release(&src);
+    CHECK_EQ(g_releases - releases, 2);
+    CHECK_EQ(hapsim_handle_live(obj_id, HAPSIM_HANDLE_REMOTE), 1);
+    void *got = NULL;
+    CHECK_EQ(hapsim_handle_get(obj_id, HAPSIM_HANDLE_REMOTE, &got), HAPSIM_IPC_OK);
+    CHECK(got == &ref_obj);
+    CHECK_EQ(hapsim_handle_get(ashmem_id, HAPSIM_HANDLE_ASHMEM, &got), HAPSIM_IPC_OK);
+    CHECK(got == &ref_ashmem);
+    int got_fd = -1;
+    CHECK_EQ(hapsim_fd_get(&dst, fd_id, &got_fd), HAPSIM_IPC_OK);
+    CHECK(got_fd >= 0);
+    CHECK(write(fds[1], "y", 1) == 1);
+    char c = 0;
+    CHECK(read(got_fd, &c, 1) == 1 && c == 'y');
+    close(got_fd);
+
+    /* Self-append is a no-op (no extra retain, no duplicate ownership). */
+    int retains_before_self = g_retains;
+    CHECK_EQ(hapsim_parcel_append(&dst, &dst), HAPSIM_IPC_OK);
+    CHECK_EQ(g_retains - retains_before_self, 0);
+
+    /* The destination releases the references it retained; the ids die now. */
+    hapsim_parcel_release(&dst);
+    CHECK_EQ(g_releases - releases, 4);
+    CHECK_EQ(hapsim_handle_live(obj_id, HAPSIM_HANDLE_REMOTE), 0);
+    close(fds[0]);
+    close(fds[1]);
+
+    /* A missing source/destination parcel is rejected, not dereferenced. */
+    int unknown = 0;
+    CHECK_EQ(hapsim_parcel_append(&dst, &unknown), HAPSIM_IPC_ERR_INVALID_PARCEL);
+    CHECK_EQ(hapsim_parcel_append(NULL, &src), HAPSIM_IPC_ERR_INVALID_PARCEL);
+}
+
 static void test_broker_index(void)
 {
     size_t base_obs = hapsim_broker_count();
@@ -200,6 +262,28 @@ static void test_broker_index(void)
     CHECK_EQ(hapsim_broker_contains("OHOS::B"), 1);
     CHECK_EQ(hapsim_broker_contains("OHOS::C"), 0);
     CHECK_EQ(hapsim_broker_contains(NULL), 0);
+
+    /* A failed real Register must not enter the local index; Unregister drops
+     * an existing entry so contains() matches the real registry. */
+    CHECK_EQ(hapsim_broker_record_if_ok(0, "OHOS::FAIL", (void *)0x4, &idx), HAPSIM_IPC_OK);
+    CHECK_EQ(hapsim_broker_contains("OHOS::FAIL"), 0);
+    CHECK_EQ(hapsim_broker_record_if_ok(1, "OHOS::OK", (void *)0x5, &idx), HAPSIM_IPC_OK);
+    CHECK_EQ(hapsim_broker_contains("OHOS::OK"), 1);
+    hapsim_broker_remove("OHOS::A");
+    CHECK_EQ(hapsim_broker_contains("OHOS::A"), 0);
+    CHECK_EQ(hapsim_broker_contains("OHOS::B"), 1);
+    hapsim_broker_remove("OHOS::OK");
+    CHECK_EQ(hapsim_broker_contains("OHOS::OK"), 0);
+    hapsim_broker_remove("OHOS::missing"); /* no-op, not a crash */
+}
+
+static void test_sa_id_range(void)
+{
+    /* The real CheckInputSysAbilityId accepts [0, 0x1000000). */
+    CHECK_EQ(hapsim_sa_id_valid(-1), 0);
+    CHECK_EQ(hapsim_sa_id_valid(0), 1);
+    CHECK_EQ(hapsim_sa_id_valid(0xFFFFFF), 1);
+    CHECK_EQ(hapsim_sa_id_valid(0x1000000), 0);
 }
 
 static int ok_handler(uint32_t sa_id, uint32_t code, void *data, void *reply, void *option)
@@ -295,6 +379,41 @@ static void test_trace_filter(void)
     unsetenv("HAPSIM_TRACE_SA_FILE");
 }
 
+static void test_trace_enforces_mode_and_logs_open_failure(void)
+{
+    /* An existing 0644 file must become 0600 even with a permissive umask:
+     * O_CREAT's mode says nothing about a file that already exists. */
+    char path[] = "/tmp/hapsim-sem-trace-mode.XXXXXX";
+    int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        close(fd);
+        CHECK_EQ(chmod(path, 0644), 0);
+        mode_t old = umask(0);
+        setenv("HAPSIM_TRACE_SA", "all", 1);
+        setenv("HAPSIM_TRACE_SA_FILE", path, 1);
+        hapsim_trace_sa(401, "mode", 3, HAPSIM_IPC_OK);
+        umask(old);
+        struct stat st;
+        CHECK_EQ(stat(path, &st), 0);
+        CHECK_EQ(st.st_mode & 0777, 0600);
+        unlink(path);
+    }
+    unsetenv("HAPSIM_TRACE_SA");
+    unsetenv("HAPSIM_TRACE_SA_FILE");
+
+    /* A destination that cannot be opened is reported once instead of being
+     * silently ignored. */
+    setenv("HAPSIM_TRACE_SA", "all", 1);
+    setenv("HAPSIM_TRACE_SA_FILE", "/nonexistent-hapsim-trace-dir/t.tsv", 1);
+    g_log_count = 0;
+    g_last_log[0] = '\0';
+    hapsim_trace_sa(401, "bad-path", 3, HAPSIM_IPC_OK);
+    CHECK(strstr(g_last_log, "reason=trace-open-failed") != NULL);
+    unsetenv("HAPSIM_TRACE_SA");
+    unsetenv("HAPSIM_TRACE_SA_FILE");
+}
+
 static void test_dispatch_trace_line(void)
 {
     int data, reply;
@@ -314,6 +433,68 @@ static void test_dispatch_trace_line(void)
     hapsim_parcel_release(&reply);
 }
 
+/* The status channel is the only signal that a forwarded entry never reached
+ * the real library.  A failed attempt must stay retryable: the previous
+ * implementation marked the channel done before the write, so one unusable
+ * path (here: a directory) turned every later failure into a silent success.
+ * Also pin the documented 0600 mode even under umask 000. */
+static void test_fatal_status_channel(void)
+{
+    char tmpl[] = "/tmp/hapsim-status-XXXXXX";
+    char *root = mkdtemp(tmpl);
+    CHECK(root != NULL);
+    if (root == NULL)
+        return;
+
+    char bad[PATH_MAX];
+    char good[PATH_MAX];
+    snprintf(bad, sizeof bad, "%s/bad", root);
+    snprintf(good, sizeof good, "%s/status", root);
+    CHECK_EQ(mkdir(bad, 0700), 0);
+    CHECK(setenv("HAPSIM_SHIM_STATUS", bad, 1) == 0);
+
+    /* Exercise the failure path: open(2) on a directory is EISDIR. */
+    hapsim_shim_fatal("libipc_single.z.so", "_ZN4OHOS18BrokerRegistration3GetEv", "test");
+    struct stat st;
+    CHECK(fstatat(AT_FDCWD, bad, &st, 0) == 0 && S_ISDIR(st.st_mode));
+
+    /* A later call with a usable path must still record the failure.  The
+     * file is pre-seeded as 0644: O_TRUNC keeps the old mode, so only the
+     * shim's fchmod can restore the documented 0600. */
+    mode_t old = umask(0);
+    int seed = open(good, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    CHECK(seed >= 0);
+    if (seed >= 0)
+        close(seed);
+    CHECK(setenv("HAPSIM_SHIM_STATUS", good, 1) == 0);
+    hapsim_shim_fatal("libipc_single.z.so", "_ZN4OHOS18BrokerRegistration3GetEv", "test");
+    umask(old);
+    CHECK(fstatat(AT_FDCWD, good, &st, 0) == 0);
+    CHECK(S_ISREG(st.st_mode));
+    CHECK_EQ(st.st_mode & 0777, 0600);
+
+    int fd = open(good, O_RDONLY | O_CLOEXEC);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        char buf[512] = {0};
+        ssize_t n = read(fd, buf, sizeof buf - 1);
+        CHECK(n > 0);
+        CHECK(strstr(buf, "HAPSIM-SHIM-REAL-FAIL") != NULL);
+        CHECK(strstr(buf, "reason=real-unavailable") != NULL);
+        close(fd);
+    }
+
+    /* Absent status path: log the reason and stay retryable too. */
+    unlink(good);
+    CHECK(unsetenv("HAPSIM_SHIM_STATUS") == 0);
+    hapsim_shim_fatal("libipc_single.z.so", "Sym", "test");
+    CHECK(access(good, F_OK) != 0);
+
+    unlink(good);
+    rmdir(bad);
+    rmdir(root);
+}
+
 int main(void)
 {
     hapsim_sem_set_logger(capture_log);
@@ -322,11 +503,15 @@ int main(void)
     test_parcel_lifecycle();
     test_handle_lifecycle();
     test_fd_lifecycle();
+    test_parcel_append();
     test_broker_index();
+    test_sa_id_range();
     test_sa_registry_and_dispatch();
     test_identity_is_stable();
     test_trace_filter();
+    test_trace_enforces_mode_and_logs_open_failure();
     test_dispatch_trace_line();
+    test_fatal_status_channel();
 
     if (g_failures != 0) {
         fprintf(stderr, "P5B-SEMANTICS-FAIL checks=%d failures=%d\n", g_checks, g_failures);

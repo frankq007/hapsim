@@ -1187,7 +1187,8 @@ launch 不加前置，引擎按调用方/镜像的原顺序启动，行为与 P3
 3. 失败行为：shim 缺符号 / 真实库绝对路径打不开 → 沿用既有 `symbols`
    失败原因与 **exit 3**（JSVM/运行时初始化失败），不新增退出码；顺序行
    缺失或首分量不对 → spike 脚本以非 0 失败。spike 成功时脚本 rc=0。
-   **P5-A 现状：未达成**（见下方“未达成的验收项”第 2 条）。
+   **P5-B 现状：已达成**（shim 写状态 → engine 映射 `symbols`/exit 3，见
+   `p5.sh` I/J；framework 经 `GetSystemAbilityManager` 的路径仍留 P5-C）。
 
 P5 只做 samgr/ipc（以及 AbilityRuntime 初始化所需的符号子集）；param/
 hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
@@ -1219,23 +1220,18 @@ hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
   `GetSystemAbilityManager` 各 1 次、`BrokerRegistration::Register` 44 次
   （libruntime 静态初始化），`HAPSIM-SHIM-HIT` 与每实例
   `hapsim-shim.log` 一致。空 shim 时 P0.6 的缺符号/SIGSEGV 不再出现。
-- **未达成的验收项**（P5-A 时点；两项均已在 P5-B 补齐，见下方
-  “P5-B 语义结果”）：
-  1. §7.3.2 验收 2 的 `--trace-sa` `saId=401` `SendRequest` 记录属于
-     **P5-B**：当前 `GetSystemAbilityManager` 返回 NULL，framework 走
-     “服务不可用”分支，没有任何请求到达手写 SA 注册表；
-     MessageParcel/IPC wire 语义、SA 分发、AbilityHost 都未实现。
-  2. §7.3.2 验收 3 的“真实库打不开 → `symbols` / exit 3”也属于
-     **P5-B**。P5-A 的 shim 侧现状是：解析器记录
-     `HAPSIM-SHIM-REAL ... status=fail` 后继续下一个
-     `LD_LIBRARY_PATH` 分量，全部分量耗尽仍无可用真实库时缓存否定结果；
-     转发入口（`GetTotalCount`）在拿不到真实符号时返回 0。engine/CLI 目前
-     不解析 shim 的 stderr/日志，所以没有任何通道把这一状态转成
-     `symbols` 或 exit 3。风险：P5-B 的转发若照此返回 0，会把“真实库坏/
-     不存在”伪装成合法的零结果。P5-B 必须定义并实现 engine/CLI 失败契约
-     （例如 shim 输出可机读的状态行，engine 识别后映射为
-     `symbols`/exit 3），P5-A 的负例（`p5.sh` E2）先断言
-     `status=fail` 且搜索继续，作为该契约的现状证据。
+- **P5-A 时未达成的验收项**（P5-B 复核）：
+  1. §7.3.2 验收 2：**探针/shim 层已达成，framework 路径仍留 P5-C**。
+     `--trace-sa` 的 `saId=401` `SendRequest` 记录由探针直接调用分发入口
+     产生（`p5.sh` G/H）；但 `GetSystemAbilityManager` 仍返回 NULL，
+     framework 走“服务不可用”分支，**没有**经 `GetSystemAbilityManager`
+     拿到代理后发出请求。MessageParcel/IPC wire、AbilityHost 仍属 P5-C。
+  2. §7.3.2 验收 3 的“真实库打不开 → `symbols` / exit 3”：**P5-B 已实现
+     并验证**。转发入口拿不到真实符号时写
+     `$HAPSIM_SHIM_STATUS`（`HAPSIM-SHIM-REAL-FAIL ...`），engine 在
+     bootstrap 之后、报 READY 之前读取并映射为 `reason=symbols`、exit 3；
+     `p5.sh` J 在**同一进程内**由 shim 真实写、engine 真实读，J2/J3 验证
+     同实例重跑与 `--fresh` 后重跑成功（spawn 前清理陈旧状态）。
 - **行为边界**：shim 只拦截不实现。未拦截的真实导出缺失会在加载期报缺
   符号。通用 trap 只保证控制流进入并返回，**不保证返回 ABI 或返回值
   合法**：sret 返回、浮点返回、需要初始化对象的返回可能让调用方崩溃或
@@ -1284,8 +1280,11 @@ hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
   `kind` 区分。句柄 id = `(generation<<32)|(slot+1)`：伪造、越界、跨
   kind、double-release 都返回负 errno 并记 `HAPSIM-SHIM-FAIL
   reason=...`，不崩溃、不复用旧引用；读出的 `sptr` 由调用方自己
-  `IncStrongRef`。**不伪造 binder/ashmem 内核对象**：没有 wire，句柄只在
-  本进程内有意义。
+  `IncStrongRef`。**Append 携带本地句柄表**：真实 Append 复制原始字节后，
+  语义核心把源 parcel 的对象/fd 所有权合并进目标（对象 `owners` 计数、每个
+  parcel 各 retain/release 一次；fd 按全局唯一 id 复制），因此目标可读、
+  源先析构也不失效。fd id 因此是进程全局而非 parcel 内序号。
+  **不伪造 binder/ashmem 内核对象**：没有 wire，句柄只在本进程内有意义。
 - **分发**：`IPCObjectStub::{SendRequest,OnRemoteRequest,ProcessProto}`
   按 stub 指针查本地 SA 注册表，返回 `-EINVAL(-22)`（data/reply 为 NULL
   或未注册的 parcel）、`-ENOENT(-2)`（未知 stub）、`-ENOSYS(-38)`
@@ -1298,7 +1297,9 @@ hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
 - **BrokerRegistration**：`Get/Register/Unregister/NewInstance` 转发真实
   注册表（`NewInstance` 的语义由真实库保证），额外记录本地
   name→delegator 索引（256 项）+ 观察计数，日志
-  `HAPSIM-SHIM-BROKER-REGISTER name=... index=N result=1 count=N`。
+  `HAPSIM-SHIM-BROKER-REGISTER name=... index=N result=N count=N`。本地项
+  只在真实 `Register` 返回成功时记录，`Unregister` 删除同名字项；`Get`
+  在真实库不可用时返回 NULL（并已写 fatal 状态），不返回伪造单例。
   线程安全：真实调用点都在启动期单线程静态初始化，本地表用一把
   `pthread_mutex` 保护读写；若将来多线程注册，只需保持该锁。
 - **身份**：pid/uid 取真实值；token 固定规则
@@ -1306,33 +1307,52 @@ hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
   运行相同，非随机。gid/sid 等其它字段仍走空字符串/零值受控结果。
 - **坏真实库契约（P5-A 遗留 4a）**：转发入口在有 sink 时不再返回假 0——
   `hapsim_shim_fatal` 写 `$HAPSIM_SHIM_STATUS`（实例目录下的
-  `hapsim-shim-status`，`O_TRUNC|O_NOFOLLOW|O_NONBLOCK`、0600、
-  `S_ISREG` 校验，只写第一条）：
-  `HAPSIM-SHIM-REAL-FAIL soname=... symbol=... reason=real-unavailable`。
-  launch 把该路径放进子进程 env；engine 在 runtime 启动后、报 READY 之前
-  读它，命中即 `reason=symbols`、exit 3（复用既有退出码）。off 模式
-  删除该变量、不创建文件，输出不变。探针 I 用例直接在没有真实库的
-  `LD_LIBRARY_PATH` 下验证 shim 写文件且不崩溃；J 用例预置该文件验证
-  engine 映射为 `symbols`/exit 3 且不打印 `HAPSIM-BOOTSTRAP-OK`。
+  `hapsim-shim-status`，`O_TRUNC|O_NOFOLLOW|O_NONBLOCK`、`fchmod(0600)`、
+  `S_ISREG` 校验）：`HAPSIM-SHIM-REAL-FAIL soname=... symbol=...
+  reason=real-unavailable`。只有**成功写入**后才置“已写”标志；open/写失败
+  记 `status-open-failed`/`status-write-failed`，后续调用仍可重试，不会把
+  fail-closed 反转成成功。
+  launch 在**持有实例锁、写完 conf、spawn 之前**删除上一轮的状态文件（off
+  模式也删残留），注入 shim 时再预创建空 0600 并可写文件；engine 用
+  `open(O_NOFOLLOW)`+`fstat(S_ISREG)` 读取（不再 `fopen`），区分“不存在”
+  与“存在但读不了/不是常规文件”：前者视为无失败，后者本身即
+  `reason=symbols`、exit 3。状态通道只在 launch 注入了 shim
+  （`HAPSIM_SHIM_DIR` 存在）时生效，单独设置 `HAPSIM_SHIM_STATUS` 不足以
+  强制造失败。该 `HAPSIM_SHIM_*` 通道是 engine 与 shim 的**内部契约**，
+  不是用户接口。命中状态时 stderr 同时保留 bootstrap 原 reason，不再静默
+  覆盖。off 模式删除该变量、不创建文件，输出不变。
+  `p5.sh` I/I2 直接在没有真实库的 `LD_LIBRARY_PATH` 下验证 shim 写文件
+  （0600，目录/不可写目标只记日志不崩溃）；J 在**同一进程内**让 shim 真实
+  写状态、engine 真实读并映射 `symbols`/exit 3；J2/J3 验证同实例重跑与
+  `--fresh` 后重跑成功；J4–J7 直接给 engine 目录/符号链接/不可读状态，
+  要求 exit 3，且无 `HAPSIM_SHIM_DIR` 时忽略该文件。
 - **SA trace（P5-A 遗留 4b）**：`--trace-sa[=off|all|saId=N|<file>]`
   由 plan/launch/run 传递为 `HAPSIM_TRACE_SA`/`HAPSIM_TRACE_SA_FILE`；
   命中的分发写 `HAPSIM-SA-TRACE saId=... saName=... command=...
   result=<ok|invalid-parcel|invalid-handle|unimplemented|unknown-object|error>
-  layer=shim-native` 到 stderr 与实例日志，给文件时追加 TSV（0600,
-  `O_APPEND|O_NOFOLLOW`）。**只有 shim 层可观测**：没有真实 wire，
-  “到达的 SA 请求”指经过 shim 分发入口的调用；不假装记录 kernel/binder
-  层。默认 off，且 run 会移除继承的 `HAPSIM_TRACE_SA*`。
+  layer=shim-native` 到 stderr 与实例日志，给文件时追加 TSV（`fchmod`
+  0600, `O_APPEND|O_NOFOLLOW`；open 失败向实例日志记一次
+  `reason=trace-open-failed`，不静默）。`--trace-sa` 的 `saId=` 值在
+  inline 与空格两种形式下统一校验（仅数字、非空、≤ u32 上限），
+  `--trace-sa=saId=abc` 是 usage error。**只有 shim 层可观测**：没有真实
+  wire，“到达的 SA 请求”指经过 shim 分发入口的调用；不假装记录
+  kernel/binder 层。默认 off，且 run 会移除继承的 `HAPSIM_TRACE_SA*`。
 - **未实现/边界**：真实 IPC wire、binder 线程与事务、DBinder、
   `OnRemoteDump`、死亡/刷新 recipient 仍为 trap；`GetSystemAbilityManager`
   返回 NULL 并记 `result=null reason=no-proxy-impl`（类型安全本地代理需
   真实 C++ vtable/RefBase 对象，留 P5-C）；`BrokerRegistration::Register`
   的真实 `std::function` 只转发不复制（避免在 C 里管理 C++ 可调用对象）；
   句柄表不跨进程。
-- **测试**：宿主 `native/shims/tests/run.sh`（97 checks：生命周期、
-  世代/伪造/越界/double-release、fd dup、注册表、分发错误码、身份稳定性、
-  trace 过滤与 TSV）；镜像 `p5.sh` 新增 G（parcel/句柄/fd/分发/身份/
-  broker 可达性）、H1–H3（trace 三态）、I（坏真实库状态文件）、J
-  （engine→`symbols`/exit 3），原 A/A2/B/A3/A4/C/D/E1/E2 保持绿。
+- **测试**：宿主 `native/shims/tests/run.sh`（154 checks：生命周期、
+  世代/伪造/越界/double-release、fd dup、Append 表合并（源释放后目标仍可读、
+  双析构各释放一次）、Broker 失败不记录/Unregister 删除、SA id 范围、
+  注册表、分发错误码、身份稳定性、trace 过滤/0600/open 失败日志、
+  状态通道失败不粘滞（坏路径后可重试）、预置 0644→0600）；镜像
+  `p5.sh` 新增 G（parcel/句柄/fd/Append/分发/身份/broker/SA id 边界）、
+  H1–H3（trace 三态与预置 0644→0600）、I/I2（坏真实库状态文件、0600、
+  目录/不可写目标）、J（同进程 shim 写→engine `symbols`/exit 3）、
+  J2/J3（同实例与 `--fresh` 重跑成功）、J4–J7（engine 读目录/符号链接/
+  不可读状态→exit 3，无 shim 注入时忽略），原 A/A2/B/A3/A4/C/D/E1/E2 保持绿。
 
 ### 7.4 ArkTS 伪框架（hapsim-bootstrap.abc）
 
@@ -2649,7 +2669,7 @@ warning（目录级 `file=null`）。只有“一个可读 profile 都没有”�
 | 风险 | 影响 | 对策 |
 |---|---|---|
 | samgr/ipc 在 native 层被直接调用 | 纯 ArkTS 伪 SA 拦不住，P3/P5 失败 | 先做同 SONAME ELF shim（`libsamgr_proxy.z.so`/`libipc_single.z.so`），由 launch 在 exec 前把 shim 目录以 `LD_LIBRARY_PATH` 前置注入（§7.3.2、§18.1 第 10 项）。**P5-A/P5-B 已实现**：两库同换、112 符号面、拦截日志、off 回退与防自递归已验证；MessageParcel 纯 buffer 转发、对象/fd/Ashmem 本地句柄表、`IPCObjectStub` 受控分发、BrokerRegistration 真实表 + 本地索引、稳定身份、SA trace 与坏真实库→`symbols`/exit 3 均已落地；真实 wire/DBinder/`GetSystemAbilityManager` 代理仍留 P5-C |
-| shim 只拦截不实现 / ABI 近似 | framework 看到受控失败而非真实服务；未覆盖导出在加载期缺符号 | 入口返回 `NULL`/`0`/`-1`，85 个导出是返回 0 的 trap；未提供的真实导出（samgr 175、ipc 597）不假装存在；P5-B 按调用路径逐步实现并扩大符号面 |
+| shim 只拦截不实现 / ABI 近似 | framework 看到受控失败而非真实服务；未覆盖导出在加载期缺符号 | 入口返回 `NULL`/`0`/`-1`，62 个导出是返回 0 的 trap（15 forward + 27 local + 62 stub = 104，另有 8 个 samgr 符号）；未提供的真实导出（samgr 175、ipc 597）不假装存在；P5-B 按调用路径逐步实现并扩大符号面 |
 | 全局 `LD_LIBRARY_PATH` 影响进程内所有 dlopen | 同名 SONAME 被 shim 抢先；将来若有其它库复用这两个 SONAME 也会被拦 | 注入只加前缀、不重排镜像顺序；shim 目录只含这两个 SONAME；按实例解析、不写全局配置；用 `HAPSIM-LDPATH`/`HAPSIM-SHIM-HIT` 审计实际命中 |
 | ArkUI/AbilityRuntime 初始化未验证 | 首帧延期 | P0.6 已打通 `libace_compatible.z.so` dlopen + `RSRecordCmdUtils` 离屏 CPU 首帧；剩余风险是声明式页面的 `RunPage/FlushBuild/FlushLayout` 依赖 `UIContent`/窗口/伪 SA，留到 P1/P6 验证 |
 | 镜像 GLES 绑定模拟器设备 | GPU 渲染不可用 | `libdgles.z.so` 依赖 `/dev/teleport_express`；headless/WSL2 走 CPU Skia 录制回放，GPU/窗口仅作可选后端 |

@@ -44,7 +44,7 @@ static void shim_write_line(const char *line)
                       0600);
         if (fd >= 0) {
             struct stat st;
-            if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode))
+            if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && fchmod(fd, 0600) == 0)
                 (void)!write(fd, line, len);
             close(fd);
         }
@@ -335,7 +335,11 @@ void hapsim_shim_fatal(const char *soname, const char *symbol, const char *detai
     if (n > 0 && (size_t)n < sizeof line)
         shim_write_line(line);
 
-    if (__atomic_exchange_n(&g_fatal_written, 1, __ATOMIC_RELAXED) != 0)
+    /* Only the first *successful* status write is enough; but never mark the
+     * channel done until the write actually landed.  Marking it before the
+     * open (the previous behaviour) turned every later failure into a silent
+     * success when the status path was unusable. */
+    if (__atomic_load_n(&g_fatal_written, __ATOMIC_RELAXED) != 0)
         return;
     const char *path = getenv("HAPSIM_SHIM_STATUS");
     if (path == NULL || path[0] == '\0') {
@@ -349,15 +353,31 @@ void hapsim_shim_fatal(const char *soname, const char *symbol, const char *detai
         return;
     }
     struct stat st;
-    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
-        char status[512];
-        int m = snprintf(status, sizeof status,
-                         "HAPSIM-SHIM-REAL-FAIL soname=%s symbol=%s reason=real-unavailable\n",
-                         soname != NULL ? soname : "?", symbol != NULL ? symbol : "?");
-        if (m > 0 && (size_t)m < sizeof status)
-            (void)!write(fd, status, (size_t)m);
-    } else {
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
         shim_write_line("HAPSIM-SHIM-FAIL reason=status-not-regular\n");
+        close(fd);
+        return;
+    }
+    /* An existing 0644 file keeps its mode through O_TRUNC; the documented
+     * 0600 is enforced here and a failure refuses the write. */
+    if (fchmod(fd, 0600) != 0) {
+        shim_write_line("HAPSIM-SHIM-FAIL reason=status-chmod-failed\n");
+        close(fd);
+        return;
+    }
+    char status[512];
+    int m = snprintf(status, sizeof status,
+                     "HAPSIM-SHIM-REAL-FAIL soname=%s symbol=%s reason=real-unavailable\n",
+                     soname != NULL ? soname : "?", symbol != NULL ? symbol : "?");
+    int wrote = 0;
+    if (m > 0 && (size_t)m < sizeof status) {
+        ssize_t w = write(fd, status, (size_t)m);
+        wrote = w == (ssize_t)m;
     }
     close(fd);
+    if (!wrote) {
+        shim_write_line("HAPSIM-SHIM-FAIL reason=status-write-failed\n");
+        return;
+    }
+    __atomic_store_n(&g_fatal_written, 1, __ATOMIC_RELAXED);
 }

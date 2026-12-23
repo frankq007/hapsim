@@ -90,15 +90,16 @@ void hapsim_samgr_status_change_ctor(void)
                     "_ZN4OHOS29SystemAbilityStatusChangeStubC2Ev", "entry");
 }
 
-/* bool CheckInputSysAbilityId(int32_t) */
+/* bool CheckInputSysAbilityId(int32_t): the real library accepts only
+ * non-negative ids below 0x1000000, so mirror that range instead of always
+ * answering 1. */
 int hapsim_samgr_check_ability_id(int id)
     __asm__("_ZN4OHOS29SystemAbilityStatusChangeStub22CheckInputSysAbilityIdEi");
 int hapsim_samgr_check_ability_id(int id)
 {
-    (void)id;
     hapsim_shim_hit(SAMGR_SONAME,
                     "_ZN4OHOS29SystemAbilityStatusChangeStub22CheckInputSysAbilityIdEi", "entry");
-    return 1;
+    return hapsim_sa_id_valid((int32_t)id);
 }
 
 int hapsim_samgr_status_change_on_remote(void *self, unsigned code, void *data, void *reply,

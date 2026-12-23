@@ -14,11 +14,13 @@
 #define HAPSIM_TOKEN_PREFIX 0x4841505300000000ULL /* "HAPS" in the high word */
 
 /* A single mutex protects the parcel table, the object table, the fd lists,
- * the broker index and the SA registry.  P5-A documentation assumed the
- * framework calls these entry points from one thread during start-up; taking a
- * lock costs little and makes the tables safe if a later closure calls from a
- * worker thread too.  Nothing that can re-enter the shim runs under the lock:
- * retain/release/close are collected and run after it is dropped. */
+ * the broker index and the SA registry.  This is a start-up-time core: the
+ * documented assumption is that the framework enters these entry points from
+ * one thread while the process initialises.  The lock still makes the tables
+ * safe if a later closure calls from a worker thread too.  Retain/release and
+ * close operations are collected and run after the mutex is dropped, except
+ * the initial retain in handle_put/parcel_append: under the start-up
+ * single-thread assumption the real IncStrongRef cannot re-enter the shim. */
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_init;
 
@@ -86,7 +88,6 @@ typedef struct {
     FdRec *fds; /* dup'ed descriptors this parcel owns */
     size_t nfds;
     size_t fcap;
-    uint64_t next_fd_id;
 } ParcelSlot;
 
 #define PARCEL_INIT 32
@@ -99,7 +100,7 @@ static size_t g_parcel_cap;
 static size_t g_parcel_used;
 
 /* defined with the object table below */
-static int obj_take_locked(uint64_t id, void **out);
+static int obj_release_locked(uint64_t id, void **out);
 
 /* caller holds g_lock */
 static ParcelSlot *parcel_find_locked(const void *self)
@@ -149,7 +150,6 @@ int hapsim_parcel_register(void *self)
         memset(slot, 0, sizeof(*slot));
         slot->self = self;
         slot->used = 1;
-        slot->next_fd_id = 1;
         g_parcel_used++;
         pthread_mutex_unlock(&g_lock);
         return HAPSIM_IPC_OK;
@@ -206,7 +206,7 @@ void hapsim_parcel_release(void *self)
     for (size_t i = 0; i < slot->nobj; i++) {
         uint64_t id = slot->objs[i];
         void *refs = NULL;
-        if (obj_take_locked(id, &refs) && refs_to_release != NULL) {
+        if (obj_release_locked(id, &refs) && refs_to_release != NULL) {
             refs_to_release[refs_n].refs = refs;
             refs_to_release[refs_n].id = id;
             refs_n++;
@@ -241,6 +241,10 @@ typedef struct {
     uint32_t gen;
     uint8_t kind;
     uint8_t alive;
+    /* How many parcels share this retained reference via Append.  Each parcel
+     * is one owner and releases exactly one reference when destroyed; the slot
+     * only becomes reusable when the last owner goes away. */
+    uint32_t owners;
 } ObjSlot;
 
 #define OBJ_INIT 64
@@ -255,8 +259,11 @@ static uint64_t make_id(size_t index, uint32_t gen)
     return ((uint64_t)gen << 32) | (uint64_t)(index + 1);
 }
 
-/* caller holds g_lock.  Marks the slot dead and hands the reference back. */
-static int obj_take_locked(uint64_t id, void **out)
+/* caller holds g_lock.  Drops one parcel's ownership of `id` and hands that
+ * ownership's reference back to the caller for a single release.  When other
+ * parcels still share it (owners > 1) the slot stays alive for them; when this
+ * was the last owner the slot is retired and its id becomes stale. */
+static int obj_release_locked(uint64_t id, void **out)
 {
     size_t index = (size_t)(id & 0xffffffffu);
     uint32_t gen = (uint32_t)(id >> 32);
@@ -265,11 +272,33 @@ static int obj_take_locked(uint64_t id, void **out)
     ObjSlot *slot = &g_objs[index - 1];
     if (!slot->alive || slot->gen != gen)
         return 0;
-    slot->alive = 0;
-    slot->gen = ++g_obj_gen;
     if (out != NULL)
         *out = slot->refs;
+    if (slot->owners > 1) {
+        slot->owners--;
+        return 1;
+    }
+    slot->alive = 0;
+    slot->gen = ++g_obj_gen;
     slot->refs = NULL;
+    slot->owners = 0;
+    return 1;
+}
+
+/* caller holds g_lock.  Adds one more parcel owner to a live id and returns
+ * the reference to retain once for it. */
+static int obj_share_locked(uint64_t id, void **out_refs)
+{
+    size_t index = (size_t)(id & 0xffffffffu);
+    uint32_t gen = (uint32_t)(id >> 32);
+    if (index == 0 || index > g_obj_cap)
+        return 0;
+    ObjSlot *slot = &g_objs[index - 1];
+    if (!slot->alive || slot->gen != gen)
+        return 0;
+    slot->owners++;
+    if (out_refs != NULL)
+        *out_refs = slot->refs;
     return 1;
 }
 
@@ -352,6 +381,7 @@ int hapsim_handle_put(void *parcel, void *refs, int kind, uint64_t *out_id)
     slot->refs = refs;
     slot->kind = (uint8_t)kind;
     slot->alive = 1;
+    slot->owners = 1;
     slot->gen = ++g_obj_gen;
     id = make_id(index, slot->gen);
     pslot->objs[pslot->nobj++] = id;
@@ -409,6 +439,11 @@ int hapsim_handle_live(uint64_t id, int kind)
 
 /* ---- fd table ---------------------------------------------------------- */
 
+/* Fd ids are process-global, not per-parcel sequence numbers: Append copies a
+ * source parcel's blob id into the destination, and the destination's table
+ * must be able to hold that same id without colliding with its own. */
+static uint64_t g_fd_id_seq;
+
 int hapsim_fd_put(void *parcel, int fd, uint64_t *out_id)
 {
     if (out_id == NULL || fd < 0)
@@ -442,7 +477,7 @@ int hapsim_fd_put(void *parcel, int fd, uint64_t *out_id)
         pslot->fds = grown;
         pslot->fcap = next;
     }
-    uint64_t id = pslot->next_fd_id++;
+    uint64_t id = ++g_fd_id_seq;
     pslot->fds[pslot->nfds].id = id;
     pslot->fds[pslot->nfds].fd = copy;
     pslot->nfds++;
@@ -499,6 +534,91 @@ int hapsim_parcel_has_fds(const void *self)
     return has;
 }
 
+/* Merge local ownership after the real Append copied the raw buffer.  The
+ * source's blob ids are now byte-present in the destination, so the
+ * destination table gains the same ids: objects count one more owner (and take
+ * one more reference), fds are duplicated under their globally unique id. */
+int hapsim_parcel_append(void *dst, void *src)
+{
+    if (dst == NULL || src == NULL)
+        return HAPSIM_IPC_ERR_INVALID_PARCEL;
+    if (dst == src)
+        return HAPSIM_IPC_OK; /* self-append: nothing to duplicate */
+    hapsim_sem_init();
+    int rc = HAPSIM_IPC_OK;
+    pthread_mutex_lock(&g_lock);
+    ParcelSlot *d = parcel_find_locked(dst);
+    ParcelSlot *s = parcel_find_locked(src);
+    if (d == NULL || s == NULL) {
+        rc = HAPSIM_IPC_ERR_INVALID_PARCEL;
+        goto out;
+    }
+    if (s->nobj > OBJ_PER_PARCEL_MAX - d->nobj ||
+        s->nfds > FD_PER_PARCEL_MAX - d->nfds) {
+        rc = HAPSIM_IPC_ERR_FULL;
+        goto out;
+    }
+    if (s->nobj > 0 && d->ocap < d->nobj + s->nobj) {
+        size_t need = d->nobj + s->nobj;
+        size_t next = d->ocap == 0 ? 8 : d->ocap;
+        while (next < need)
+            next *= 2;
+        if (next > OBJ_PER_PARCEL_MAX)
+            next = OBJ_PER_PARCEL_MAX;
+        uint64_t *grown = realloc(d->objs, next * sizeof(*grown));
+        if (grown == NULL) {
+            rc = HAPSIM_IPC_ERR_FULL;
+            goto out;
+        }
+        d->objs = grown;
+        d->ocap = next;
+    }
+    if (s->nfds > 0 && d->fcap < d->nfds + s->nfds) {
+        size_t need = d->nfds + s->nfds;
+        size_t next = d->fcap == 0 ? 8 : d->fcap;
+        while (next < need)
+            next *= 2;
+        if (next > FD_PER_PARCEL_MAX)
+            next = FD_PER_PARCEL_MAX;
+        FdRec *grown = realloc(d->fds, next * sizeof(*grown));
+        if (grown == NULL) {
+            rc = HAPSIM_IPC_ERR_FULL;
+            goto out;
+        }
+        d->fds = grown;
+        d->fcap = next;
+    }
+    for (size_t i = 0; i < s->nobj; i++) {
+        uint64_t id = s->objs[i];
+        void *refs = NULL;
+        if (!obj_share_locked(id, &refs)) {
+            sem_logf("HAPSIM-SHIM-FAIL reason=append-stale-object id=%llu\n",
+                     (unsigned long long)id);
+            continue;
+        }
+        d->objs[d->nobj++] = id;
+        /* Same rule as handle_put: one reference per parcel owner, taken under
+         * the lock (the start-up single-thread assumption). */
+        g_retain(refs, (const void *)(uintptr_t)id);
+    }
+    for (size_t i = 0; i < s->nfds; i++) {
+        int copy = fcntl(s->fds[i].fd, F_DUPFD_CLOEXEC, 0);
+        if (copy < 0) {
+            sem_logf("HAPSIM-SHIM-FAIL reason=append-fd-dup errno=%d\n", errno);
+            rc = HAPSIM_IPC_ERR_INVALID_HANDLE;
+            break; /* keep what was already merged; dst releases it */
+        }
+        d->fds[d->nfds].id = s->fds[i].id;
+        d->fds[d->nfds].fd = copy;
+        d->nfds++;
+    }
+out:
+    pthread_mutex_unlock(&g_lock);
+    if (rc != HAPSIM_IPC_OK)
+        sem_logf("HAPSIM-SHIM-FAIL reason=parcel-append rc=%d\n", rc);
+    return rc;
+}
+
 /* ---- broker registration index ---------------------------------------- */
 
 #define BROKER_MAX 256
@@ -540,6 +660,34 @@ int hapsim_broker_record(const char *utf8_name, const void *delegator, uint32_t 
     }
     pthread_mutex_unlock(&g_lock);
     return rc;
+}
+
+int hapsim_broker_record_if_ok(int ok, const char *utf8_name, const void *delegator,
+                               uint32_t *out_index)
+{
+    /* The local index is an observation of the real registry.  A failed real
+     * Register must not make contains()/unique() disagree with it. */
+    if (ok != 1)
+        return HAPSIM_IPC_OK;
+    return hapsim_broker_record(utf8_name, delegator, out_index);
+}
+
+void hapsim_broker_remove(const char *utf8_name)
+{
+    if (utf8_name == NULL)
+        return;
+    hapsim_sem_init();
+    pthread_mutex_lock(&g_lock);
+    for (size_t i = 0; i < g_broker_unique; i++) {
+        if (strncmp(g_brokers[i].name, utf8_name, BROKER_NAME_MAX - 1) != 0)
+            continue;
+        for (size_t j = i + 1; j < g_broker_unique; j++)
+            g_brokers[j - 1] = g_brokers[j];
+        g_broker_unique--;
+        memset(&g_brokers[g_broker_unique], 0, sizeof(g_brokers[g_broker_unique]));
+        break;
+    }
+    pthread_mutex_unlock(&g_lock);
 }
 
 size_t hapsim_broker_count(void)
@@ -738,14 +886,37 @@ int hapsim_trace_sa_enabled(uint32_t sa_id)
     return trace_parse(getenv("HAPSIM_TRACE_SA"), sa_id);
 }
 
+/* One failure line per process, not one per trace call: a bad destination must
+ * be visible in the instance log without flooding it. */
+static int g_trace_open_failed;
+static int g_trace_mode_failed;
+
 static void trace_append_file(const char *path, const char *tsv)
 {
     if (path == NULL || path[0] == '\0')
         return;
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK,
                   0600);
-    if (fd < 0)
+    if (fd < 0) {
+        if (!g_trace_open_failed) {
+            g_trace_open_failed = 1;
+            sem_logf("HAPSIM-SHIM-FAIL reason=trace-open-failed path=%s errno=%d\n", path,
+                     errno);
+        }
         return;
+    }
+    /* O_CREAT's mode only applies to a new file; an existing 0644 file would
+     * otherwise stay 0644.  The documented 0600 is a contract, so enforce it
+     * on every open and refuse to write if it cannot be enforced. */
+    if (fchmod(fd, 0600) != 0) {
+        if (!g_trace_mode_failed) {
+            g_trace_mode_failed = 1;
+            sem_logf("HAPSIM-SHIM-FAIL reason=trace-chmod-failed path=%s errno=%d\n", path,
+                     errno);
+        }
+        close(fd);
+        return;
+    }
     struct stat st;
     if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode))
         (void)!write(fd, tsv, strlen(tsv));

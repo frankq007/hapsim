@@ -31,12 +31,15 @@
 #define say(...) fprintf(stderr, __VA_ARGS__)
 
 #define IPC_SONAME "libipc_single.z.so"
+#define SAMGR_SONAME "libsamgr_proxy.z.so"
+#define SYM_CHECK_ID "_ZN4OHOS29SystemAbilityStatusChangeStub22CheckInputSysAbilityIdEi"
 #define PARCEL_STORAGE 512
 
 /* Symbols are looked up by their mangled names: this probe must not depend on
  * OHOS headers that the image does not ship. */
 #define SYM_MP_CTOR "_ZN4OHOS13MessageParcelC1Ev"
 #define SYM_MP_DTOR "_ZN4OHOS13MessageParcelD1Ev"
+#define SYM_MP_APPEND "_ZN4OHOS13MessageParcel6AppendERS0_"
 #define SYM_MP_READ_RAW "_ZN4OHOS13MessageParcel11ReadRawDataEm"
 #define SYM_MP_WRITE_RAW "_ZN4OHOS13MessageParcel12WriteRawDataEPKvm"
 #define SYM_MP_RAW_SIZE "_ZNK4OHOS13MessageParcel14GetRawDataSizeEv"
@@ -68,6 +71,7 @@
 
 typedef void (*fn_ctor)(void *);
 typedef void (*fn_dtor)(void *);
+typedef int (*fn_append)(void *, void *);
 typedef const void *(*fn_read_raw)(void *, size_t);
 typedef int (*fn_write_raw)(void *, const void *, size_t);
 typedef size_t (*fn_size)(const void *);
@@ -301,7 +305,87 @@ static void parcel_fd(unsigned char *p, fn_ctor ctor, fn_dtor dtor, fn_write_fd 
     dtor(p);
 }
 
-/* A blob no table entry can match: correct magic, out-of-range generation. */
+/* Append carries the local handle tables with the raw buffer: after the real
+ * Append copied the source bytes, the destination must serve object/Ashmem/fd
+ * reads, and destroying the source first must not invalidate them. */
+static void parcel_append(unsigned char *src, unsigned char *dst, fn_ctor ctor, fn_dtor dtor,
+                          fn_append append, fn_write_ref wobj, fn_read_sret robj,
+                          fn_write_fd wfd, fn_read_fd rfd, fn_write_ref washmem,
+                          fn_read_sret rashmem, fn_contain_fd contain)
+{
+    if (append == NULL) {
+        say("P5B-APPEND skipped=no-symbol\n");
+        return;
+    }
+    int fds[2];
+    if (pipe(fds) != 0) {
+        check(0, "Append: pipe() failed");
+        return;
+    }
+    ctor(src);
+    ctor(dst);
+    void *fake_obj = g_fake_refs;
+    void *fake_ashmem = g_fake_refs;
+    int wrote_obj = wobj(src, &fake_obj);
+    int wrote_ashmem = washmem(src, &fake_ashmem);
+    int wrote_fd = wfd(src, fds[0]);
+    int appended = append(dst, src);
+    dtor(src); /* source gone before the destination is read */
+    void *obj = NULL;
+    robj(&obj, dst);
+    int contains = contain(dst);
+    void *ashmem = NULL;
+    rashmem(&ashmem, dst);
+    int fd = rfd(dst);
+    say("P5B-APPEND write=%d/%d/%d append=%d obj=%d ashmem=%d fd=%d contains=%d\n", wrote_obj,
+           wrote_ashmem, wrote_fd, appended, obj == (void *)g_fake_refs,
+           ashmem == (void *)g_fake_refs, fd, contains);
+    if (g_real) {
+        check(wrote_obj == 1 && wrote_ashmem == 1 && wrote_fd == 1,
+              "Append: writing the source handles was not forwarded");
+        check(appended == 1, "Append did not succeed");
+        check(obj == (void *)g_fake_refs,
+              "Append: the destination lost the appended remote object");
+        check(ashmem == (void *)g_fake_refs,
+              "Append: the destination lost the appended Ashmem");
+        check(fd >= 0, "Append: the destination lost the appended fd");
+        check(contains == 1, "Append: ContainFileDescriptors did not see the appended fd");
+    }
+    if (fd >= 0)
+        close(fd);
+    close(fds[0]);
+    close(fds[1]);
+    dtor(dst);
+}
+
+/* The real CheckInputSysAbilityId range, via the samgr shim. */
+static void check_sa_id_range(void)
+{
+    void *samgr = dlopen(SAMGR_SONAME, RTLD_NOW | RTLD_LOCAL);
+    if (samgr == NULL) {
+        say("P5B-CHECK-ID skipped=no-samgr\n");
+        return;
+    }
+    typedef int (*fn_check_id)(int);
+    fn_check_id f = (fn_check_id)dlsym(samgr, SYM_CHECK_ID);
+    if (f == NULL) {
+        say("P5B-CHECK-ID skipped=no-symbol\n");
+        dlclose(samgr);
+        return;
+    }
+    int neg = f(-1);
+    int zero = f(0);
+    int last = f(0xFFFFFF);
+    int over = f(0x1000000);
+    say("P5B-CHECK-ID neg=%d zero=%d last=%d over=%d\n", neg, zero, last, over);
+    check(neg == 0, "CheckInputSysAbilityId accepted -1");
+    check(zero == 1, "CheckInputSysAbilityId rejected 0");
+    check(last == 1, "CheckInputSysAbilityId rejected 0xFFFFFF");
+    check(over == 0, "CheckInputSysAbilityId accepted 0x1000000");
+    dlclose(samgr);
+}
+
+
 typedef struct {
     uint32_t magic;
     uint32_t kind;
@@ -486,6 +570,7 @@ int main(int argc, char **argv)
     fn_sa_register sa_register = (fn_sa_register)dlsym(g_ipc, SYM_SA_REGISTER);
     fn_write_ref wtok = (fn_write_ref)dlsym(g_ipc, SYM_MP_WRITE_TOKEN);
     fn_read_sret rtok = (fn_read_sret)dlsym(g_ipc, SYM_MP_READ_TOKEN);
+    fn_append append = (fn_append)dlsym(g_ipc, SYM_MP_APPEND);
     g_reply_write = wraw;
 
     /* Probe real-library reachability up front: in the bad-real-lib scenario
@@ -507,6 +592,8 @@ int main(int argc, char **argv)
     unsigned char p5[PARCEL_STORAGE] __attribute__((aligned(16)));
     unsigned char p6[PARCEL_STORAGE] __attribute__((aligned(16)));
     unsigned char p7[PARCEL_STORAGE] __attribute__((aligned(16)));
+    unsigned char p8[PARCEL_STORAGE] __attribute__((aligned(16)));
+    unsigned char p9[PARCEL_STORAGE] __attribute__((aligned(16)));
     unsigned char option[64] __attribute__((aligned(16)));
     memset(p1, 0, sizeof p1);
     memset(p2, 0, sizeof p2);
@@ -515,6 +602,8 @@ int main(int argc, char **argv)
     memset(p5, 0, sizeof p5);
     memset(p6, 0, sizeof p6);
     memset(p7, 0, sizeof p7);
+    memset(p8, 0, sizeof p8);
+    memset(p9, 0, sizeof p9);
     memset(option, 0, sizeof option);
 
     parcel_lifecycle(p1, ctor, dtor, wraw, rraw, raw_size);
@@ -526,6 +615,8 @@ int main(int argc, char **argv)
     parcel_objects(p3, ctor, dtor, wobj, robj, washmem, rashmem);
     parcel_fd(p4, ctor, dtor, wfd, rfd, contain);
     parcel_forged(p5, ctor, dtor, wraw, robj, rfd);
+    parcel_append(p8, p9, ctor, dtor, append, wobj, robj, wfd, rfd, washmem, rashmem, contain);
+    check_sa_id_range();
 
     if (sa_register != NULL) {
         /* The fake SA lives in the probe; only the shim build exports the
