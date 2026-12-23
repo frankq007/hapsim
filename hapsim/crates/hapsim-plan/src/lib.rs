@@ -78,6 +78,69 @@ impl AudioBackend {
     }
 }
 
+/// P5-D1 frame file format.  `rgba` is RGBA8 with a plaintext header, `pam`
+/// is a standard PAM, `png` is an engine-side stored-deflate PNG.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameFormat {
+    Rgba,
+    Pam,
+    Png,
+}
+
+impl FrameFormat {
+    pub fn parse(value: &str) -> Result<FrameFormat> {
+        match value {
+            "rgba" | "rgba8" => Ok(FrameFormat::Rgba),
+            "pam" => Ok(FrameFormat::Pam),
+            "png" => Ok(FrameFormat::Png),
+            other => Err(Error::usage(format!(
+                "--frame-format: expected rgba|pam|png, got '{other}'"
+            ))),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FrameFormat::Rgba => "rgba",
+            FrameFormat::Pam => "pam",
+            FrameFormat::Png => "png",
+        }
+    }
+}
+
+/// Frame-size limits shared with the engine (native/framesink/framesink.h).
+/// Each dimension is at most 4096 and W*H at most 2,097,152 pixels, so the
+/// single RGBA8 allocation is bounded at 8 MiB and the multiply cannot
+/// overflow.  A PNG (stored deflate) is additionally capped engine-side.
+pub const FRAME_MAX_DIM: u32 = 4096;
+pub const FRAME_MAX_PIXELS: u32 = 2_097_152;
+pub const FRAME_DEFAULT_W: u32 = 320;
+pub const FRAME_DEFAULT_H: u32 = 240;
+
+/// Parse `WxH` and enforce the shared limits.
+pub fn parse_frame_size(text: &str) -> Result<(u32, u32)> {
+    let (w, h) = text
+        .split_once('x')
+        .ok_or_else(|| Error::usage(format!("--frame-size: expected WxH, got '{text}'")))?;
+    let w: u32 = w
+        .parse()
+        .map_err(|_| Error::usage(format!("--frame-size: '{w}' is not a number")))?;
+    let h: u32 = h
+        .parse()
+        .map_err(|_| Error::usage(format!("--frame-size: '{h}' is not a number")))?;
+    if w < 1 || h < 1 || w > FRAME_MAX_DIM || h > FRAME_MAX_DIM {
+        return Err(Error::usage(format!(
+            "frame-size-invalid: {w}x{h} (each dimension must be 1..={FRAME_MAX_DIM})"
+        )));
+    }
+    if w as u64 * h as u64 > FRAME_MAX_PIXELS as u64 {
+        return Err(Error::usage(format!(
+            "frame-size-invalid: {w}x{h} (at most {FRAME_MAX_PIXELS} pixels)"
+        )));
+    }
+    Ok((w, h))
+}
+
 /// One `--ps/--pi/--pb/--psn/--pp` want parameter (DESIGN §8).
 #[derive(Debug, Clone, PartialEq)]
 pub enum WantValue {
@@ -216,6 +279,16 @@ pub struct Options {
     /// executes the minimal page abc after the bootstrap on the same 1.1
     /// runtime.  Off by default; the default conf is byte-identical.
     pub with_arkui: bool,
+    /// P5-D1 software frame sink.  `Some` only with `--frame-out` (which
+    /// requires `with_arkui`); the engine rasterizes the page draw list and
+    /// writes this file.  Default `None` keeps the conf byte-identical.
+    pub frame_out: Option<PathBuf>,
+    /// Requested `--frame-size WxH`; `None` means the 320x240 default.
+    pub frame_size: Option<(u32, u32)>,
+    /// Requested `--frame-format`; `None` keeps the default `rgba`.
+    pub frame_format: Option<FrameFormat>,
+    /// `--frame-force`: overwrite an existing output file.
+    pub frame_force: bool,
 }
 
 impl Options {
@@ -233,6 +306,41 @@ impl Options {
                 "HAPSIM-UNIMPL audio-host (no host audio backend in P1-P3; use --audio auto|null)",
             ));
         }
+        // P5-D1 frame sink.  The sink draws the page's draw list, so it only
+        // exists with --with-arkui; and --frame-size/--frame-format/--frame-force
+        // only make sense with --frame-out.  Reject every combination instead
+        // of silently ignoring a flag.
+        if self.frame_out.is_some() && !self.with_arkui {
+            return Err(Error::usage(
+                "--frame-out requires --with-arkui (the frame sink renders the page draw list)",
+            ));
+        }
+        if self.frame_out.is_none() {
+            if self.frame_size.is_some() {
+                return Err(Error::usage("--frame-size requires --frame-out"));
+            }
+            if self.frame_format.is_some() {
+                return Err(Error::usage("--frame-format requires --frame-out"));
+            }
+            if self.frame_force {
+                return Err(Error::usage("--frame-force requires --frame-out"));
+            }
+        }
+        let frame_size = self.frame_size.unwrap_or((FRAME_DEFAULT_W, FRAME_DEFAULT_H));
+        if self.frame_out.is_some() {
+            let (w, h) = frame_size;
+            if w < 1 || h < 1 || w > FRAME_MAX_DIM || h > FRAME_MAX_DIM {
+                return Err(Error::usage(format!(
+                    "frame-size-invalid: {w}x{h} (each dimension must be 1..={FRAME_MAX_DIM})"
+                )));
+            }
+            if w as u64 * h as u64 > FRAME_MAX_PIXELS as u64 {
+                return Err(Error::usage(format!(
+                    "frame-size-invalid: {w}x{h} (at most {FRAME_MAX_PIXELS} pixels)"
+                )));
+            }
+        }
+        let frame_format = self.frame_format.unwrap_or(FrameFormat::Rgba);
         // `auto` resolves to the only presenter that exists; make that
         // visible in the plan instead of silently rewriting the conf.
         let renderer = match self.renderer {
@@ -250,6 +358,32 @@ impl Options {
         };
         validate_instance_name(&instance)?;
         let instance_dir = instance_root.join(&instance);
+        // Resolve --frame-out to an absolute path.  A relative path is taken
+        // relative to the instance directory (the containment root the engine
+        // enforces with realpath).  Reject the two sequences that would break
+        // the conf grammar or variable expansion; the engine's realpath check
+        // remains the authority on containment.
+        let frame_out = match &self.frame_out {
+            Some(path) => {
+                let abs = if path.is_absolute() {
+                    path.clone()
+                } else {
+                    instance_dir.join(path)
+                };
+                let text = abs.to_string_lossy();
+                if text.contains("${")
+                    || text.contains('\n')
+                    || text.contains('\r')
+                    || text.trim() != text.as_ref()
+                {
+                    return Err(Error::usage(
+                        "--frame-out: path contains a reserved sequence or surrounding whitespace",
+                    ));
+                }
+                Some(abs)
+            }
+            None => None,
+        };
         Ok(Plan {
             bundle: self.bundle.clone(),
             module: self.module.clone(),
@@ -275,6 +409,10 @@ impl Options {
             trace_sa_file: self.trace_sa_file.clone(),
             with_etsstdlib: self.with_etsstdlib,
             with_arkui: self.with_arkui,
+            frame_out,
+            frame_size,
+            frame_format,
+            frame_force: self.frame_force,
         })
     }
 }
@@ -309,6 +447,14 @@ pub struct Plan {
     /// Experimental P5-D0 switch: emit the `arkui_page_*` keys so the engine
     /// executes the minimal page abc after the bootstrap.
     pub with_arkui: bool,
+    /// P5-D1: absolute frame output path, or `None` (frame sink off).
+    pub frame_out: Option<PathBuf>,
+    /// Requested frame size (default 320x240 when the sink is on).
+    pub frame_size: (u32, u32),
+    /// Frame file format.
+    pub frame_format: FrameFormat,
+    /// Overwrite an existing output file.
+    pub frame_force: bool,
 }
 
 impl Plan {
@@ -595,6 +741,10 @@ mod tests {
             trace_sa_file: None,
             with_etsstdlib: false,
             with_arkui: false,
+            frame_out: None,
+            frame_size: None,
+            frame_format: None,
+            frame_force: false,
         }
     }
 
@@ -727,5 +877,94 @@ mod tests {
         );
         assert!(plan.engine_args().contains(&"--headless".to_string()));
         assert!(plan.render_text().contains("launcher.conf"));
+    }
+
+    /// P5-D1: the size limits shared with native/framesink are enforced in the
+    /// plan, so a bad --frame-size never reaches the engine.
+    #[test]
+    fn frame_size_parser_enforces_the_shared_bounds() {
+        assert_eq!(parse_frame_size("320x240").unwrap(), (320, 240));
+        assert_eq!(parse_frame_size("1x1").unwrap(), (1, 1));
+        // Exactly the pixel cap is allowed; one past it is not.
+        assert_eq!(parse_frame_size("4096x512").unwrap(), (4096, 512));
+        for bad in [
+            "", "320", "320x", "x240", "0x10", "320x0", "4097x1", "1x4097",
+            "4096x4096", "abcx240", "320X240",
+        ] {
+            let err = parse_frame_size(bad).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{bad}: {err}");
+        }
+        assert!(parse_frame_size("4096x4096")
+            .unwrap_err()
+            .to_string()
+            .contains("frame-size-invalid"));
+    }
+
+    #[test]
+    fn frame_format_accepts_only_the_documented_names() {
+        assert_eq!(FrameFormat::parse("rgba").unwrap(), FrameFormat::Rgba);
+        assert_eq!(FrameFormat::parse("rgba8").unwrap(), FrameFormat::Rgba);
+        assert_eq!(FrameFormat::parse("pam").unwrap(), FrameFormat::Pam);
+        assert_eq!(FrameFormat::parse("png").unwrap(), FrameFormat::Png);
+        assert_eq!(FrameFormat::Rgba.as_str(), "rgba");
+        assert_eq!(FrameFormat::Pam.as_str(), "pam");
+        assert_eq!(FrameFormat::Png.as_str(), "png");
+        for bad in ["", "PNG", "gif", "rgba16"] {
+            let err = FrameFormat::parse(bad).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{bad}: {err}");
+        }
+    }
+
+    /// The frame sink renders the page draw list, so it only exists together
+    /// with --with-arkui, and every frame knob requires --frame-out.  Each
+    /// combination is a usage error, never a silently ignored flag.
+    #[test]
+    fn frame_options_require_arkui_and_frame_out() {
+        let root = std::env::temp_dir().join(format!("hapsim-plan-frame-{}", std::process::id()));
+
+        let mut o = opts(&root);
+        o.frame_out = Some(PathBuf::from("frame.rgba"));
+        let err = o.plan().unwrap_err();
+        assert!(err.to_string().contains("--with-arkui"), "{err}");
+
+        for set in [
+            |o: &mut Options| o.frame_size = Some((64, 48)),
+            |o: &mut Options| o.frame_format = Some(FrameFormat::Png),
+            |o: &mut Options| o.frame_force = true,
+        ] {
+            let mut o = opts(&root);
+            o.with_arkui = true;
+            set(&mut o);
+            let err = o.plan().unwrap_err();
+            assert!(err.to_string().contains("--frame-out"), "{err}");
+            assert_eq!(err.exit_code(), 2);
+        }
+    }
+
+    /// A relative --frame-out is resolved under the instance directory (the
+    /// containment root the engine enforces with realpath); the conf grammar's
+    /// reserved sequences are rejected before the engine sees them.
+    #[test]
+    fn frame_out_is_resolved_under_the_instance_directory() {
+        let root = std::env::temp_dir().join(format!("hapsim-plan-frameout-{}", std::process::id()));
+        let mut o = opts(&root);
+        o.with_arkui = true;
+        o.frame_out = Some(PathBuf::from("shot.rgba"));
+        let plan = o.plan().unwrap();
+        assert_eq!(
+            plan.frame_out.as_deref(),
+            Some(root.join("run/com.example.app/shot.rgba").as_path())
+        );
+        assert_eq!(plan.frame_size, (FRAME_DEFAULT_W, FRAME_DEFAULT_H));
+        assert_eq!(plan.frame_format, FrameFormat::Rgba);
+        assert!(!plan.frame_force);
+
+        for bad in ["${H}/x.rgba", "a\nb.rgba", "x.rgba "] {
+            let mut o = opts(&root);
+            o.with_arkui = true;
+            o.frame_out = Some(PathBuf::from(bad));
+            let err = o.plan().unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{bad:?}: {err}");
+        }
     }
 }

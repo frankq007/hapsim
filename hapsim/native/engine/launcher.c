@@ -25,6 +25,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "conf.h"
+#include "../framesink/framesink.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -868,6 +869,31 @@ static void parse_args(int argc, char **argv, Options *opt)
         usage(argv[0]);
 }
 
+/* P5-D1 frame size "WxH": decimal, 1..HAPSIM_FRAME_MAX_DIM each, and
+ * W*H <= HAPSIM_FRAME_MAX_PIXELS (8 MiB RGBA8).  Returns 0 on success. */
+static int parse_frame_size(const char *text, int *w, int *h)
+{
+    if (text == NULL || text[0] == '\0')
+        return -1;
+    char *end = NULL;
+    errno = 0;
+    long a = strtol(text, &end, 10);
+    if (end == text || errno != 0 || *end != 'x')
+        return -1;
+    const char *second = end + 1;
+    errno = 0;
+    long b = strtol(second, &end, 10);
+    if (end == second || errno != 0 || *end != '\0')
+        return -1;
+    if (a < 1 || a > HAPSIM_FRAME_MAX_DIM || b < 1 || b > HAPSIM_FRAME_MAX_DIM)
+        return -1;
+    if ((unsigned long)a * (unsigned long)b > HAPSIM_FRAME_MAX_PIXELS)
+        return -1;
+    *w = (int)a;
+    *h = (int)b;
+    return 0;
+}
+
 #ifndef HAPSIM_NO_RUNTIME
 /* Build the argv handed to com.hapsim.Bootstrap.main(args) (DESIGN Step 6).
  *
@@ -878,7 +904,9 @@ static void parse_args(int argc, char **argv, Options *opt)
  * ability). */
 static const char **build_bootstrap_argv(const Options *opt, const char *bundle,
                                          const char *instance, const char *module,
-                                         int arkui, int *out_argc)
+                                         int arkui, int frame_on,
+                                         const char *frame_size_text,
+                                         int *out_argc)
 {
     size_t n = 6 + 3 * opt->want_len;
     if (opt->ability != NULL)
@@ -889,6 +917,10 @@ static const char **build_bootstrap_argv(const Options *opt, const char *bundle,
      * argv (and every selftest trace) is unchanged. */
     if (arkui)
         n += 1;
+    /* P5-D1: the facade needs the requested frame size to lay out the draw
+     * list.  The value is a conf string pointer, never concatenated. */
+    if (frame_on)
+        n += 2;
     const char **list = malloc(n * sizeof(*list));
     if (list == NULL)
         hapsim_die_reason("internal-error", "out of memory");
@@ -906,6 +938,10 @@ static const char **build_bootstrap_argv(const Options *opt, const char *bundle,
         list[i++] = "--headless";
     if (arkui)
         list[i++] = "--hapsim-arkui";
+    if (frame_on) {
+        list[i++] = "--hapsim-frame-size";
+        list[i++] = frame_size_text;
+    }
     list[i++] = "--";
     for (size_t k = 0; k < opt->want_len; k++) {
         list[i++] = opt->want[k].flag;
@@ -1048,6 +1084,22 @@ static void runtime_result_fields(HapsimRuntimeResult result, const char **reaso
         break;
     case HAPSIM_RUNTIME_ARKUI_PAGE_FAILED:
         *reason = "arkui-page-failed";
+        *code = 2;
+        break;
+    case HAPSIM_RUNTIME_FRAME_SINK_OPEN_FAILED:
+        *reason = "frame-sink-open-failed";
+        *code = 2;
+        break;
+    case HAPSIM_RUNTIME_FRAME_SIZE_INVALID:
+        *reason = "frame-size-invalid";
+        *code = 2;
+        break;
+    case HAPSIM_RUNTIME_FRAME_RASTER_FAILED:
+        *reason = "raster-failed";
+        *code = 2;
+        break;
+    case HAPSIM_RUNTIME_FRAME_PNG_ENCODE_FAILED:
+        *reason = "png-encode-failed";
         *code = 2;
         break;
     default:
@@ -1531,11 +1583,39 @@ int main(int argc, char **argv)
     char *arkui_page_exports = conf_join(&conf, "arkui_page_exports", "");
     char *arkui_page_module = conf_join(&conf, "arkui_page_module", "");
     char *arkui_page_entry = conf_join(&conf, "arkui_page_entry", "");
+    /* P5-D1 software frame sink.  Absent by default; only --frame-out writes
+     * these keys, and only together with --with-arkui. */
+    char *frame_out = conf_join(&conf, "frame_out", "");
+    char *frame_size = conf_join(&conf, "frame_size", "");
+    char *frame_format = conf_join(&conf, "frame_format", "");
+    char *frame_force_text = conf_join(&conf, "frame_force", "");
     int arkui_on = arkui_page_abc[0] != '\0';
+    int frame_on = frame_out[0] != '\0';
+    int frame_w = 0, frame_h = 0, frame_force = 0;
     if (arkui_on && (arkui_page_module[0] == '\0' || arkui_page_entry[0] == '\0')) {
         hapsim_die_reason("config-error",
                           "arkui_page_abc requires arkui_page_module and "
                           "arkui_page_entry");
+    }
+    if (frame_on) {
+        /* The frame sink draws what the page built, so it cannot stand alone.
+         * The CLI rejects this too; this is the tampered-conf defense. */
+        if (!arkui_on)
+            hapsim_die_reason("config-error",
+                              "frame_out requires arkui_page_abc "
+                              "(--frame-out requires --with-arkui)");
+        if (parse_frame_size(frame_size, &frame_w, &frame_h) != 0) {
+            fprintf(stderr, "engine: frame size '%s' is invalid\n", frame_size);
+            printf("HAPSIM-FRAME-FAIL reason=frame-size-invalid size=%s"
+                   " appStarted=false\n",
+                   frame_size);
+            status_fail("frame-size-invalid", 2);
+        }
+        if (strcmp(frame_format, "rgba") != 0 && strcmp(frame_format, "pam") != 0 &&
+            strcmp(frame_format, "png") != 0)
+            hapsim_die_reason("config-error",
+                              "frame_format must be rgba, pam or png");
+        frame_force = strcmp(frame_force_text, "1") == 0;
     }
 #ifndef HAPSIM_NO_RUNTIME
     g_status.runtime = "arkvm";
@@ -1608,8 +1688,9 @@ int main(int argc, char **argv)
         status_fail("abc-missing", 2);
     }
     int bootstrap_argc = 0;
-    const char **bootstrap_argv = build_bootstrap_argv(
-        &opt, bundle_name, instance, module_name, arkui_on, &bootstrap_argc);
+    const char **bootstrap_argv =
+        build_bootstrap_argv(&opt, bundle_name, instance, module_name, arkui_on,
+                             frame_on, frame_size, &bootstrap_argc);
     HapsimRuntimeConfig config = {
         .ark_lib = ark_lib,
         .classpath_abc = effective_abc,
@@ -1622,6 +1703,11 @@ int main(int argc, char **argv)
         .arkui_page_abc = arkui_page_abc,
         .arkui_page_module = arkui_page_module,
         .arkui_page_entry = arkui_page_entry,
+        .frame_out = frame_on ? frame_out : NULL,
+        .frame_format = frame_on ? frame_format : NULL,
+        .frame_w = frame_w,
+        .frame_h = frame_h,
+        .frame_force = frame_force,
     };
     HapsimRuntimeResult result = hapsim_runtime_start(&config);
     free(bootstrap_argv);
@@ -1664,6 +1750,9 @@ int main(int argc, char **argv)
     /* Host build has no runtime: nothing ran.  Report a failed start (exit 2,
      * "cannot start") so an agent can never mistake it for a normal exit.  No
      * bootstrap started, so bootstrapOnly stays false. */
+    (void)frame_w;
+    (void)frame_h;
+    (void)frame_force;
     g_status.runtime = "stub";
     fprintf(stderr,
             "engine: HAPSIM-UNIMPL runtime-stub (host build has no ArkVM; the "
@@ -1678,6 +1767,10 @@ int main(int argc, char **argv)
     free(arkui_page_exports);
     free(arkui_page_module);
     free(arkui_page_entry);
+    free(frame_out);
+    free(frame_size);
+    free(frame_format);
+    free(frame_force_text);
     param_free(&params);
     conf_free(&conf);
     return 0;

@@ -76,13 +76,15 @@ tools/                                  tools/
 | [crates/hapsim-plan/](crates/hapsim-plan/) | 启动计划：profile/instance/ability/want |
 | [crates/hapsim-launch/](crates/hapsim-launch/) | `launcher.conf` 生成与原子写入 |
 | [native/engine/](native/engine/) | engine：conf/argv、实例目录、flock 锁、`control.sock` bind、param 灌入、Bootstrap argv 构造与结果映射 |
-| [native/runtime-shim/](native/runtime-shim/) | 唯一接触 ArkVM JSNApi ABI 的层：模块记录实例化、导出查找、可调用性检查、以单个 `string[]` 调用 `main`；缺 `HasPendingException` 时降级 |
+| [native/runtime-shim/](native/runtime-shim/) | 唯一接触 ArkVM JSNApi ABI 的层：模块记录实例化、导出查找、可调用性检查、以单个 `string[]` 调用 `main`；缺 `HasPendingException` 时降级；P5-D1 起把页面返回的 `draw` 串交给帧 sink |
+| [native/framesink/](native/framesink/) | P5-D1 软件帧 sink：`HAPSIMDRAW 1` 绘制表解析、CPU 光栅（实色矩形 + 8×8 ASCII 点阵字体，非 ASCII 显式 WARN + 占位块）、RGBA8/PAM/PNG（stored deflate）编码、内置 SHA-256、realpath 容器校验、`O_NOFOLLOW\|O_CLOEXEC`/0600/拒绝覆盖 |
 | [native/shims/](native/shims/) | P5-A/P5-B/P5-C：`libsamgr_proxy.z.so`/`libipc_single.z.so` 同 SONAME shim、`nm -D` 符号面、可移植语义核心（parcel/句柄/fd/分发/注册表/身份/trace）、本地 ISystemAbilityManager 代理与 SA stub 注册、生成 trap 与四个镜像探针 |
 | [tests/integration/p1.sh](tests/integration/p1.sh) | P1/P2 验收：config-only、dry-run、engine exec、实例/param、`--fresh`/`--timeout`、instances/path |
 | [tests/integration/p3.sh](tests/integration/p3.sh) | P3 验收：镜像 ArkVM 执行 bootstrap，逐个查询 53 个注册项，断言 2 个手写 SA 与 stub 划分（`window_manager` 同时断言 `id=9000` 和 `name`） |
 | [tests/integration/p5.sh](tests/integration/p5.sh) | P5-A/P5-B/P5-C 验收：A0 镜像 `_ZTV` 两组与本地 `_ZTV8LocalSAM` 各 40 槽对比（含 A/B 基线篡改与本地末尾两 virtual 对调的负例）、真实镜像下 shim 前置注入与顺序、P3 bootstrap、eager binding、PreConnect 拦截、framework 经镜像 vtable 调用本地代理（B2）、SA 注册/引用计数/注销/broker -38、off 回退、防自递归、parcel/句柄/fd/分发/注册表/身份/trace、坏真实库 fail-closed 与 engine 映射 |
 | [tests/integration/p5d0.sh](tests/integration/p5d0.sh) | P5-D0 验收（真实镜像 1.1 运行时）：`--with-arkui` 的开关开/关 conf 与输出、构建期 `LOCAL_EXPORT` manifest 与 abc 导出逐行一致、facade 安装、`HAPSIM-VIEW-TREE`（Column>Text/"hello"）、`HAPSIM-FRAME-SINK-CALL`、`PAGE-OK`、树先于 sink、`appStarted=false`；page-missing/invalid/entry-missing/failed 四种类型化失败（exit 2、失败不打印成功事件）；manifest 为唯一导出真相源的反例（字符串表条目 `initialRender`/`hello`/`ViewPU` 必须 `page-entry-missing` 且无 PAGE-OK；manifest 缺失/不可解析分别 `page-invalid detail=manifest-missing`/`manifest-parse`；manifest 与 abc 不匹配——去掉 `arkuiRender` 行、换成另一个 abc 的 manifest、manifest 声称 abc 没有的名字——都 `page-entry-missing`）；64/128 长名与非 ASCII 名经同一 build.sh 生成的 manifest 必须命中；顶层 `ViewPU` 已占用的 abc → `facade-init`/`bootstrap-failed` exit 1 |
-| [tests/integration/run-all.sh](tests/integration/run-all.sh) | P1–P3 一条命令全跑：cargo test、engine selftest、bootstrap selftest（缺 node 则 exit 2）、P1/P2、P3、P5-D0；缺镜像 sysroot 时 P3 不运行，打印 `HAPSIM-P1-P3-SKIPPED` 并以 exit 2 结束（显式 `HAPSIM_ALLOW_P3_SKIP=1` 时 exit 0；两种情况都不打印 OK，见下）；另跑 P5 软门：按 p5.sh 的真实前置（loader、p06 闭包或镜像包、OHOS_SRC 头文件目录）判定，可跑则执行 p5.sh，否则 stderr 打印 `HAPSIM-P5-SKIPPED reason=…` 且默认 exit 2（`HAPSIM_ALLOW_P5_SKIP=1` 才 exit 0，均不打印 OK） |
+| [tests/integration/p5d1.sh](tests/integration/p5d1.sh) | P5-D1 验收（真实镜像 1.1 运行时）：开关关闭时与 D0 逐字节一致（无 frame conf 键、无 `HAPSIM-FRAME-*`、facade/tree/sink/PAGE-OK 原样），`--frame-out` 无 `--with-arkui` 是 CLI 错误；RGBA8 文件的头/精确大小/0600、`HAPSIM-FRAME-WRITE` 的 frame 号与 `HAPSIM-FRAME-SINK-CALL` 一致、hash==文件 SHA-256、两次运行 `cmp` 相同；像素采样（四角不透明白底、Text 区 'h' 字形黑像素、顶部带无墨）；PAM/PNG（签名/IEND/hash）；安全面（已存在文件默认拒绝且不改内容、`--force` 覆盖、`..`/绝对路径/符号链接逃逸、每边 4096 与 2,097,152 像素上限）；四种类型化失败各一（`frame-size-invalid`/`frame-sink-open-failed`/`raster-failed`/`png-encode-failed`，exit 2、无 PAGE-OK/FRAME-WRITE）；全部 `appStarted=false` |
+| [tests/integration/run-all.sh](tests/integration/run-all.sh) | P1–P3 一条命令全跑：cargo test、engine selftest、bootstrap selftest（缺 node 则 exit 2）、P1/P2、P3、P5-D0、P5-D1；缺镜像 sysroot 时 P3 不运行，打印 `HAPSIM-P1-P3-SKIPPED` 并以 exit 2 结束（显式 `HAPSIM_ALLOW_P3_SKIP=1` 时 exit 0；两种情况都不打印 OK，见下）；另跑 P5 软门：按 p5.sh 的真实前置（loader、p06 闭包或镜像包、OHOS_SRC 头文件目录）判定，可跑则执行 p5.sh，否则 stderr 打印 `HAPSIM-P5-SKIPPED reason=…` 且默认 exit 2（`HAPSIM_ALLOW_P5_SKIP=1` 才 exit 0，均不打印 OK） |
 | [arkts/bootstrap/](arkts/bootstrap/) | `bootstrap.js`/`selftest.js` 与 `hapsim-bootstrap.abc`：ES module 导出 `main(args)`；SamgrHost + 53 个注册项（2 个手写 SA + 51 个空壳） |
 | [spikes/p0/](spikes/p0/) | P0/P0.5 演示：执行 `.abc`；`hap_host` 按 `@bundle:` 记录执行 HAP 的 `ets/modules.abc` |
 | [spikes/p0/runtime-manifest.json](spikes/p0/runtime-manifest.json) | 固定运行时：image/loader/ArkVM/etsstdlib 的版本与 SHA-256；`env.sh` 校验已提取库，`verify-runtime.sh` 校验三张镜像 |
@@ -104,7 +106,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 192 个：172 单元 + 20 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 198 个：178 单元 + 20 CLI 黑盒契约）+ `p1.sh` |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
 | OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并按 `main_module`/`main_function` 调用 `Bootstrap.main(args)` | 已实现（依赖本地镜像 sysroot）；入口缺失 `bootstrap-entry-missing`，`main` 未捕获异常 `bootstrap-failed`，缺 `HasPendingException` 降级 `bootstrap-unverified` | `selftest.sh`（fake VM：入口名/argv 逐元素、entry-missing、throw、成功事件）+ `p3.sh` |
@@ -1005,12 +1007,63 @@ abc 的 panda 字符串表只作交叉核对（manifest 声称有、abc 里没�
 回退执行首个导出并打印假 `PAGE-OK`，现在一律拒绝。
 
 限制（诚实边界）：这是**仿真 facade**，不是 ArkUI——只实现 hello 页需要
-的三个全局，无状态/布局/属性/重渲染；帧 sink 是日志 sink，无像素、无
-surface；页面类在 `arkuiRender()` 内创建、bootstrap 与页面共用一条
-record，原因（1.1 VM 一个进程只执行一个 abc；facade 晚于模块实例化）与
-逐项偏差见 [arkts/page/README.md](arkts/page/README.md) 与
-[spikes/p5d/README.md](spikes/p5d/README.md) §8。像素/窗口/首帧仍是
-D1–D3；`appStarted` 口径不变。验收：`tests/integration/p5d0.sh`。
+的三个全局，无状态/布局/属性/重渲染；D0 的帧 sink 是日志 sink，无像素、
+无 surface（D1 的 `--frame-out` 才写像素文件）；页面类在 `arkuiRender()`
+内创建、bootstrap 与页面共用一条 record，原因（1.1 VM 一个进程只执行
+一个 abc；facade 晚于模块实例化）与逐项偏差见
+[arkts/page/README.md](arkts/page/README.md) 与
+[spikes/p5d/README.md](spikes/p5d/README.md) §8。窗口/首帧仍是 D2/D3；
+`appStarted` 口径不变。验收：`tests/integration/p5d0.sh`。
+
+### P5-D1 软件帧 sink：`--frame-out`（2026-12-23）
+
+`hapsim run --with-arkui --frame-out <path>` 把 D0 的 log sink 换成真的
+**CPU 渲染文件**，仍默认关闭。开关完全由 CLI/conf 驱动：`--frame-out`
+写 conf 键 `frame_out` / `frame_size`（默认 `320x240`）/ `frame_format`
+（`rgba` 默认、`pam`、`png`）/ `frame_force`；没有 `--frame-out` 时 conf
+和输出与 D0 **逐字节相同**。`--frame-out` 不配 `--with-arkui` 是 CLI
+错误（exit 2，绝不静默忽略）；`--with-arkui` 不配 `--frame-out` 保持 D0
+行为。
+
+**数据通路**（ArkTS 运行时没有 fs，写文件不在 JS）：页面 `arkuiRender()`
+在 flush 结果里多返回一个 `draw` 串——紧凑绘制表
+`HAPSIMDRAW 1 / frame=N / size=WxH / bg=RRGGBBAA` 加
+`rect x y w h RRGGBBAA` 与 `text x y px RRGGBBAA <utf8-hex>` 行；runtime
+shim 用 `ObjectRef::Get`+`StringRef` 取出字符串，交给
+`native/framesink` 在 C 侧解析、光栅、写盘。页面与 sink 的边界只信数据：
+尺寸不符/坏行一律类型化失败。
+
+**最小布局规则**（D1，不是 ArkUI）：Column 纵向堆叠（默认
+`padding=8`、`space=4`，`Column({space,padding})` 可覆盖），Text 以
+`fontSize`（默认 16）在 `(x+padding, y+padding)` 起始、按 8×8 字体的整数
+缩放绘制；`Text(v,{fontSize})` 可覆盖。非 ASCII 码点在 sink 侧发
+`HAPSIM-WARN frame-text-non-ascii codepoint=U+XXXX` 并画占位块（不静默丢
+字）。偏差逐项记录在 [arkts/page/README.md](arkts/page/README.md)。
+
+**输出**：`rgba` = 明文头（`HAPSIMFRAME 1`、`format=rgba8`、`width`、
+`height`、`stride`、`frame`、`ENDHDR`）+ 紧接 RGBA8；`pam` = 标准
+`P7` RGB_ALPHA；`png` = 引擎侧 stored-deflate PNG（无新增依赖）。同一
+输入字节稳定，事件与文件两处可验：
+
+```text
+HAPSIM-FRAME-WRITE path=/…/frame.rgba w=320 h=240 format=rgba8 frame=1 hash=<sha256-hex> appStarted=false
+```
+
+`frame=` 与同次 `HAPSIM-FRAME-SINK-CALL` 一致，`hash` 是整个文件的
+SHA-256（`sha256sum` 可复核）。文件以 `O_WRONLY|O_CREAT|O_CLOEXEC|
+O_NOFOLLOW`、0600 打开；默认 `O_EXCL` 拒绝覆盖已有文件（`--frame-force`
+才 `O_TRUNC`）。输出路径按 **realpath** 必须落在实例目录内：`..`、绝对
+路径、实例内指向外部的符号链接都被拒绝；尺寸上限每边 4096、总像素
+2,097,152。
+
+**类型化失败**（全部 exit 2、`appStarted=false`、不打印成功事件）：
+`frame-size-invalid`（尺寸非法，CLI 与 launcher 各校验一次）、
+`frame-sink-open-failed`（已存在/逃逸/打开/写入/权限，detail 区分
+`exists`/`parent-escape`/`outside-instance`/`open`/`write`/`chmod`/
+`close`）、`raster-failed`（坏绘制表/尺寸不符/分配失败）、
+`png-encode-failed`（PNG 编码超过 2 MiB 上限）。window/UIContent/真实
+RS 仍是 D2/D3；`appStarted` 口径不变。验收：
+`tests/integration/p5d1.sh`。
 
 ## 一句话架构
 

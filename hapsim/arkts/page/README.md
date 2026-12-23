@@ -1,9 +1,11 @@
-# arkts/page — P5-D0 minimal page (default off)
+# arkts/page — P5-D0/D1 minimal page (default off)
 
 The first ArkUI-shaped page `hapsim_engine` can execute on the image's **1.1
 ArkTS runtime** (`libark_jsruntime.so`, panda `JSNApi`).  It is a decision-gate
 artifact, not a renderer: it proves `@Component`-equivalent code → node tree →
-host frame sink, with `appStarted=false`.  Pixels are P5-D1.
+host frame sink, with `appStarted=false`.  P5-D0 proves the node tree; P5-D1
+(with `--frame-out`) turns the same tree into a CPU-rendered pixel file.  It
+is not ArkUI, a window, or a first frame (D2/D3).
 
 Reached only through `hapsim run --with-arkui` (conf keys `arkui_page_*`).
 Without the switch neither this directory nor the facade participates in a run.
@@ -146,19 +148,44 @@ that needs a deferred global fails at execution (`ReferenceError` → typed
 
 ## Facade deviations from real ArkUI
 
-1. Not ArkUI: a ~120-line declarative node recorder, `scope=simulated`.
+1. Not ArkUI: a ~200-line declarative node recorder, `scope=simulated`.
 2. `observeComponentCreation2` calls the update function once with
    `isInitialRender=true`; no reactivity, no re-render, no partial update.
-3. Component builders support only `create()`/`pop()` and `Text.create(value)`;
-   no attributes, modifiers, layout, styles, or child access.
+3. Component builders support only `create([options])`/`pop()`;
+   `Column({space,padding})` and `Text(value,{fontSize})` reach the D1 draw
+   list, but there are no other attributes, modifiers, styles, or child access.
 4. `ViewPU` is a plain constructor with `observeComponentCreation2` and
    `aboutToBeDeleted`; no state variables, `LocalStorage`, `AppStorage`, or
    lifecycle beyond `initialRender`.
 5. No `ViewStackProcessor`, `If`/`ForEach`/`LazyForEach`, state classes, or
-   enums; they are deferred to P5-D1/D3.
-6. The frame sink is a log sink (`HAPSIM-FRAME-SINK-CALL`); no pixels, no
-   surface, no render service (P5-D1).
+   enums; they are deferred to D2/D3.
+6. The frame sink is a log sink in D0 (`HAPSIM-FRAME-SINK-CALL sink=log`).
+   With `--frame-out` it becomes the D1 CPU file sink (`sink=file`): the page
+   returns a draw list, the C sink rasterizes and writes it.  There is still
+   no surface and no render service.
 7. The page class is created inside `arkuiRender()` rather than at module
    top level (facade ordering, above).
 8. Bootstrap and page share one module record (one-abc rule), whereas a real
    app abc holds many records.
+
+### P5-D1 additions (frame mode)
+
+9. **Layout is not ArkUI.** A Column stacks children vertically with
+   `padding` (default 8) and `space` (default 4); a Text is one line drawn at
+   `(x+padding, y+padding)` with the requested `fontSize` (default 16).  No
+   measurement, wrapping, alignment, flex, or constraints.
+10. **Draw list, not rendering calls.** In frame mode `flush()` adds a
+    `draw` string (`HAPSIMDRAW 1 …`) to its result.  The ArkTS runtime has no
+    filesystem, so writing belongs to the C sink.  Text is UTF-8-hex encoded
+    on this side; the sink draws the 95 printable ASCII glyphs from an 8×8
+    bitmap font, and a non-ASCII codepoint is a `HAPSIM-WARN
+    frame-text-non-ascii` plus a placeholder block.
+11. **Flat string required.** The 1.1 `StringRef::WriteUtf8` only serializes
+    the first slice of a ConsString, and `Array.join` + concat produces one;
+    the draw list is therefore rebuilt through `String.fromCharCode` before
+    it is returned.  The shim also zero-fills its extraction buffer because
+    `Utf8Length` can report one byte beyond the content.
+12. **PNG is engine-side, stored deflate.** The optional PNG format is
+    encoded in `native/framesink` with a stored (uncompressed) deflate stream
+    and a hard 2 MiB cap, rather than in Rust with a vendored `flate2`: no new
+    dependency, and the encode failure stays next to the other sink failures.

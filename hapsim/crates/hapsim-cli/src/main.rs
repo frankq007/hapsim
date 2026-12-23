@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use hapsim_dscore::{reason, Error, Result};
 use hapsim_hap::HapPreflight;
 use hapsim_launch::LaunchPaths;
-use hapsim_plan::{hap_meta, AudioBackend, InstallRequest, Options, Plan, Renderer};
+use hapsim_plan::{hap_meta, AudioBackend, FrameFormat, InstallRequest, Options, Plan, Renderer};
 use hapsim_profile::json::{self, Json};
 use hapsim_profile::{Profile, ProfileWarning, StickySource};
 
@@ -185,6 +185,16 @@ RUN OPTIONS
                         minimal hello page abc on the same 1.1 ArkTS runtime
                         (arkts/page/build.sh).  Default off; appStarted stays
                         false and the page is a simulated facade, not ArkUI
+  --frame-out FILE      P5-D1 software frame sink: rasterize the page draw list
+                        and write it to FILE (requires --with-arkui).  FILE is
+                        relative to the instance dir unless absolute and must
+                        resolve inside it.  Default off
+  --frame-size WxH      frame size for --frame-out (default 320x240; each side
+                        <=4096 and W*H <=2097152).  Requires --frame-out
+  --frame-format FMT    rgba (default, RGBA8 + text header), pam, or png.
+                        Requires --frame-out
+  --frame-force         overwrite an existing frame file (default: refuse).
+                        Requires --frame-out
   --renderer auto|software   (gpu rejected: exit 2; auto resolves to software)
   --audio auto|null          (host rejected: exit 2)
   --verify-signature         rejected (exit 2): HAP signatures are never verified
@@ -695,6 +705,10 @@ struct ParsedRun {
     trace_sa_file: Option<PathBuf>,
     with_etsstdlib: bool,
     with_arkui: bool,
+    frame_out: Option<PathBuf>,
+    frame_size: Option<(u32, u32)>,
+    frame_format: Option<FrameFormat>,
+    frame_force: bool,
 }
 
 fn split_want(args: &[String]) -> (&[String], Vec<String>) {
@@ -837,6 +851,10 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
         trace_sa_file: None,
         with_etsstdlib: false,
         with_arkui: false,
+        frame_out: None,
+        frame_size: None,
+        frame_format: None,
+        frame_force: false,
     };
 
     let mut i = 0;
@@ -887,6 +905,23 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
             "--trace-sa" => parse_trace_sa(&mut parsed, head, &mut i, inline)?,
             "--with-etsstdlib" => parsed.with_etsstdlib = true,
             "--with-arkui" => parsed.with_arkui = true,
+            "--frame-out" => {
+                parsed.frame_out = Some(PathBuf::from(take_value(
+                    head,
+                    &mut i,
+                    "--frame-out",
+                    inline,
+                )?))
+            }
+            "--frame-size" => {
+                let value = take_value(head, &mut i, "--frame-size", inline)?;
+                parsed.frame_size = Some(hapsim_plan::parse_frame_size(&value)?);
+            }
+            "--frame-format" => {
+                let value = take_value(head, &mut i, "--frame-format", inline)?;
+                parsed.frame_format = Some(FrameFormat::parse(&value)?);
+            }
+            "--frame-force" => parsed.frame_force = true,
             "--config-only" => parsed.config_only = true,
             "--dry-run" => parsed.dry_run = true,
             "--json" => parsed.json = true,
@@ -1032,6 +1067,10 @@ fn run_cmd(args: &[String]) -> Result<u8> {
         trace_sa_file: parsed.trace_sa_file,
         with_etsstdlib: parsed.with_etsstdlib,
         with_arkui: parsed.with_arkui,
+        frame_out: parsed.frame_out,
+        frame_size: parsed.frame_size,
+        frame_format: parsed.frame_format,
+        frame_force: parsed.frame_force,
     };
     let plan = options.plan()?;
     let paths = LaunchPaths::resolve(parsed.host, parsed.sysroot, parsed.engine)?;
@@ -1382,5 +1421,62 @@ mod tests {
         };
         assert!(matches!(err, Error::Usage(_)));
         assert_eq!(err.exit_code(), 2);
+    }
+
+    /// P5-D1 frame flags: parsed into the run options, off by default, and a
+    /// bad size/format is a usage error (exit 2) before any run work starts.
+    #[test]
+    fn frame_flags_parse_into_run_options() {
+        let args: Vec<String> = [
+            "com.example.app",
+            "--with-arkui",
+            "--frame-out",
+            "out.rgba",
+            "--frame-size",
+            "64x48",
+            "--frame-format",
+            "png",
+            "--frame-force",
+        ]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+        let parsed = parse_run(&args).unwrap();
+        assert_eq!(parsed.frame_out, Some(PathBuf::from("out.rgba")));
+        assert_eq!(parsed.frame_size, Some((64, 48)));
+        assert_eq!(parsed.frame_format, Some(FrameFormat::Png));
+        assert!(parsed.frame_force);
+
+        let parsed = parse_run(&["com.example.app".to_string()]).unwrap();
+        assert!(parsed.frame_out.is_none());
+        assert!(parsed.frame_size.is_none());
+        assert!(parsed.frame_format.is_none());
+        assert!(!parsed.frame_force);
+
+        for (flag, value) in [
+            ("--frame-size", "5000x100"),
+            ("--frame-size", "4096x4096"),
+            ("--frame-format", "gif"),
+        ] {
+            let args: Vec<String> = ["com.example.app", flag, value]
+                .iter()
+                .map(|arg| arg.to_string())
+                .collect();
+            let err = match parse_run(&args) {
+                Err(err) => err,
+                Ok(_) => panic!("{flag} {value} must not parse"),
+            };
+            assert!(matches!(err, Error::Usage(_)), "{flag} {value}: {err}");
+            assert_eq!(err.exit_code(), 2);
+        }
+        let args: Vec<String> = ["com.example.app", "--frame-size", "4096x4096"]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+        let err = match parse_run(&args) {
+            Err(err) => err,
+            Ok(_) => panic!("4096x4096 must not parse"),
+        };
+        assert!(err.to_string().contains("frame-size-invalid"));
     }
 }

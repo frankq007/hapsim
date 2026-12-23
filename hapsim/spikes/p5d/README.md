@@ -339,14 +339,72 @@ manifest 与 abc 不匹配。
 - 页面执行面（本 D0）：**small–medium**，已完成。
 - P5-D1（CPU Skia + 自有帧 sink，PNG/RGBA）：**medium（约 1–2 周）**。
   节点树契约已定（`HAPSIM-VIEW-TREE`），D1 只需把同一棵树栅格化；
-  真实 RS 仍不作为 WSL2 验收路径。
+  真实 RS 仍不作为 WSL2 验收路径。**已完成（2026-12-23）：最终选择自写
+  光栅而非 CPU Skia，证据与理由见 §9。**
 - 仍**不**推翻 1.1 JSNApi 假设；不需要 static VM。若未来要求执行镜像
   `etsstdlib.abc`，才回到 B1 的 large 评估。
 
 ### 8.7 仍缺 / 留给 D1+
 
 - facade 只有 hello 页最小集；控件/状态/布局是 D1–D3。
-- 帧 sink 是日志 sink，无像素、无 surface。
+- 帧 sink 是日志 sink，无像素、无 surface。（**P5-D1 已补**：`--frame-out`
+  写 CPU 像素文件，见 §9；窗口/surface 仍属 D2/D3。）
 - 一个 abc/record 的合并是 D0 的务实形态；真实一个 app abc 多条 record
   需要镜像构建链的 filesinfo/npm-entry-list 路径（本仓没有 ethers 构建
   系统），D0 不引入。
+
+## 9. P5-D1 光栅后端裁决：自写最小光栅（2026-12-23）
+
+D1 要在 CPU 上把 D0 的节点树画成像素。首选按任务要求评估镜像
+`libskia_canvaskit.z.so` 的 CPU 路径；结论是**可用但不采用**，产品侧改用
+`native/framesink` 的自写光栅。下面是决策证据。
+
+### 9.1 Skia 可用性证据（真实库，非镜像外依赖）
+
+库与符号：
+
+```text
+$ ls -l .work/sysroot-p06/system/lib64/libskia_canvaskit.z.so
+-rw-r--r-- 1 … 12317392 … libskia_canvaskit.z.so
+$ nm -D --defined-only …/libskia_canvaskit.z.so | c++filt | grep -E \
+    'SkBitmapDevice::makeSurface|SkCanvas::drawRect|SkSurfaces::WrapPixels|SkPaint::setColor'
+SkBitmapDevice::makeSurface(SkImageInfo const&, SkSurfaceProps const&)
+SkCanvas::drawRect(SkRect const&, SkPaint const&)
+SkSurfaces::WrapPixels(SkImageInfo const&, void*, unsigned long, SkSurfaceProps const*)
+SkPaint::setColor(unsigned int)
+$ readelf -d …/libskia_canvaskit.z.so | grep NEEDED
+ (NEEDED) libhitrace_meter.so   (NEEDED) libsec_shared.z.so
+ (NEEDED) libbacktrace_local.so (NEEDED) libhilog.so
+ (NEEDED) libbegetutil.z.so     (NEEDED) libexpat.z.so
+ (NEEDED) libjsoncpp.z.so       (NEEDED) libEGL.so
+ (NEEDED) libGLESv3.so          (NEEDED) libhmicuuc.z.so
+ (NEEDED) libc.so               (NEEDED) libc++.so
+```
+
+CPU 探针（`/tmp` 下一次性编译，不进产品）：`SkImageInfo::Make` +
+`SkSurfaces::WrapPixels` 建 RGBA surface，`drawRect` 画背景
+`(16,16,20)` 与色块 `(10,89,247)`，写出的像素与预期逐字节一致；把同一
+探针与 `libark_jsruntime.so` 同进程共载后混合绘制也成功（shim 注入下无自
+旋、无额外 stub）。
+
+### 9.2 为什么不采用（产品依赖层面）
+
+1. **不在主 sysroot。** 该 so 不在硬门禁使用的 `.work/sysroot`，只在
+   `.work/sysroot-p06`（P0.6 graphics 闭包，273 MB）。把它接进产品等于让
+   P3/P5-D0 的硬门禁依赖 p06 的存在。
+2. **依赖闭包大。** `NEEDED` 含 EGL/GLESv3/ICU 等；要在无 GPU 的 WSL2 上
+   稳定加载需要额外的 stub/lazy 处理，失败面远大于收益。
+3. **混 libc++。** ArkTS 宿主进程已加载镜像 libc++；再加载另一套
+   graphics 闭包会把两个 libc++ 放进同一进程，ABI 风险不可控。
+4. **确定性/可复现性。** 自写光栅无外部库、无字体文件、纯 CPU，同一输入
+   的字节稳定；Skia 的版本/线程/字体回退都会引入变量。
+
+### 9.3 采用的自写光栅
+
+`native/framesink/`：`HAPSIMDRAW 1` 解析 + 实色矩形填充 + 8×8 ASCII 点阵
+字体（`frame_font8x8.h`，由 Lat7 VGA8 PSF 生成）+ RGBA8/PAM/PNG（stored
+deflate）编码 + 内置 SHA-256 + realpath 容器校验。非 ASCII 码点显式
+`HAPSIM-WARN frame-text-non-ascii` 并画占位块。约 300 行，零新增依赖。
+
+验收与像素断言见 `tests/integration/p5d1.sh`；接口与失败 token 见
+DESIGN §7.13 与 §18.1 第 24 项。

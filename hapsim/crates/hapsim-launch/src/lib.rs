@@ -597,6 +597,19 @@ pub fn render(plan: &Plan, paths: &LaunchPaths) -> String {
         line(&mut out, "arkui_page_module", "com.hapsim.Bootstrap");
         line(&mut out, "arkui_page_entry", "arkuiRender");
     }
+    /* P5-D1 software frame sink, off by default.  Only --frame-out (which the
+     * plan already tied to --with-arkui) writes these five keys, so the
+     * default conf stays byte-for-byte unchanged. */
+    if let Some(frame_out) = &plan.frame_out {
+        line(&mut out, "frame_out", &frame_out.to_string_lossy());
+        line(
+            &mut out,
+            "frame_size",
+            &format!("{}x{}", plan.frame_size.0, plan.frame_size.1),
+        );
+        line(&mut out, "frame_format", plan.frame_format.as_str());
+        line(&mut out, "frame_force", if plan.frame_force { "1" } else { "0" });
+    }
     line(&mut out, "main_module", "com.hapsim.Bootstrap");
     line(&mut out, "main_function", "main");
     out.push('\n');
@@ -818,6 +831,10 @@ mod tests {
             trace_sa_file: None,
             with_etsstdlib: false,
             with_arkui: false,
+            frame_out: None,
+            frame_size: None,
+            frame_format: None,
+            frame_force: false,
         }
         .plan()
         .unwrap()
@@ -898,6 +915,36 @@ mod tests {
         ));
         assert!(text_on.contains("arkui_page_module = com.hapsim.Bootstrap"));
         assert!(text_on.contains("arkui_page_entry = arkuiRender"));
+    }
+
+    #[test]
+    fn frame_keys_are_written_only_with_frame_out() {
+        let root = std::env::temp_dir().join(format!("hapsim-launch-frame-{}", std::process::id()));
+        let paths = LaunchPaths {
+            host: PathBuf::from("/opt/hapsim/host"),
+            sysroot: PathBuf::from("/opt/hapsim/sysroot"),
+            api_version: "26".into(),
+            engine: None,
+        };
+
+        // Off: no frame key, so the D0 conf is byte-for-byte unchanged.
+        let text_off = render(&plan(&root), &paths);
+        for key in ["frame_out", "frame_size", "frame_format", "frame_force"] {
+            assert!(!text_off.contains(key), "default conf leaked {key}");
+        }
+
+        // On: the five engine inputs appear with the values the launcher reads.
+        let mut plan_on = plan(&root);
+        plan_on.with_arkui = true;
+        plan_on.frame_out = Some(PathBuf::from("/data/run/p1-test/frame.png"));
+        plan_on.frame_size = (64, 48);
+        plan_on.frame_format = hapsim_plan::FrameFormat::Png;
+        plan_on.frame_force = true;
+        let text_on = render(&plan_on, &paths);
+        assert!(text_on.contains("frame_out     = /data/run/p1-test/frame.png"));
+        assert!(text_on.contains("frame_size    = 64x48"));
+        assert!(text_on.contains("frame_format  = png"));
+        assert!(text_on.contains("frame_force   = 1"));
     }
 
     #[test]

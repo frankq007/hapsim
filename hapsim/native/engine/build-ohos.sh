@@ -23,8 +23,10 @@ fi
 
 mkdir -p "$out"
 "$clang" -O2 -Wall -Wextra -Werror -I"$here" \
+    -I"$root/native/framesink" \
     -Wl,--dynamic-linker="$loader" \
     -o "$out/hapsim_engine_ohos" "$here/conf.c" "$here/launcher.c" \
+    "$root/native/framesink/framesink.c" "$root/native/framesink/sha256.c" \
     "$root/native/runtime-shim/runtime_shim.c" -ldl
 echo "built $out/hapsim_engine_ohos"
 echo "  interpreter: $(readelf -l "$out/hapsim_engine_ohos" 2>/dev/null | sed -n 's/.*interpreter: \(.*\)\]/\1/p')"

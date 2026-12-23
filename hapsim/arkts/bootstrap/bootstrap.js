@@ -37,10 +37,18 @@ export function main(args) {
      * runs: no globals are installed and no line is printed, so the default
      * output stays byte-for-byte identical. */
     var ARKUI_TOKEN = "--hapsim-arkui";
+    var FRAME_TOKEN = "--hapsim-frame-size";
     var arkuiRequested = false;
+    var frameSizeText = null;
     for (var ai = 0; ai < args.length; ai++) {
         if (args[ai] === ARKUI_TOKEN) {
             arkuiRequested = true;
+        } else if (args[ai] === FRAME_TOKEN && ai + 1 < args.length) {
+            /* P5-D1: the engine appends WxH after --hapsim-frame-size only
+             * when --frame-out is set.  The facade needs it to lay out the
+             * draw list; without it the page only builds a node tree. */
+            frameSizeText = args[ai + 1];
+            ai += 1;
         }
     }
 
@@ -560,6 +568,28 @@ export function main(args) {
         var stack = null;
         var frameCount = 0;
         var installed = false;
+        /* P5-D1 frame mode: requested only through --frame-out, which the
+         * engine signals with --hapsim-frame-size WxH.  Off by default, so
+         * the D0 output is byte-identical. */
+        var frameOn = false;
+        var frameW = 0;
+        var frameH = 0;
+        if (typeof frameSizeText === "string") {
+            var m = /^([0-9]+)x([0-9]+)$/.exec(frameSizeText);
+            if (m) {
+                frameW = parseInt(m[1], 10);
+                frameH = parseInt(m[2], 10);
+                frameOn = true;
+            }
+        }
+        /* Minimal layout constants: a white page, black text, 8 px padding and
+         * 4 px spacing.  Column({space,padding}) and Text(v,{fontSize}) can
+         * override them; see arkts/page/README.md for the D1 layout rule. */
+        var BG_COLOR = "ffffffff";
+        var FG_COLOR = "000000ff";
+        var DEFAULT_PADDING = 8;
+        var DEFAULT_SPACING = 4;
+        var DEFAULT_FONT = 16;
 
         function arkuiFail(reason, detail) {
             emitArkuiFail(reason, detail);
@@ -573,13 +603,24 @@ export function main(args) {
                 " appStarted=false");
         }
 
-        function pushNode(type, text) {
+        function pushNode(type, text, options) {
             if (stack === null || stack.length === 0) {
                 arkuiFail("open-tree", type);
             }
             var node = { type: type, children: [] };
             if (text !== undefined) {
                 node.text = text;
+            }
+            if (options !== null && typeof options === "object") {
+                if (typeof options.space === "number") {
+                    node.space = options.space;
+                }
+                if (typeof options.padding === "number") {
+                    node.padding = options.padding;
+                }
+                if (typeof options.fontSize === "number") {
+                    node.fontSize = options.fontSize;
+                }
             }
             stack[stack.length - 1].children.push(node);
             stack.push(node);
@@ -602,15 +643,109 @@ export function main(args) {
             }
         }
 
-        /* Default host sink: the D0 evidence is the call itself, not pixels.
-         * D1 replaces this with the software frame sink; the tree contract
-         * above does not change. */
+        /* Default host sink: it only records the call.  In D0 that is the
+         * evidence; with --frame-out (D1) the same call names sink=file and
+         * the C side writes the pixels from flush()'s draw list. */
         function defaultSink(frame) {
             print("HAPSIM-FRAME-SINK-CALL frame=" + frame.frame +
                 " nodes=" + frame.n +
                 " types=" + frame.types +
-                " sink=log appStarted=false");
+                " sink=" + (frameOn ? "file" : "log") + " appStarted=false");
             return { code: 0 };
+        }
+
+        /* UTF-8 hex of a JS string.  The page text is encoded on this side
+         * because the C sink must not guess a text encoding; non-ASCII is
+         * drawn as a placeholder and reported by the sink. */
+        function utf8Hex(str) {
+            var out = "";
+            for (var i = 0; i < str.length; i++) {
+                var c = str.charCodeAt(i);
+                if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
+                    var d = str.charCodeAt(i + 1);
+                    if (d >= 0xdc00 && d <= 0xdfff) {
+                        c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00);
+                        i += 1;
+                    }
+                }
+                var bytes;
+                if (c < 0x80) {
+                    bytes = [c];
+                } else if (c < 0x800) {
+                    bytes = [0xc0 | (c >> 6), 0x80 | (c & 0x3f)];
+                } else if (c < 0x10000) {
+                    bytes = [0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f),
+                        0x80 | (c & 0x3f)];
+                } else {
+                    bytes = [0xf0 | (c >> 18), 0x80 | ((c >> 12) & 0x3f),
+                        0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f)];
+                }
+                for (var k = 0; k < bytes.length; k++) {
+                    out += ("0" + bytes[k].toString(16)).slice(-2);
+                }
+            }
+            return out;
+        }
+
+        /* Vertical Column layout.  Returns the height the node consumed so the
+         * parent can advance.  This is the D1 layout rule (design doc §18.1
+         * item 24); it is a deliberate simplification, not ArkUI layout. */
+        function layoutNode(node, x, y, lines) {
+            if (node.type === "Text") {
+                var px = typeof node.fontSize === "number" ? node.fontSize
+                                                           : DEFAULT_FONT;
+                if (px < 1) {
+                    px = 1;
+                }
+                var scale = Math.floor(px / 8);
+                if (scale < 1) {
+                    scale = 1;
+                }
+                lines.push("text " + x + " " + y + " " + px + " " + FG_COLOR +
+                    " " + utf8Hex(node.text === undefined ? "" : node.text));
+                return 8 * scale;
+            }
+            if (node.type !== "Column") {
+                return 0;
+            }
+            var padding = typeof node.padding === "number" ? node.padding
+                                                          : DEFAULT_PADDING;
+            var space = typeof node.space === "number" ? node.space
+                                                       : DEFAULT_SPACING;
+            var cy = y + padding;
+            var placed = 0;
+            for (var i = 0; i < node.children.length; i++) {
+                if (placed > 0) {
+                    cy += space;
+                }
+                cy += layoutNode(node.children[i], x + padding, cy, lines);
+                placed += 1;
+            }
+            return (cy - y) + (placed > 0 ? padding : 0);
+        }
+
+        /* The compact draw list the C frame sink parses.  It is a function of
+         * the node tree and the requested frame size only, so the same page
+         * always produces the same bytes. */
+        function buildDrawList() {
+            var lines = ["HAPSIMDRAW 1"];
+            lines.push("frame=" + frameCount);
+            lines.push("size=" + frameW + "x" + frameH);
+            lines.push("bg=" + BG_COLOR);
+            var y = 0;
+            for (var i = 0; i < rootNode.children.length; i++) {
+                y += layoutNode(rootNode.children[i], 0, y, lines);
+            }
+            var text = lines.join("\n") + "\n";
+            /* The 1.1 StringRef WriteUtf8 only serializes a flat string's first
+             * slice, so a join/concat rope would arrive truncated at the first
+             * line.  Rebuild it through fromCharCode so the value handed to
+             * the shim is a flat SeqString. */
+            var codes = [];
+            for (var i = 0; i < text.length; i++) {
+                codes.push(text.charCodeAt(i));
+            }
+            return String.fromCharCode.apply(null, codes);
         }
 
         function flush() {
@@ -649,7 +784,14 @@ export function main(args) {
             } catch (err2) {
                 arkuiFail("sink-call", "throw");
             }
-            return { code: 0, n: nodes.length, frame: frameCount };
+            var res = { code: 0, n: nodes.length, frame: frameCount };
+            /* Frame mode hands the draw list back to the engine, which owns
+             * the file: the ArkTS runtime has no filesystem.  D0 stays
+             * byte-identical because `draw` is only added here. */
+            if (frameOn) {
+                res.draw = buildDrawList();
+            }
+            return res;
         }
 
         var api = {
@@ -673,12 +815,13 @@ export function main(args) {
         ViewPU.prototype.aboutToBeDeleted = function () {};
 
         var Column = {
-            create: function () { pushNode("Column", undefined); },
+            create: function (options) { pushNode("Column", undefined, options); },
             pop: function () { popNode("Column"); }
         };
         var Text = {
-            create: function (value) {
-                pushNode("Text", String(value === undefined || value === null ? "" : value));
+            create: function (value, options) {
+                pushNode("Text", String(value === undefined || value === null ? "" : value),
+                    options);
             },
             pop: function () { popNode("Text"); }
         };
@@ -703,7 +846,8 @@ export function main(args) {
                 globalThis.__hapsim_frameSink = defaultSink;
                 globalThis.__hapsim_arkui = api;
                 installed = true;
-                print("HAPSIM-ARKUI-FACADE-OK globals=ViewPU,Column,Text sink=log" +
+                print("HAPSIM-ARKUI-FACADE-OK globals=ViewPU,Column,Text sink=" +
+                    (frameOn ? "file" : "log") +
                     " scope=simulated appStarted=false");
                 return { code: 0 };
             },

@@ -756,6 +756,63 @@ function main() {
         return line.indexOf("sink-boom") === -1;
     }), "sink exception text was not copied into an event line");
 
+    /* --- P5-D1 frame mode --------------------------------------------- */
+    /* A frame request (--hapsim-frame-size, emitted by the engine only when
+     * --frame-out is set) flips the sink name and adds the draw list to the
+     * flush result.  D0 (no request) must not gain a `draw` property. */
+    assert.strictEqual(on.context.__hapsim_arkui.flush && flushed.draw, undefined,
+        "the D0 flush result carries no draw list");
+
+    const frame = loadBootstrap(["--hapsim-arkui", "--hapsim-frame-size", "320x240"]);
+    assert.strictEqual(frame.threw, null, "frame-mode main must not throw");
+    const frameOk = arkuiLines(frame, "HAPSIM-ARKUI-FACADE-OK ");
+    assert.strictEqual(frameOk.length, 1, "frame mode installs the facade once");
+    assert.ok(frameOk[0].indexOf("sink=file") !== -1,
+        "frame mode names the file sink: " + frameOk[0]);
+    buildPage(frame.context);
+    const framed = frame.context.__hapsim_arkui.flush();
+    assert.strictEqual(framed.code, 0, "frame flush succeeded");
+    assert.strictEqual(typeof framed.draw, "string", "frame flush returns a draw list");
+    const expectedDraw = [
+        "HAPSIMDRAW 1",
+        "frame=1",
+        "size=320x240",
+        "bg=ffffffff",
+        "text 8 8 16 000000ff 68656c6c6f",
+        ""
+    ].join("\n");
+    assert.strictEqual(framed.draw, expectedDraw,
+        "draw list is the default layout: " + JSON.stringify(framed.draw));
+    const frameSink = arkuiLines(frame, "HAPSIM-FRAME-SINK-CALL ");
+    assert.strictEqual(frameSink.length, 1, "frame mode still calls the host sink");
+    assert.ok(frameSink[0].indexOf("sink=file") !== -1,
+        "frame-sink call names the file sink: " + frameSink[0]);
+
+    /* Layout option overrides: Column({space,padding}) and Text(v,{fontSize})
+     * reach the draw list verbatim.  This is the documented D1 layout rule. */
+    const opts = loadBootstrap(["--hapsim-arkui", "--hapsim-frame-size", "64x32"]);
+    opts.context.Column.create({ space: 3, padding: 5 });
+    opts.context.Text.create("ab", { fontSize: 8 });
+    opts.context.Text.pop();
+    opts.context.Column.pop();
+    const opted = opts.context.__hapsim_arkui.flush();
+    assert.ok(opted.draw.indexOf("\ntext 5 5 8 000000ff 6162\n") !== -1,
+        "option overrides move the glyph origin: " + JSON.stringify(opted.draw));
+
+    /* Non-ASCII text is encoded to UTF-8 hex on this side; the sink owns the
+     * visible placeholder and its WARN. */
+    const uni = loadBootstrap(["--hapsim-arkui", "--hapsim-frame-size", "64x32"]);
+    uni.context.Column.create();
+    uni.context.Text.create("é");
+    uni.context.Text.pop();
+    uni.context.Column.pop();
+    const unicodeDraw = uni.context.__hapsim_arkui.flush().draw;
+    assert.ok(unicodeDraw.indexOf("\ntext 8 8 16 000000ff c3a9\n") !== -1,
+        "non-ASCII text is UTF-8 hex encoded: " + JSON.stringify(unicodeDraw));
+    assert.ok(uni.printed.every(function (line) {
+        return line.indexOf("appStarted=true") === -1;
+    }), "frame events stay appStarted=false");
+
     /* Facade init failure: refuse to shadow an existing ArkUI global. */
     const clash = loadBootstrap(["--hapsim-arkui"], { ViewPU: function () {} });
     assert.ok(clash.threw, "install with a pre-existing ViewPU must throw");

@@ -1180,6 +1180,10 @@ mod tests {
             trace_sa_file: None,
             with_etsstdlib: false,
             with_arkui: false,
+            frame_out: None,
+            frame_size: None,
+            frame_format: None,
+            frame_force: false,
         }
         .plan()
         .unwrap()

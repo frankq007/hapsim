@@ -2128,6 +2128,40 @@ P1–P3 已实现）：
 | `bootstrap-entry-missing` | 2 | **P4 起**：`main_module`/`main_function` 指向的模块或导出不存在，或导出不是函数；`bootstrapOnly=false`。P1–P3 与 P4 走同一入口；正常 P3 conf 有有效入口，因此正常验收不会产生该 token（entry-missing 由 fake VM 验收）。**真镜像限制**：`GetExportObjectFromOhmUrl` 对缺失具名导出会回退到默认/首个导出（实测 `main_function=main` 缺失时执行了 `other` 并报 `reason=ok`），所以该 token 只能由 fake VM 验收，`p3.sh` 只验证正常入口。**模块求值失败**（顶层 throw：Execute false + pending + 导出不可解析）与缺 record 在现有符号上不可区分，按先解析入口的优先级同样归此 token（exit 2、`bootstrapOnly=false`）；只有导出仍可解析而 Execute 返回失败才是 `bootstrap-failed` |
 | `runtime-stub` | 2 | host 构建无运行时 |
 | `internal-error` | 2 | OOM、getcwd、mkdir/chmod/unlink/lstat/opendir/rmdir/truncate/write、意外 flock 等内部失败 |
+| `frame-size-invalid` | 2 | **P5-D1**：`--frame-size`/conf `frame_size` 非法（非 `WxH`、任一边不在 `1..=4096`、`W*H > 2,097,152`）。CLI 与 launcher 各校验一次；launcher 输出 `HAPSIM-FRAME-FAIL reason=frame-size-invalid size=<raw> appStarted=false`，页面不执行 |
+| `frame-sink-open-failed` | 2 | **P5-D1**：帧文件打开/写入失败。`detail` 区分 `exists`（已有文件且未 `--force`）、`parent-escape`（路径含 `..`）、`outside-instance`（realpath 不在实例目录内，含符号链接逃逸）、`open`、`chmod`、`write`、`close`。失败时已打开的文件被 unlink，成功路径才打印 `HAPSIM-FRAME-WRITE` |
+| `raster-failed` | 2 | **P5-D1**：页面返回的 `draw` 串不可用（缺 `draw`、非字符串、超长、头/行解析失败、`size` 与请求尺寸不符、分配失败）。页面不被当作成功，无 `PAGE-OK` |
+| `png-encode-failed` | 2 | **P5-D1**：`--frame-format png` 编码超过 2 MiB 上限（stored deflate 输出上限，`HAPSIM_FRAME_MAX_PNG_BYTES`）。失败发生在打开文件之前，不落盘 |
+
+**P5-D1 软件帧 sink 契约**（`--frame-out`，默认关闭；完整说明见
+§18.1 第 24 项）：绘制数据由页面 `arkuiRender()` 在 flush 结果里以
+`draw` 字符串返回（ArkTS 运行时无 fs，写盘只在 C 侧），格式
+
+```
+HAPSIMDRAW 1
+frame=N
+size=WxH
+bg=RRGGBBAA
+rect <x> <y> <w> <h> <RRGGBBAA>
+text <x> <y> <px> <RRGGBBAA> <utf8-hex>
+```
+
+`native/framesink` 解析后按 CPU 光栅（实色矩形 + 8×8 ASCII 点阵字体；
+非 ASCII 发 `HAPSIM-WARN frame-text-non-ascii codepoint=U+XXXX` 并画占位
+块），写 RGBA8（明文头 `HAPSIMFRAME 1`/`format=rgba8`/`width`/`height`/
+`stride`/`frame`/`ENDHDR`）、PAM（`P7` RGB_ALPHA）或 PNG（引擎侧
+stored deflate，无新增依赖）。成功事件
+
+```
+HAPSIM-FRAME-WRITE path=<abs> w=<W> h=<H> format=<rgba8|pam|png> frame=<N> hash=<sha256> appStarted=false
+```
+
+`frame` 与同次 `HAPSIM-FRAME-SINK-CALL` 相同，`hash` 是整个文件的
+SHA-256（两处可验）。文件 `O_WRONLY|O_CREAT|O_CLOEXEC|O_NOFOLLOW`、0600；
+默认 `O_EXCL` 拒绝覆盖，`--frame-force` 才 `O_TRUNC`；输出路径按 realpath
+必须位于实例目录内。四种失败 token 见上表，CLI 侧尺寸/格式非法是
+参数错误（exit 2），`--frame-out` 无 `--with-arkui` 同理。成功与失败都
+保持 `appStarted=false`。
 
 `--data-root` 被拒时是 CLI 的参数错误，不是 engine 事件：exit 2，stderr
 一行 `hapsim: data root <DIR> is not a dedicated hapsim directory: <detail>`；
@@ -3423,6 +3457,57 @@ com.hapsim.fixture/
     - **量级/边界**：D0 完成；P5-D1（CPU Skia + 自有帧 sink）约 1–2 周，
       不需要 static VM、不需要真实 WMS/RS。像素、窗口、`UIContent` 首帧
       仍属 D1–D3，本项不做。
+
+24. **P5-D1 软件帧 sink**（owner 2026-12-23 派发；2026-12-23 实现）：
+    - **开关**：CLI `--frame-out FILE`（必配 `--with-arkui`）、
+      `--frame-size WxH`（默认 320x240）、`--frame-format rgba|pam|png`
+      （默认 rgba）、`--frame-force`。只写 conf 键 `frame_out` /
+      `frame_size` / `frame_format` / `frame_force`；关闭时 conf 与输出
+      逐字节不变。`--frame-size`/`--frame-format`/`--frame-force` 无
+      `--frame-out` 是参数错误；`--frame-out` 无 `--with-arkui` 也是参数
+      错误，绝不静默忽略。`--with-arkui` 无 `--frame-out` 保持 D0。
+    - **光栅后端裁决**：**自写最小光栅**（实色矩形 + 8×8 ASCII 点阵字体），
+      不使用镜像的 `libskia_canvaskit.z.so`。证据（`spikes/p5d/README.md`
+      §9）：Skia 的 CPU 路径实际可用（`SkSurfaces::WrapPixels` +
+      `SkCanvas::drawRect` 在探针里画出正确像素，与 ArkTS 运行时同进程
+      共载也成功），但该 so 只在 `.work/sysroot-p06`（273 MB graphics
+      闭包），主 `.work/sysroot` 没有；采用它会把硬性的 P3/P5-D0 门禁
+      绑到 p06 + EGL/GLESv3/ICU，并在 ArkTS 宿主进程里混用两个
+      libc++；自写光栅无依赖、无字体文件、确定性可复现，约 300 行。
+      字体表 `native/framesink/frame_font8x8.h` 由 Lat7 VGA8 PSF 生成；
+      非 ASCII 码点发 WARN 并画占位块。
+    - **数据通路**：`arkuiRender()` 在 flush 结果里返回 `draw` 字符串
+      （见 §7.13 的 `HAPSIMDRAW 1` 格式）；runtime shim 用
+      `ObjectRef::Get` → `StringRef::ToString/Utf8Length/WriteUtf8` 取出，
+      `native/framesink` 在 C 侧解析/光栅/写盘。JS 不碰 fs。实现细节：
+      1.1 的 `StringRef::WriteUtf8` 只序列化扁平串的第一段，所以 facade
+      用 `String.fromCharCode` 重建返回串（join/concat 会得到 ConsString，
+      在真实运行时上表现为只取到第一行）；shim 侧用 `calloc` 清零缓冲区
+      再用 `WriteUtf8`，因为 `Utf8Length` 可能多报一个字节且
+      `WriteUtf8` 不保证 NUL 结尾。两者都是实测得到的行为，写入
+      `arkts/bootstrap/selftest.js` 与 p5d1.sh 的回归。
+    - **最小布局规则**：Column 纵向堆叠，默认 padding=8、space=4，
+      `Column({space,padding})` 可覆盖；Text 默认 fontSize=16，以
+      `fontSize` 的 8 像素整数倍绘制在 `(x+padding, y+padding)`，
+      `Text(v,{fontSize})` 可覆盖。明确不是 ArkUI 布局。
+    - **输出与可验证性**：RGBA8+明文头 / PAM / PNG（引擎侧 stored
+      deflate，PNG 为可选格式，未采用“CLI 侧 Rust + flate2”的建议，理由：
+      不加新依赖、与 PNG 失败 token 同处 C 侧）。文件名/大小/帧号/哈希
+      写在 `HAPSIM-FRAME-WRITE`；`hash` 是整个文件的 SHA-256，与
+      `sha256sum` 及两次运行的 `cmp` 一致。
+    - **安全面**：尺寸每边 `1..=4096`、总像素 `<=2,097,152`（RGBA 分配
+      上限 8 MiB，乘法不溢出）；输出路径 realpath 必须落在实例目录内
+      （拒绝 `..`、绝对路径、符号链接逃逸）；默认 `O_EXCL` 拒绝已有文件，
+      `--frame-force` 才覆盖；`O_NOFOLLOW|O_CLOEXEC`、0600，失败清理。
+    - **类型化失败**：`frame-size-invalid` / `frame-sink-open-failed` /
+      `raster-failed` / `png-encode-failed`（exit 2、`appStarted=false`、
+      无 `PAGE-OK`/`FRAME-WRITE`），见 §7.13 表。
+    - **验收**：`tests/integration/p5d1.sh`（像素采样、字节确定性、开关
+      关闭等价、四类失败、路径逃逸/覆盖/尺寸上限、PAM/PNG），已接入
+      `run-all.sh` 于 P5-D0 之后；宿主语义在
+      `arkts/bootstrap/selftest.js`，Rust 侧在 plan/launch/cli 单测。
+    - **边界**：D1 只做 CPU 帧文件，不做窗口、`UIContent`、真实 RS
+      （D2/D3），`appStarted` 仍 false。
 
 ### 18.2 仍未决
 

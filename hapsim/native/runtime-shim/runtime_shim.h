@@ -39,6 +39,15 @@ typedef struct {
     const char *arkui_page_abc;
     const char *arkui_page_module;
     const char *arkui_page_entry;
+    /* P5-D1 software frame sink (default NULL/0).  Only set together with
+     * arkui_page_entry and only when the user passed --frame-out; the page
+     * entry returns a HAPSIMDRAW 1 draw list and the engine writes it here.
+     * out_path is absolute; instance_dir is the realpath containment root. */
+    const char *frame_out;
+    const char *frame_format; /* "rgba", "pam" or "png" */
+    int frame_w;
+    int frame_h;
+    int frame_force;
 } HapsimRuntimeConfig;
 
 typedef enum {
@@ -78,7 +87,15 @@ typedef enum {
      * is rejected by the launcher before this shim runs, so the distinct
      * page-missing/page-invalid reasons never reach here. */
     HAPSIM_RUNTIME_ARKUI_ENTRY_MISSING,
-    HAPSIM_RUNTIME_ARKUI_PAGE_FAILED
+    HAPSIM_RUNTIME_ARKUI_PAGE_FAILED,
+    /* P5-D1 frame-sink failures.  Only reachable when frame_out is set (which
+     * implies the page entry ran, so bootstrapOnly stays true) except
+     * frame-size-invalid, which the launcher rejects before the runtime
+     * starts.  All are appStarted=false, exit 2, and print no success event. */
+    HAPSIM_RUNTIME_FRAME_SINK_OPEN_FAILED,
+    HAPSIM_RUNTIME_FRAME_SIZE_INVALID,
+    HAPSIM_RUNTIME_FRAME_RASTER_FAILED,
+    HAPSIM_RUNTIME_FRAME_PNG_ENCODE_FAILED
 } HapsimRuntimeResult;
 
 /* Returns a HapsimRuntimeResult.  Diagnostics go to stderr; stdout is the

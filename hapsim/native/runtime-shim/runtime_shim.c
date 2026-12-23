@@ -23,6 +23,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../framesink/framesink.h"
+
 typedef void *(*CreateJSVM)(const void *option);
 typedef bool (*ExecBuffer)(void *vm, const unsigned char *buf, int size,
                            const void *entry, const void *filename,
@@ -44,6 +46,14 @@ typedef void (*EnableUncaughtFn)(void *vm);
 typedef void (*PrintExceptionFn)(const void *vm);
 typedef uintptr_t (*GetAndClearFn)(const void *vm);
 typedef void (*DestroyJSVM)(void *vm);
+/* P5-D1: turn the page entry's returned object into its `draw` string.  These
+ * are ordinary member functions (implicit `this`, then the vm).  All five are
+ * present in the image runtime; the frame path fails closed if any is absent. */
+typedef uintptr_t (*ObjGetFn)(void *self, const void *vm, const char *key);
+typedef uintptr_t (*ValueToStringFn)(void *self, const void *vm);
+typedef int (*StrUtf8LenFn)(void *self, const void *vm, bool);
+typedef int (*StrWriteUtf8Fn)(void *self, const void *vm, char *buf,
+                              unsigned int cap, bool);
 
 #define SYM_CREATE "_ZN5panda6JSNApi10CreateJSVMERKNS_13RuntimeOptionE"
 #define SYM_EXEC                                                                     \
@@ -67,6 +77,13 @@ typedef void (*DestroyJSVM)(void *vm);
 #define SYM_CLEAREX                                                                  \
     "_ZN5panda6JSNApi28GetAndClearUncaughtExceptionEPKNS_10ecmascript6EcmaVME"
 #define SYM_DESTROY "_ZN5panda6JSNApi11DestroyJSVMEPNS_10ecmascript6EcmaVME"
+#define SYM_OBJGET "_ZN5panda9ObjectRef3GetEPKNS_10ecmascript6EcmaVMEPKc"
+#define SYM_TOSTRING                                                               \
+    "_ZN5panda10JSValueRef8ToStringEPKNS_10ecmascript6EcmaVME"
+#define SYM_UTF8LEN                                                                \
+    "_ZN5panda9StringRef10Utf8LengthEPKNS_10ecmascript6EcmaVMEb"
+#define SYM_WRITEUTF8                                                              \
+    "_ZN5panda9StringRef9WriteUtf8EPKNS_10ecmascript6EcmaVMEPcjb"
 
 /* 24-byte std::__h::basic_string, classic libc++ layout. */
 typedef struct {
@@ -184,6 +201,74 @@ static HapsimRuntimeResult run_etsstdlib(void *vm, ExecBuffer exec,
     return HAPSIM_RUNTIME_OK;
 }
 
+typedef struct {
+    ObjGetFn obj_get;
+    ValueToStringFn to_string;
+    StrUtf8LenFn utf8_len;
+    StrWriteUtf8Fn write_utf8;
+} DrawSymbols;
+
+/* Read the `draw` string property from the page entry's return value.  On
+ * failure returns NULL and names the reason in detail.  The caller owns the
+ * returned buffer. */
+static char *page_draw_list(void *vm, uintptr_t ret_val, const DrawSymbols *sym,
+                            char *detail, size_t detail_cap)
+{
+    if (sym->obj_get == NULL || sym->to_string == NULL ||
+        sym->utf8_len == NULL || sym->write_utf8 == NULL) {
+        snprintf(detail, detail_cap, "draw-symbol-missing");
+        return NULL;
+    }
+    if (ret_val == 0) {
+        snprintf(detail, detail_cap, "return-missing");
+        return NULL;
+    }
+    uintptr_t draw_val = sym->obj_get((void *)ret_val, vm, "draw");
+    if (draw_val == 0) {
+        snprintf(detail, detail_cap, "draw-missing");
+        return NULL;
+    }
+    uintptr_t str = sym->to_string((void *)draw_val, vm);
+    if (str == 0) {
+        snprintf(detail, detail_cap, "draw-not-string");
+        return NULL;
+    }
+    int n = sym->utf8_len((void *)str, vm, true);
+    if (n <= 0 || n > 131072) {
+        snprintf(detail, detail_cap, "draw-size");
+        return NULL;
+    }
+    /* Zeroed, not just allocated: the 1.1 StringRef::WriteUtf8 does not
+     * reliably NUL-terminate, and Utf8Length can report one byte more than the
+     * content.  A zeroed buffer makes the first unwritten byte the terminator,
+     * so the extracted string is exactly what the page produced. */
+    char *buf = calloc((size_t)n + 2, 1);
+    if (buf == NULL) {
+        snprintf(detail, detail_cap, "draw-oom");
+        return NULL;
+    }
+    (void)sym->write_utf8((void *)str, vm, buf, (unsigned int)n + 1, false);
+    buf[n + 1] = '\0';
+    return buf;
+}
+
+static const char *frame_status_reason(HapsimFrameStatus st)
+{
+    switch (st) {
+    case HAPSIM_FRAME_SIZE_INVALID:
+        return "frame-size-invalid";
+    case HAPSIM_FRAME_OPEN_FAILED:
+        return "frame-sink-open-failed";
+    case HAPSIM_FRAME_RASTER_FAILED:
+        return "raster-failed";
+    case HAPSIM_FRAME_PNG_FAILED:
+        return "png-encode-failed";
+    case HAPSIM_FRAME_OK:
+    default:
+        return "internal-error";
+    }
+}
+
 /* P5-D0 page execution (default off; only reached when the ON path supplies a
  * page entry).
  *
@@ -198,14 +283,17 @@ static HapsimRuntimeResult run_etsstdlib(void *vm, ExecBuffer exec,
  * VM.  Resolving and calling the page entry here builds the node tree through
  * the facade and calls the host frame sink.  Every failure prints one
  * HAPSIM-ARKUI-FAIL line with a distinct reason and returns a distinct result
- * code; the caller never reports these as success. */
-static HapsimRuntimeResult run_page_entry(void *vm, GetExportFn get_export,
-                                          IsFunctionFn is_function, CallFn call,
-                                          HasPendingFn pending,
-                                          PrintExceptionFn print_ex,
-                                          GetAndClearFn clear_ex,
-                                          const hstr *url_string,
-                                          const char *module, const char *entry)
+ * code; the caller never reports these as success.
+ *
+ * P5-D1: when config->frame_out is set the entry's returned object also
+ * carries a `draw` string (HAPSIMDRAW 1).  This extracts it and hands it to
+ * the CPU frame sink, which writes the file.  On any frame failure the page
+ * is NOT reported as PAGE-OK. */
+static HapsimRuntimeResult run_page_entry(
+    void *vm, GetExportFn get_export, IsFunctionFn is_function, CallFn call,
+    HasPendingFn pending, PrintExceptionFn print_ex, GetAndClearFn clear_ex,
+    const DrawSymbols *sym, const hstr *url_string, const char *module,
+    const char *entry, const HapsimRuntimeConfig *config)
 {
     if (pending == NULL) {
         /* Fail closed: without the pending-exception query a clean call is not
@@ -223,7 +311,7 @@ static HapsimRuntimeResult run_page_entry(void *vm, GetExportFn get_export,
                module, entry);
         return HAPSIM_RUNTIME_ARKUI_ENTRY_MISSING;
     }
-    call((void *)fn, vm, fn, NULL, 0, false);
+    uintptr_t ret = call((void *)fn, vm, fn, NULL, 0, false);
     if (pending(vm)) {
         if (print_ex)
             print_ex(vm);
@@ -233,6 +321,67 @@ static HapsimRuntimeResult run_page_entry(void *vm, GetExportFn get_export,
                entry);
         return HAPSIM_RUNTIME_ARKUI_PAGE_FAILED;
     }
+
+    int frame_on = config->frame_out != NULL && config->frame_out[0] != '\0';
+    if (frame_on) {
+        char draw_detail[64] = "";
+        char *draw = page_draw_list(vm, ret, sym, draw_detail, sizeof(draw_detail));
+        if (draw == NULL || pending(vm)) {
+            if (clear_ex)
+                clear_ex(vm);
+            if (draw != NULL)
+                free(draw);
+            printf("HAPSIM-FRAME-FAIL reason=raster-failed detail=%s"
+                   " appStarted=false\n",
+                   draw_detail[0] != '\0' ? draw_detail : "draw-pending");
+            return HAPSIM_RUNTIME_FRAME_RASTER_FAILED;
+        }
+        HapsimFrameConfig fc = {
+            .out_path = config->frame_out,
+            .instance_dir = config->instance_dir,
+            .width = config->frame_w,
+            .height = config->frame_h,
+            .format = config->frame_format,
+            .force = config->frame_force,
+        };
+        char hash[65] = "";
+        char detail[128] = "";
+        long frame_no = 0;
+        HapsimFrameStatus st =
+            hapsim_frame_sink_write(&fc, draw, hash, &frame_no, detail,
+                                    sizeof(detail));
+        free(draw);
+        if (st != HAPSIM_FRAME_OK) {
+            const char *why = frame_status_reason(st);
+            if (detail[0] != '\0')
+                printf("HAPSIM-FRAME-FAIL reason=%s detail=%s path=%s w=%d h=%d"
+                       " appStarted=false\n",
+                       why, detail, config->frame_out, config->frame_w,
+                       config->frame_h);
+            else
+                printf("HAPSIM-FRAME-FAIL reason=%s path=%s w=%d h=%d"
+                       " appStarted=false\n",
+                       why, config->frame_out, config->frame_w, config->frame_h);
+            switch (st) {
+            case HAPSIM_FRAME_SIZE_INVALID:
+                return HAPSIM_RUNTIME_FRAME_SIZE_INVALID;
+            case HAPSIM_FRAME_OPEN_FAILED:
+                return HAPSIM_RUNTIME_FRAME_SINK_OPEN_FAILED;
+            case HAPSIM_FRAME_PNG_FAILED:
+                return HAPSIM_RUNTIME_FRAME_PNG_ENCODE_FAILED;
+            default:
+                return HAPSIM_RUNTIME_FRAME_RASTER_FAILED;
+            }
+        }
+        const char *fmt = config->frame_format != NULL ? config->frame_format
+                                                       : "rgba";
+        const char *fmt_label = strcmp(fmt, "rgba") == 0 ? "rgba8" : fmt;
+        printf("HAPSIM-FRAME-WRITE path=%s w=%d h=%d format=%s frame=%ld"
+               " hash=%s appStarted=false\n",
+               config->frame_out, config->frame_w, config->frame_h, fmt_label,
+               frame_no, hash);
+    }
+
     printf("HAPSIM-ARKUI-PAGE-OK module=%s entry=%s appStarted=false\n", module,
            entry);
     return HAPSIM_RUNTIME_OK;
@@ -252,12 +401,15 @@ static void warn_missing_bootstrap_symbol(const char *symbol,
 
 int hapsim_runtime_started(HapsimRuntimeResult result)
 {
-    /* The page-execution results mean the bootstrap did start; only the
-     * optional page that follows it failed. */
+    /* The page-execution and frame-sink results mean the bootstrap did start;
+     * only the optional page/frame that follows it failed. */
     return result == HAPSIM_RUNTIME_OK || result == HAPSIM_RUNTIME_UNVERIFIED ||
            result == HAPSIM_RUNTIME_BOOTSTRAP_FAILED ||
            result == HAPSIM_RUNTIME_ARKUI_ENTRY_MISSING ||
-           result == HAPSIM_RUNTIME_ARKUI_PAGE_FAILED;
+           result == HAPSIM_RUNTIME_ARKUI_PAGE_FAILED ||
+           result == HAPSIM_RUNTIME_FRAME_SINK_OPEN_FAILED ||
+           result == HAPSIM_RUNTIME_FRAME_RASTER_FAILED ||
+           result == HAPSIM_RUNTIME_FRAME_PNG_ENCODE_FAILED;
 }
 
 HapsimRuntimeResult hapsim_runtime_start(const HapsimRuntimeConfig *config)
@@ -281,6 +433,13 @@ HapsimRuntimeResult hapsim_runtime_start(const HapsimRuntimeConfig *config)
     PrintExceptionFn print_ex = (PrintExceptionFn)dlsym(h, SYM_PRINTEX);
     GetAndClearFn clear_ex = (GetAndClearFn)dlsym(h, SYM_CLEAREX);
     DestroyJSVM destroy = (DestroyJSVM)dlsym(h, SYM_DESTROY);
+    /* Only needed when the P5-D1 frame sink is on; resolved independently so
+     * the default path's symbol contract does not change. */
+    DrawSymbols sym;
+    sym.obj_get = (ObjGetFn)dlsym(h, SYM_OBJGET);
+    sym.to_string = (ValueToStringFn)dlsym(h, SYM_TOSTRING);
+    sym.utf8_len = (StrUtf8LenFn)dlsym(h, SYM_UTF8LEN);
+    sym.write_utf8 = (StrWriteUtf8Fn)dlsym(h, SYM_WRITEUTF8);
     if (create == NULL || exec_module == NULL || get_export == NULL ||
         is_function == NULL || string_new == NULL || array_new == NULL ||
         array_set == NULL || call == NULL) {
@@ -459,8 +618,8 @@ HapsimRuntimeResult hapsim_runtime_start(const HapsimRuntimeConfig *config)
                                       ? config->arkui_page_module
                                       : config->main_module;
         result = run_page_entry(vm, get_export, is_function, call, pending,
-                                print_ex, clear_ex, &url_string, page_module,
-                                config->arkui_page_entry);
+                                print_ex, clear_ex, &sym, &url_string,
+                                page_module, config->arkui_page_entry, config);
     }
 
     free(ohm_url);
