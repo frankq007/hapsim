@@ -3739,5 +3739,5 @@ SURFACE → CREATE → SHOW → FRAME-WRITE → DESTROY → PAGE-OK；失败路�
 `WM_OK`”的方法是 **D2 已知偏差**，D2 调用路径不触及（不是“所有未实现
 方法都显式失败”的普遍承诺）。`p5d2.sh` 断言正常路径日志里没有
 `HAPSIM-WM-UNIMPL`；`wm_probe` 直接调 `Hide`/`Resize`，断言打印
-`HAPSIM-WM-UNIMPL method=…` 且返回 `WM_ERROR_DEVICE_NOT_SUPPORT`，把任一
-方法改成返回 `WM_OK` 会红。
+`HAPSIM-WM-UNIMPL method=…` 且返回 `WM_ERROR_DEVICE_NOT_SUPPORT`，把
+`Hide` 或 `Resize` 改成返回 `WM_OK` 会红。

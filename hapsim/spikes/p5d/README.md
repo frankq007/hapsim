@@ -1656,7 +1656,9 @@ $ find /opt -name '*_icd.json'
 ```
 
 **更正（2026-12-24 复核）**：不能把“系统级 `icd.d` 不存在”写成
-“本机无 Vulkan ICD/无软件 GPU”。Android SDK 自带两个软件 ICD：
+“本机无 Vulkan ICD/无软件 GPU”。Android SDK 自带两个不同的软件 ICD
+（SwiftShader、lavapipe），落盘 3 个 json——SwiftShader 在 `gles_angle`
+与 `vulkan` 下各一份（§13.1.8；`find` 输出与本节的 3 个一致）：
 `VK_ICD_FILENAMES=/opt/android-sdk/emulator/lib64/vulkan/vk_swiftshader_icd.json`
 下 `vkCreateInstance` 成功、枚举到 1 个 `SwiftShader Device (Subzero)`；
 `lvp_icd.json` 下枚举到 `llvmpipe (LLVM 21.1.8, 256 bits)`。真正的阻塞是
@@ -1837,8 +1839,10 @@ $ python3 -I tools/image/extract_sysroot.py closure --images "$IMG" \
 硬依赖，会直接破坏“硬门禁只在主 sysroot”的既定口径。另：ACE 从镜像
 `libwm` import 24 个符号，而 D2 本地 `libwm` 只提供其中 4/17 个
 Window/WindowOption 符号（§11.3e），所以 O2/O3 还要么加载真实 `libwm`
-（**全镜像闭包 268 文件/126.1 MB**；§10.2 的 216 so/111.7 MiB 是 p06 内
-解析口径，不是全镜像口径），要么把头文件对齐到 7.0.0.130 再扩本地库。
+（**全镜像闭包 268 条目 = 216 个实体文件 + 52 个符号链接别名，
+126.1 MB**；`closure()` 把符号链接别名和实体一起计入（§13.1.4），所以
+216 是实体数、268 是实体+链接别名；与 §10.2 是同一批文件，§10.2 的
+111.7 MiB 本批未复现），要么把头文件对齐到 7.0.0.130 再扩本地库。
 
 #### 13.1.6 ACE 渲染面是否有可拦截的稳定客户端入口
 
@@ -2045,7 +2049,7 @@ Emulator [-start <name> [-instancePath <path> -imageRoot <path> -bootMode <mode>
 | # | 路线 | 依赖闭包/体积 | 本机能否跑（证据） | 工程量 | 硬门禁/p06 | fail-closed | 退路 |
 |---|---|---|---:|---|---|---|---|
 | O1 | 全真实：p06 + 真 render_service + 软件 GPU | ACE 全镜像闭包 440 文件/284.5 MB（p06 已有 388 实体文件/271.28 MiB（387 `.so` + musl loader））+ RS 222 文件/97.9 MB + 服务/合成 | **不可行**：无可达的软件 GLES（host 软 ICD 在 `/opt/android-sdk`，但镜像 musl 进程加载不了 host glibc GL；dgles 只连 teleport）；p06 无 RS 服务 | 12–24 周（且须先有可用的软件 GLES） | 破坏（p06 硬依赖） | 弱 | O2/O4 |
-| O2 | 真 ACE + 假 RS（本地渲染面） | ACE 全镜像闭包 440 文件/284.5 MB（p06 已有 388 实体文件/271.28 MiB（387 `.so` + musl loader））+ 真 libwm 闭包 268 常规文件/126.1 MB（与 §10.2 同一批文件，只差文件数口径；§10.2 的 111.7 MiB 本批未复现）或窗口头对齐；**仍缺 GLES** | **未证**：SA10 拦截点实测存在；EGL 14 个 import 未解；窗口 ABI 已 SIGSEGV | 15–30+ 周 | 破坏（p06 硬依赖） | 中（我方假 RS 可类型化；ACE 侧静默 null/崩溃） | O4/O5 |
+| O2 | 真 ACE + 假 RS（本地渲染面） | ACE 全镜像闭包 440 文件/284.5 MB（p06 已有 388 实体文件/271.28 MiB（387 `.so` + musl loader））+ 真 libwm 闭包 268 条目（216 实体 + 52 链接别名）/126.1 MB（与 §10.2 同一批文件；§10.2 的 111.7 MiB 本批未复现）或窗口头对齐；**仍缺 GLES** | **未证**：SA10 拦截点实测存在；EGL 14 个 import 未解；窗口 ABI 已 SIGSEGV | 15–30+ 周 | 破坏（p06 硬依赖） | 中（我方假 RS 可类型化；ACE 侧静默 null/崩溃） | O4/O5 |
 | O3 | 真 ACE + 本地 WMS + 真 RS | O2 + WMS（镜像缺，须自建）+ composer/GPU | **不可行**：WMS 全分区缺失 + 无可达软件 GLES | 30–60+ 周 | 破坏（p06 硬依赖） | 弱 | O2/O4 |
 | O4 | 换环境：本机模拟器跑真实 HAP | 产品零新增；用已装 emulator + images + hdc | **已验证（2026-12-24）**：窗口 + llvmpipe 启动 ~60 s，安装/启动/截图/UITree 全通；headless 路径失败（§13.6） | 0.5–1 周（验证） | 不破坏（产品不变） | N/A（外部 oracle） | O5/O2 |
 | O5 | 真机录制 + 本机确定性回放 | 录制 fixture（体积待测）；回放复用 `native/framesink` | 回放可行（p06 spike 已证）；录制依赖 O4 | 3–6 周 | 保持（主 sysroot；无 p06 运行时依赖） | 强（确定性 + 类型化） | O4/O2 |
@@ -2087,10 +2091,11 @@ Emulator [-start <name> [-instancePath <path> -imageRoot <path> -bootMode <mode>
      `libEGL_impl.so`，p06 没有该实现，镜像唯一实现是 teleport-only 的
      `libdgles`。假 RS 不会消掉这条依赖，**未证明**有绕开 EGL 的首帧路径。
   2. **窗口**：D2 本地 `Window` 传给镜像 ACE 已实测 SIGSEGV（slot 108 vs 88）；
-     要么加载真实 `libwm`（closure 的 268 条**全是常规文件**，合计
-     126,079,465 B = 120.24 MiB = 126.1 MB；与 §10.2 是同一批文件，只差
-     文件数口径（216）；§10.2 的 111.7 MiB 本批未复现，保留在 §10.2、本批
-     不回归），要么把窗口头固定到
+     要么加载真实 `libwm`（closure 的 268 条 = 216 个实体文件 + 52 个符号
+     链接别名；实体 126,077,512 B = 120.2385 MiB，工具对链接计目标字符串
+     长度共 1,953 B，合计 126,079,465 B = 120.24 MiB = 126.1 MB；216 是
+     实体数、268 是实体+链接别名，与 §10.2 是同一批文件；§10.2 的
+     111.7 MiB 本批未复现，保留在 §10.2、本批不回归），要么把窗口头固定到
      7.0.0.130 并扩本地库到 ACE 需要的 24 个符号。
   3. **页面运行时**：镜像 ACE 面向 static ArkTS/etsstdlib，与 D0 的 1.1
      JSNApi + 手写 facade 不是一条链；要用真实页面还得先解决页面输入。
@@ -2128,18 +2133,19 @@ Emulator [-start <name> [-instancePath <path> -imageRoot <path> -bootMode <mode>
   images（7.0.0.130/api 26/x86_64）+ hdc 3.2.0f。
 - **真实组件**：完整 HarmonyOS 栈由模拟器提供（ACE/render_service/WMS/
   composer/GPU 全部在 guest 内），不需要 p06，也不需要本仓实现任何图形件。
-- **本机能否跑**：工具可运行、`/dev/kvm` 可用、CLI 支持 `-noWindow`/
-  `-streamOutput`/`-screenshot`；但 host 无 Vulkan ICD、无 `/dev/dri`，
-  guest GPU 经 emulator 的 express-gpu 透传，**启动未验证**（按约束未启动
-  VM）。可行/阻塞点见 §13.1.8。
-- **工程量**：0.5–1 周做“启动 + `hdc install` + `aa start` + 截图”验证；
-  若 host GPU 路径阻塞，1–3 周迁移到有 Vulkan/GPU 的 Windows/macOS DevEco
-  环境。
+- **本机能否跑（2026-12-24 已验证，§13.6）**：工具可运行、`/dev/kvm` 可用、
+  CLI 支持 `-noWindow`/`-streamOutput`/`-screenshot`。**窗口 + 强制 Mesa
+  llvmpipe 可跑，headless（`-noWindow`）不可行**；host 无系统级 Vulkan ICD
+  （`/usr/share/vulkan/icd.d` 等不存在），`/opt/android-sdk` 有软件 ICD，但
+  镜像 musl 进程加载不了 host glibc 的 GL；无 `/dev/dri`。guest GPU 经
+  emulator 的 express-gpu 透传。可行/阻塞点见 §13.1.3 与 §13.1.8。
+- **工程量**：验证已完成并在 0.5–1 周内；若迁移到 Windows/macOS DevEco
+  另估。
 - **门禁/口径**：不影响产品门禁；`appStarted=false` 与 D0–D2 契约不变。
 - **fail-closed**：N/A（外部环境）；对 hapsim 是“只读 oracle”。
 - **退路**：O5（把 O4 的产物固化成 fixture）/ O2。
-- **owner 能看懂的代价**：本机**可能**能起（未验证）；0.5–1 周验证；没有
-  桩（跑的是真系统）；验收能看到真 HAP 的真像素与真 UITree，但**不是
+- **owner 能看懂的代价**：本机已验证能起（窗口 + llvmpipe；headless 不行）；
+  没有桩（跑的是真系统）；验收能看到真 HAP 的真像素与真 UITree，但**不是
   hapsim 产出的**——它是另一套环境。
 
 #### O5 真机录制 + 本机确定性回放（证据支持的补充路线）

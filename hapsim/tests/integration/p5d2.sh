@@ -424,6 +424,12 @@ grep -q 'reason=wm-create-failed' "$tmp/wm-nolib.log" \
 if grep -q 'HAPSIM-FRAME-WRITE\|HAPSIM-ARKUI-PAGE-OK' "$tmp/wm-nolib.log"; then
     fail "a missing shim still reported success (silent fallback to D1?)"
 fi
+# A wm-* failure stays typed as wm-*; it must not also print the D1
+# HAPSIM-FRAME-FAIL.  (page_draw_list/raster failures happen before the wm
+# fork and are outside this check.)
+frame_fail=$(grep -c 'HAPSIM-FRAME-FAIL' "$tmp/wm-nolib.log" || true)
+[ "$frame_fail" -eq 0 ] \
+    || fail "the wm-create failure emitted HAPSIM-FRAME-FAIL ($frame_fail times)"
 
 echo "== typed failure: wm-show-failed (the sink refuses an existing file)"
 fail_frame=$tmp/data/run/p5d2-wmfail/frame.rgba
@@ -440,6 +446,11 @@ grep -q 'reason=wm-show-failed' "$tmp/wm-showfail.log" \
 if grep -q 'HAPSIM-FRAME-WRITE\|HAPSIM-ARKUI-PAGE-OK' "$tmp/wm-showfail.log"; then
     fail "a failed Show still reported success"
 fi
+# Same contract as wm-create-failed: the typed wm-show-failed line replaces,
+# never accompanies, a D1 HAPSIM-FRAME-FAIL.
+frame_fail=$(grep -c 'HAPSIM-FRAME-FAIL' "$tmp/wm-showfail.log" || true)
+[ "$frame_fail" -eq 0 ] \
+    || fail "the wm-show failure emitted HAPSIM-FRAME-FAIL ($frame_fail times)"
 # A failed Show still destroys the window (no leak).
 wm_line "$tmp/wm-showfail.log" DESTROY >/dev/null
 
