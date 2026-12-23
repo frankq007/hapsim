@@ -1964,7 +1964,8 @@ Emulator [-start <name> [-instancePath <path> -imageRoot <path> -bootMode <mode>
 （`system.img` 3.5G ext2 等，`docs/RUNTIME-FROM-IMAGE.md` §3）。
 
 注意：**实例目录里没有 `phone7.ini`**；同名文件在上一级
-`~/.Huawei/Emulator/deployed/phone7.ini`，内容只有一行 `path=…/phone7`。
+`~/.Huawei/Emulator/deployed/phone7.ini`，内容是两行：`hvd.ini.encoding=UTF-8`
+与 `path=/home/frankq/.Huawei/Emulator/deployed/phone7`。
 `isRunning=false` 取自 `-list -details` 的 JSON 字段（上面精简输出里写作
 `running false`；原始键名是 `isRunning`），不是来自实例目录里的 ini。
 
