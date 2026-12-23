@@ -7,8 +7,11 @@
 实例/param 沙箱、能 `dlopen` 镜像 ArkVM 并调用 `com.hapsim.Bootstrap.main(args)` 的 engine。
 bootstrap 注册表共 53 项：**2 个手写 SA**（`ability_manager`=180、
 `bundle_manager`=401）加 **51 个空壳 stub**。手写 SA 是
-semantic/registry-local、不是 wire-compatible，真实 framework 要等 P5 的
-native shim；stub 只实现 `queryInterface` 与返回 UNIMPL 的 `call`。
+semantic/registry-local、不是 wire-compatible；P5 的 native shim 提供
+framework 侧的本地 `ISystemAbilityManager` 与按 id 注册的 stub（P5-C 起
+`GetSystemAbilityManager` 返回本地代理，不再是 NULL），但服务实现仍是
+stub，真实 wire/服务逻辑未实现。stub 只实现 `queryInterface` 与返回
+UNIMPL 的 `call`。
 **P4-A 的 HAP 预检**（ZIP/central directory/DEFLATE + `module.json`/
 `config.json` 元数据校验）与 **P4-B 的安装 + bootstrap 入口**已实现：
 真实的 `run <bundle> --hap FILE` 先零写预检，再在实例锁内把 HAP 原子安装到
@@ -66,10 +69,10 @@ tools/                                  tools/
 | [crates/hapsim-launch/](crates/hapsim-launch/) | `launcher.conf` 生成与原子写入 |
 | [native/engine/](native/engine/) | engine：conf/argv、实例目录、flock 锁、`control.sock` bind、param 灌入、Bootstrap argv 构造与结果映射 |
 | [native/runtime-shim/](native/runtime-shim/) | 唯一接触 ArkVM JSNApi ABI 的层：模块记录实例化、导出查找、可调用性检查、以单个 `string[]` 调用 `main`；缺 `HasPendingException` 时降级 |
-| [native/shims/](native/shims/) | P5-A/P5-B：`libsamgr_proxy.z.so`/`libipc_single.z.so` 同 SONAME shim、`nm -D` 符号面、可移植语义核心（parcel/句柄/fd/分发/注册表/身份/trace）、生成 trap 与三个镜像探针 |
+| [native/shims/](native/shims/) | P5-A/P5-B/P5-C：`libsamgr_proxy.z.so`/`libipc_single.z.so` 同 SONAME shim、`nm -D` 符号面、可移植语义核心（parcel/句柄/fd/分发/注册表/身份/trace）、本地 ISystemAbilityManager 代理与 SA stub 注册、生成 trap 与四个镜像探针 |
 | [tests/integration/p1.sh](tests/integration/p1.sh) | P1/P2 验收：config-only、dry-run、engine exec、实例/param、`--fresh`/`--timeout`、instances/path |
 | [tests/integration/p3.sh](tests/integration/p3.sh) | P3 验收：镜像 ArkVM 执行 bootstrap，逐个查询 53 个注册项，断言 2 个手写 SA 与 stub 划分（`window_manager` 同时断言 `id=9000` 和 `name`） |
-| [tests/integration/p5.sh](tests/integration/p5.sh) | P5-A/P5-B 验收：真实镜像下 shim 前置注入与顺序、P3 bootstrap、eager binding、PreConnect 拦截、off 回退、防自递归、parcel/句柄/fd/分发/注册表/身份/trace、坏真实库 fail-closed 与 engine 映射 |
+| [tests/integration/p5.sh](tests/integration/p5.sh) | P5-A/P5-B/P5-C 验收：真实镜像下 shim 前置注入与顺序、P3 bootstrap、eager binding、PreConnect 拦截、framework 经镜像 vtable 调用本地代理（B2）、SA 注册/引用计数/注销/broker -38、off 回退、防自递归、parcel/句柄/fd/分发/注册表/身份/trace、坏真实库 fail-closed 与 engine 映射 |
 | [tests/integration/run-all.sh](tests/integration/run-all.sh) | P1–P3 一条命令全跑：cargo test、engine selftest、bootstrap selftest（缺 node 则 exit 2）、P1/P2、P3；缺镜像 sysroot 时 P3 不运行，打印 `HAPSIM-P1-P3-SKIPPED` 并以 exit 2 结束（显式 `HAPSIM_ALLOW_P3_SKIP=1` 时 exit 0；两种情况都不打印 OK，见下） |
 | [arkts/bootstrap/](arkts/bootstrap/) | `bootstrap.js`/`selftest.js` 与 `hapsim-bootstrap.abc`：ES module 导出 `main(args)`；SamgrHost + 53 个注册项（2 个手写 SA + 51 个空壳） |
 | [spikes/p0/](spikes/p0/) | P0/P0.5 演示：执行 `.abc`；`hap_host` 按 `@bundle:` 记录执行 HAP 的 `ets/modules.abc` |
@@ -106,7 +109,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 | HAP 预检（P4-A）：`zip` crate（central directory + DEFLATE），取 `module.json`/`config.json`，`hap_meta::validate_metadata` 已接线；同时提取 `app.versionName`/`versionCode` 与 abilities 列表（不改变既有文本/JSON 字段） | 已实现；预检本身不安装、不写 data root、不 exec、不校验签名 | `cargo test`（`hapsim-hap` 单测）+ `p4.sh`（32 个 fixture：两种压缩、FA/stage、缺条目、坏元数据、zip-slip/绝对路径/符号链接、空名/NUL/反斜杠/盘符、EOCD 少报条目、cd_size 缩短隐藏条目、前置字节（相对 cd_offset）、条目数超限、实际遍历超 4 MiB 而 cd_size 谎报、超大/zip-bomb/声明总量超限、非 ZIP、加密、bundle 不一致，以及 P4-B 的 installable-v1/v2、version-missing/version-invalid） |
 | HAP 安装（P4-B 第 1 轮）：真实 `run --hap` 在实例锁内预检 → 安装 → 写 launcher.conf → exec；`<data-root>/data/bundles/<bundle>/<version>/` 含解压树 + `bundle.json`（0600）+ `base.hap`（0600）；同版本重装幂等、不同版本共存；失败时回滚，正常成功与本机可复现的失败都不留 `.tmp-*`/`.old-*`；若新版本已激活但删除上一版本树失败，返回 `install-atomic`、错误文本给出残留 `.old-*` 路径，新版本保持 active 且不打印 `HAPSIM-BUNDLE-INSTALLED`；锁被占用时 `install-locked` | 已实现；P4-B 第 2 轮的 bootstrap 入口已接线（见上行）；AppRunner、签名校验仍未实现 | `cargo test`（`hapsim-install` 单测：树/权限/manifest/SHA-256/幂等/共存/失败原子性）+ `p4.sh`（安装树/0600/0700/bundle.json 字段/base.hap 摘要/engine 标记、--json 单文档、幂等、共存、install-locked、版本拒绝零写、0555 失败后旧版本完好；root 跳过打印 `HAPSIM-P4B-ATOMIC-SKIPPED reason=root`） |
 | AbilityRuntime / ArkUI / 首帧 / dump-views / 输入 | 未实现（P5–P8）；只有 P0.6 的离屏绘制 spike 证据 | `spikes/p06/` |
-| native `libsamgr_proxy` / `libipc_single` 同 SONAME shim | **P5-B 语义已实现**（2026-12-23）：纯 buffer 的 MessageParcel 方法透明转发真实库（Append 同时合并本地句柄表）；remote object/fd/Ashmem 用本地世代句柄表（不伪造内核对象）；`IPCObjectStub` 分发返回受控负 errno；BrokerRegistration 转发真实注册表、仅成功时记本地索引且 Unregister 删除；身份 token 稳定可复现；`CheckInputSysAbilityId` 按真实范围；`GetSystemAbilityManager` 仍返回 NULL 并打日志（类型安全代理留 P5-C）；未列出的导出不提供 | `tests/integration/p5.sh`（A/B/A2–A4/C/D/E1–E2 保持绿，新增 G/H1–H3/I/I2/I4/J/J2–J7：真实镜像下的 parcel/句柄/fd/Append/分发/身份/SA 边界、trace 三态与 0600、坏真实库状态写入与 0600、不可写/写失败通道硬退出 3（`RLIMIT_FSIZE=0`+忽略 `SIGXFSZ` 时文件保持空）、同进程 engine→`reason=symbols`/exit 3、同实例/`--fresh` 重跑成功、engine 读坏状态 fail-closed） |
+| native `libsamgr_proxy` / `libipc_single` 同 SONAME shim | **P5-B 语义 + P5-C framework 路径已实现**（2026-12-23）：纯 buffer 的 MessageParcel 方法透明转发真实库（Append 同时合并本地句柄表）；remote object/fd/Ashmem 用本地世代句柄表（不伪造内核对象）；`IPCObjectStub` 分发返回受控负 errno；BrokerRegistration 转发真实注册表、仅成功时记本地索引且 Unregister 删除；身份 token 稳定可复现；`CheckInputSysAbilityId` 按真实范围；**P5-C**：`GetSystemAbilityManager` 返回本地 ISystemAbilityManager sptr（43 个镜像顺序虚函数），默认注册 180/401 本地 stub，Get/Check 返回真实 sptr、未注册 NULL、注销生效，broker 对本地 stub 返回类型化 -38；stub 仍非完整 IRemoteObject；未列出的导出不提供 | `tests/integration/p5.sh`（A/B/A2–A4/C/D/E1–E2 保持绿，G/H1–H3/I/I2/I4/J/J2–J7 覆盖 P5-B，新增 **B2**：`p5c_probe` 经镜像 vtable 走本地代理/注册/引用计数/注销/broker -38；B 追加 PreConnect 到达 401 stub；宿主 `native/shims/tests/run.sh` 198 checks） |
 | CLI 并发拒绝 | 已实现：写 conf 前用非阻塞 `flock` 探测并持有 `.lock` 整个写路径（不看 `control.sock`）；`--fresh` 的删除在 engine 持锁后执行，`p1.sh` 用外部 `flock` 验证不会删除活实例的数据 | 见下 |
 | `--desktop-notifications`、`--deny-permissions` 等其余列出的选项 | 未接受（unknown option → exit 2） | — |
 
@@ -756,20 +759,23 @@ fallback** 真正生效（launch 用它作基底再前置 shim）；调用方已
 只前置、不重排（非 UTF-8 分量按原字节保留）。其余 env 条目与顺序策略
 仍开放（见 DESIGN §18.2 第 3 项）。
 
-### P5-A/P5-B native shim（2026-12-23）
+### P5-A/P5-B/P5-C native shim（2026-12-23）
 
 代码在 [native/shims/](native/shims/)：两个同 SONAME shim
 （`libsamgr_proxy.z.so` / `libipc_single.z.so`）、符号面清单
 （`surface/*.syms`，由镜像闭包的 `nm -D` 求出）、可移植语义核心
-（`semantics.c/h`，libc+pthread，可宿主机单测）、生成的通用 trap，以及
-三个镜像探针（`p5_probe`、`resolve_probe`、`p5b_probe`）。
+（`semantics.c/h`，libc+pthread，可宿主机单测）、本地 SA 代理
+（`local_sa.cpp`，SDK clang++）、生成的通用 trap，以及四个镜像探针
+（`p5_probe`、`resolve_probe`、`p5b_probe`、`p5c_probe`）。
 
 - **注入**由 launch 完成，engine 只读环境并打印生效顺序；shim 目录按 pack
   层 + engine ABI 解析，只进入这一次 spawn 的 envp。
 - **三类入口**（完整表见 `surface/*_coverage.md`）：ipc 104 个导出中
   42 个是手写语义（`forward` 透明转发真实库 / `local` 本地语义 / 受控
   结果），其余 62 个是通用 trap（记录 HIT 后返回 0）；samgr 8 个导出中
-  7 个手写（`GetSystemAbilityManager` 是受控 NULL + 日志）。
+  7 个手写。P5-C 起 `GetSystemAbilityManager` 返回本地代理 sptr（不再是
+  NULL），`GetSystemAbility/CheckSystemAbility/RemoveSystemAbility/
+  ListSystemAbilities` 由该代理实现，其余 39 个虚函数返回类型化 -38。
 - **P5-B 语义**：
   - MessageParcel 的纯 buffer 方法（ctor/dtor/Append/Read|WriteRawData/
     raw size/interface token）转发给真实库（`libutils.z.so` 的 Parcel 仍是
@@ -804,8 +810,44 @@ fallback** 真正生效（launch 用它作基底再前置 shim）；调用方已
     `HAPSIM-SHIM-BROKER-REGISTER name=... index=N result=N count=N`。
   - 身份：pid/uid 取真实值；token 是固定规则
     `0x48415053_00000000 | uid`（高 32 位 "HAPS" 标记），可复现、非随机。
-  - SA 注册表/分发在 shim 内（目前只有测试探针通过导出的
-    `hapsim_sa_register` 注册；生产侧的 SA 由 P5-C AbilityHost 提供）。
+  - SA 注册表/分发在 shim 内；除了测试探针通过导出的
+    `hapsim_sa_register` 注册，P5-C 的本地管理器在首次使用时惰性注册
+    `180 ability_manager` 与 `401 bundle_manager`（`HAPSIM-SHIM-SA-DEFAULT`）。
+- **P5-C framework 路径**（`local_sa.cpp` + `samgr_proxy.c` +
+  `ipc_single.c`）：
+  - `SystemAbilityManagerClient::GetSystemAbilityManager` 把本地
+    `ISystemAbilityManager` 的 sptr 写进 sret（进程永久引用 + 调用者引用），
+    日志 `HAPSIM-SHIM-SA-MANAGER result=local object=...`；工厂缺失时仍
+    返回 NULL（`reason=local-factory-missing`），不伪造。
+  - 本地管理器按镜像 `_ZTVN4OHOS25SystemAbilityManagerProxyE` 的 43 个
+    虚函数顺序手写（源码头文件顺序与镜像不同）；sptr 返回走一指针 sret，
+    vector 返回是清零的 24 字节 POD。工程只借用 `IRemoteBroker`/`RefBase`
+    声明，无 `std::__n1` 引用，链接时 `-nostdlib++` 并显式 NEEDED
+    `libutils.z.so`（真实 RefBase，和真实 `libipc_single` 一样）。
+  - 每个注册 id 一个本地 stub：派生 `virtual Parcelable, virtual RefBase`
+    以复现 `IRemoteObject` 的双虚基 vtable 头（镜像内联 sptr 用
+    `vptr[-0x20]` 求 RefBase；管理器单虚基用 `-0x18`）。用
+    `IRemoteBroker` 冒充会让 `RefBase::IncStrongRef` 读到垃圾偏移并
+    SIGSEGV——`p5c_probe` 的 `refs=1->2->3`/释放回 1 锁住这条边界。
+    每个 stub 持一次永久强引用，同一 id 多次 Get 返回同一对象。
+  - 注册：重复 id 返回 `-17` 且不替换旧 stub；注销成功 0、未知 `-2`，
+    计数减一，之后 Get 回到 NULL；默认 stub 生命周期是进程级。按 id 分发
+    （`hapsim_sa_dispatch_id`）与 P5-B 按 stub 分发使用相同的
+    `-22/-2/-38` 校验和返回值规则。
+  - `BrokerRegistration::NewInstance` 遇到本地 stub 时返回类型化空 sptr
+    并记 `HAPSIM-SHIM-BROKER new-instance result=none
+    reason=local-stub-unsupported rc=-38`：不复制真实 libc++ `__h`
+    `std::function` creator，也不让镜像把非完整 `IRemoteObject` 包成代理；
+    其它对象仍透明转发。
+  - `BundleMgrHelper::PreConnect` 因此走到 `GetSystemAbility(401)` 拿到
+    stub、再被 broker guard 挡下（`p5.sh` B 断言），framework 不再只是
+    “服务不可用”分支。
+- **AbilityHost 最小骨架**：`arkts/bootstrap/bootstrap.js` 内的
+  `AbilityHost` 提供 init/register/launch/destroy 与
+  `HAPSIM-ABILITY-HOST/CREATE/DESTROY/FAIL` 事件；失败原因
+  `missing-ability|unregistered|callback-throw|missing-callback|
+  not-created|duplicate-ability`。只有生命周期：无 HAP/abc、无 ArkUI/
+  窗口/首帧，AppRunner 仍不存在；所有事件 `appStarted=false`。
 - **`--trace-sa[=SPEC]`**（DESIGN §7.5.3）：`off`（默认）/`all`/`saId=N`/
   文件路径；`saId=` 的值在 `=` 与空格两种写法下统一校验（仅数字、非空、
   ≤ 0xFFFFFFFF），非法值是 usage error。命中的分发写一行
@@ -825,13 +867,17 @@ fallback** 真正生效（launch 用它作基底再前置 shim）；调用方已
 - **跑法**：`tests/integration/p5.sh`（需要 `.work/sysroot` 与
   `.work/sysroot-p06`；后者缺失时会尝试用 `tools/image` 从镜像重建，
   失败则 exit 2，不假绿）。它有意独立于 `run-all.sh`（后者只跑
-  P1–P3），因为 P5 需要 P0.6 闭包。
+  P1–P3），因为 P5 需要 P0.6 闭包。宿主语义测试
+  `native/shims/tests/run.sh` 现为 198 checks（含 P5-C 的注销/按 id
+  分发）；镜像侧新增 B2（`p5c_probe`，31 checks）。
 
 限制（诚实边界）：没有真实 IPC wire、没有 binder 线程/事务、没有
-DBinder、没有 `OnRemoteDump`；死亡/刷新 recipient 只是 trap；
-`GetSystemAbilityManager` 仍返回 NULL（类型安全的本地代理需要真实
-C++ vtable/RefBase 对象，留 P5-C）；`BrokerRegistration::Register` 的
-真实 `std::function` 只转发不复制；句柄表是进程内表，不跨进程。
+DBinder、没有 `OnRemoteDump`；死亡/刷新 recipient 只是 trap；本地 stub
+只有 RefBase/身份形状，**不是完整 `IRemoteObject`**（对它的虚调用是错的；
+broker guard 挡住现实路径，但没有通用防线）；180/401 仍是 stub，没有真实
+服务实现，分发只会到类型化 `-38`；没有 AppRunner/HAP 加载/窗口/ArkUI
+首帧，`appStarted` 仍为 false（独立裁决点）；`BrokerRegistration::Register`
+的真实 `std::function` 只转发不复制；句柄表是进程内表，不跨进程。
 未列在 `surface/*.syms` 里的真实导出（samgr 175 个、ipc 597 个）
 **不提供**——将来闭包引用到它们会在加载期缺符号。全局
 `LD_LIBRARY_PATH` 会影响 engine 进程内每一次 `dlopen`，只是同 SONAME

@@ -12,17 +12,31 @@
  *     and stores a libc++ `std::u16string`, and this TU is compiled with the
  *     SDK libc++ (`std::__n1`) while the image uses `std::__h`.
  *
- * The class below therefore derives only from `OHOS::IRemoteBroker` (which
- * supplies a real RefBase with a virtual base, matching the image's
- * `vptr[-0x18] == offset(RefBase)` convention) and declares the image's 43
- * ISystemAbilityManager virtuals in the exact order read from
+ * The manager class below therefore derives only from `OHOS::IRemoteBroker`
+ * (which supplies a real RefBase with a single virtual base, matching the
+ * image's `vptr[-0x18] == offset(RefBase)` convention) and declares the
+ * image's 43 ISystemAbilityManager virtuals in the exact order read from
  * `_ZTVN4OHOS25SystemAbilityManagerProxyE` (GetSystemAbility at vptr+0x20,
  * CheckSystemAbility at +0x28, SetSamgrIpcPrior last).  The method names in
  * this TU are irrelevant to dispatch; the slot order is what matters.
  *
+ * The local SA stubs travel as `sptr<IRemoteObject>`, so their vtable header
+ * must use IRemoteObject's two-virtual-base shape (`virtual Parcelable,
+ * virtual RefBase`): the image's inline sptr code converts
+ * IRemoteObject* -> RefBase* through `vptr[-0x20]`, not `-0x18`.  LocalStub
+ * therefore derives from those two virtual bases directly (Parcelable is a
+ * type-only dependency; its `Marshalling` override is never called) and the
+ * compiler writes both vbase offsets.  Deriving `IRemoteObject` itself is not
+ * possible: its constructor and `descriptor_` member are libc++-typed
+ * (`std::__h` in the image, `std::__n1` here).  The stub does not implement
+ * IRemoteObject's virtual slots; the broker guard refuses to wrap it, so the
+ * framework never dispatches one (still-missing item).
+ *
  * Type notes:
- *   - `sptr<T>` returns use the real one-pointer sret ABI; the object's
- *     vptr[-0x18] gives the RefBase subobject the caller retains/releases.
+ *   - `sptr<T>` returns use the real one-pointer sret ABI; the vtable's
+ *     vbase-offset slot gives the RefBase subobject the caller
+ *     retains/releases (-0x20 for the IRemoteObject-shaped stub, -0x18 for
+ *     the IRemoteBroker-shaped manager).
  *   - `std::vector` returns are declared as a 24-byte POD and zeroed: an
  *     all-zero libc++ vector is a valid empty vector, and this avoids pulling
  *     `std::__n1` symbols (which the image does not export).
@@ -38,6 +52,7 @@
  */
 #include "iremote_broker.h"
 #include "iremote_object.h"
+#include "parcel.h"
 #include <refbase.h>
 
 #include <new>
@@ -50,6 +65,7 @@
 extern "C" {
 #include "semantics.h"
 #include "shim_common.h"
+int hapsim_local_is_stub(const void *object);
 }
 
 class LocalStub;
@@ -72,13 +88,15 @@ StubSlot g_stubs[kMaxStubs];
 pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 
 /* Read the offset of the virtual RefBase subobject from the object's vtable.
- * This is exactly what the image's inlined sptr code does (`add -0x18`). */
-OHOS::RefBase *refbase_of(void *object)
+ * This mirrors the image's inlined sptr code: `-0x18` for a single-virtual-base
+ * class (IRemoteBroker) and `-0x20` for IRemoteObject's two-base shape. */
+OHOS::RefBase *refbase_of(void *object, bool remote_object)
 {
     if (object == nullptr)
         return nullptr;
     void *vptr = *reinterpret_cast<void **>(object);
-    intptr_t offset = *reinterpret_cast<intptr_t *>(static_cast<char *>(vptr) - 0x18);
+    intptr_t offset = *reinterpret_cast<intptr_t *>(
+        static_cast<char *>(vptr) - (remote_object ? 0x20 : 0x18));
     return reinterpret_cast<OHOS::RefBase *>(static_cast<char *>(object) + offset);
 }
 
@@ -95,16 +113,26 @@ void logf(const char *fmt, ...)
 
 } // namespace
 
-/* A per-SA local stub.  It is an IRemoteBroker so it has a real RefBase, but
- * it is handed to the framework as IRemoteObject* for identity/refcount only.
- * Dispatch goes through the local SA registry by id, so the object identity
- * and the registered stub pointer need not be the same. */
-class LocalStub : public OHOS::IRemoteBroker {
+/* A per-SA local stub.  It is handed to the framework as `sptr<IRemoteObject>`,
+ * so it uses IRemoteObject's two-virtual-base vtable header: Parcelable and
+ * RefBase.  That is what makes the image's inline
+ * `IRemoteObject* -> RefBase*` conversion (vptr[-0x20]) land on the real
+ * RefBase, so its sptr retains/releases are counted on this object rather than
+ * on unmapped memory.  Parcelable is otherwise unused (Marshalling returns
+ * false and is never called); the virtual slots are not IRemoteObject's and a
+ * dispatch into them would be wrong, which is why the broker guard refuses to
+ * wrap this object in a real proxy.  Dispatch goes through the local SA
+ * registry by id, so identity and dispatch need not share a vtable. */
+class LocalStub : public virtual OHOS::Parcelable, public virtual OHOS::RefBase {
 public:
     explicit LocalStub(uint32_t id) : id_(id) {}
     ~LocalStub() override = default;
 
-    OHOS::sptr<OHOS::IRemoteObject> AsObject() override { return nullptr; }
+    bool Marshalling(OHOS::Parcel &parcel) const override
+    {
+        (void)parcel;
+        return false;
+    }
 
     int Dispatch(uint32_t code, void *data, void *reply, void *option)
     {
@@ -193,7 +221,7 @@ LocalStub *ensure_stub_locked(uint32_t id)
         stub = new LocalStub(id);
         /* One permanent strong reference: identity must survive every caller
          * releasing its sptr.  `stub` is the stable owner token. */
-        refbase_of(stub)->IncStrongRef(stub);
+        refbase_of(stub, true)->IncStrongRef(stub);
         g_stubs[i].id = id;
         g_stubs[i].stub = stub;
         g_stubs[i].used = true;
@@ -229,8 +257,8 @@ OHOS::sptr<OHOS::IRemoteObject> make_sptr(LocalStub *stub)
     if (stub == nullptr)
         return nullptr;
     /* The framework stores this pointer in sptr<IRemoteObject> and retains /
-     * releases it through vptr[-0x18]; the object is not a full
-     * IRemoteObject implementation yet. */
+     * releases it through the IRemoteObject vbase slot (vptr[-0x20]); the
+     * object is not a full IRemoteObject implementation yet. */
     return OHOS::sptr<OHOS::IRemoteObject>(reinterpret_cast<OHOS::IRemoteObject *>(stub));
 }
 
@@ -363,7 +391,7 @@ void hapsim_local_manager_sptr(void *sret)
     register_defaults_locked();
     if (g_manager == nullptr) {
         g_manager = new LocalSAM();
-        refbase_of(g_manager)->IncStrongRef(g_manager);
+        refbase_of(g_manager, false)->IncStrongRef(g_manager);
     }
     LocalSAM *manager = g_manager;
     pthread_mutex_unlock(&g_mu);
@@ -405,7 +433,7 @@ int hapsim_local_release_sptr(void *sret)
     void *object = *reinterpret_cast<void **>(sret);
     if (object == nullptr)
         return HAPSIM_IPC_OK;
-    OHOS::RefBase *refs = refbase_of(object);
+    OHOS::RefBase *refs = refbase_of(object, hapsim_local_is_stub(object) != 0);
     if (refs == nullptr)
         return HAPSIM_IPC_ERR_INVALID_HANDLE;
     refs->DecStrongRef(sret);

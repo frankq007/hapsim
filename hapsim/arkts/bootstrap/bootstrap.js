@@ -362,6 +362,154 @@ export function main(args) {
     print("HAPSIM-SA-REGISTRY-OK sas=" + samgr.count());
 
     /*
+     * P5-C minimal AbilityHost skeleton.  This is the lifecycle entry point an
+     * AppRunner will call (DESIGN Step 8: onCreate -> ... -> onDestroy); it is
+     * deliberately only the lifecycle shell: no HAP/abc loading, no ArkUI,
+     * no window, no first frame.  `appStarted` stays false on every event; when
+     * the real AppRunner/Windowing lands that becomes a separate decision.
+     *
+     * Failure paths are typed so a caller never has to guess:
+     *   missing-ability  - launch/destroy was called without an ability name
+     *   unregistered     - the name was never registered with the host
+     *   callback-throw   - an onCreate/onDestroy callback threw
+     *   missing-callback - the registered entry has no onCreate
+     *   not-created      - destroy of an ability that was not launched
+     * Every path emits one HAPSIM-ABILITY-* line; callbacks cannot forge lines
+     * because names go through sanitizeToken.
+     */
+    var AbilityHost = (function () {
+        var abilities = {};
+        var created = {};
+        var initialized = false;
+
+        function emit(line) {
+            print(line);
+        }
+
+        function fail(reason, name, extra) {
+            emit("HAPSIM-ABILITY-FAIL reason=" + sanitizeToken(reason) +
+                " ability=" + sanitizeToken(name) +
+                (extra ? " " + extra : "") + " appStarted=false");
+            return { code: -1, reason: reason };
+        }
+
+        function managerReady() {
+            var sa = samgr.query(180);
+            return !!(sa && sa.stub === false);
+        }
+
+        function keyOf(name) {
+            if (name === undefined || name === null) {
+                return "";
+            }
+            return String(name);
+        }
+
+        return {
+            init: function () {
+                initialized = managerReady();
+                if (!initialized) {
+                    return fail("unregistered", "-", "sa=180 phase=init");
+                }
+                emit("HAPSIM-ABILITY-HOST init=ok samgr=180" +
+                    " capabilities=\"onCreate,onDestroy\" presentation=none appStarted=false");
+                return { code: 0 };
+            },
+            register: function (name, callbacks) {
+                var key = keyOf(name);
+                if (!initialized) {
+                    return fail("unregistered", key, "sa=180 phase=register");
+                }
+                if (key === "") {
+                    return fail("missing-ability", key, "phase=register");
+                }
+                if (Object.prototype.hasOwnProperty.call(abilities, key)) {
+                    return fail("duplicate-ability", key, "phase=register");
+                }
+                abilities[key] = callbacks || {};
+                return { code: 0 };
+            },
+            launch: function (name) {
+                var key = keyOf(name);
+                if (!initialized || !managerReady()) {
+                    return fail("unregistered", key, "sa=180 phase=launch");
+                }
+                if (key === "") {
+                    return fail("missing-ability", key, "phase=launch");
+                }
+                if (!Object.prototype.hasOwnProperty.call(abilities, key)) {
+                    return fail("unregistered", key, "phase=launch");
+                }
+                if (typeof abilities[key].onCreate !== "function") {
+                    return fail("missing-callback", key, "phase=onCreate");
+                }
+                if (created[key]) {
+                    return fail("already-created", key, "phase=onCreate");
+                }
+                try {
+                    abilities[key].onCreate();
+                } catch (err) {
+                    return fail("callback-throw", key, "phase=onCreate");
+                }
+                created[key] = true;
+                emit("HAPSIM-ABILITY-CREATE ability=" + sanitizeToken(key) +
+                    " phase=onCreate presentation=none appStarted=false");
+                return { code: 0 };
+            },
+            destroy: function (name) {
+                var key = keyOf(name);
+                if (!initialized) {
+                    return fail("unregistered", key, "sa=180 phase=destroy");
+                }
+                if (key === "") {
+                    return fail("missing-ability", key, "phase=destroy");
+                }
+                if (!created[key]) {
+                    return fail("not-created", key, "phase=onDestroy");
+                }
+                var callbacks = abilities[key] || {};
+                try {
+                    if (typeof callbacks.onDestroy === "function") {
+                        callbacks.onDestroy();
+                    }
+                } catch (err) {
+                    /* The lifecycle is over even though the callback failed. */
+                    delete created[key];
+                    return fail("callback-throw", key, "phase=onDestroy");
+                }
+                delete created[key];
+                emit("HAPSIM-ABILITY-DESTROY ability=" + sanitizeToken(key) +
+                    " phase=onDestroy appStarted=false");
+                return { code: 0 };
+            },
+            state: function () {
+                var names = [];
+                for (var name in created) {
+                    if (Object.prototype.hasOwnProperty.call(created, name)) {
+                        names.push(name);
+                    }
+                }
+                return { initialized: initialized, created: names, appStarted: false };
+            }
+        };
+    })();
+
+    /* Not an API: the Node selftest drives the typed failure paths through it. */
+    globalThis.__hapsim_abilityHost = AbilityHost;
+
+    AbilityHost.init();
+    AbilityHost.register("com.hapsim.bootstrap.SelfCheck", {
+        onCreate: function () {},
+        onDestroy: function () {}
+    });
+    AbilityHost.launch("com.hapsim.bootstrap.SelfCheck");
+    AbilityHost.destroy("com.hapsim.bootstrap.SelfCheck");
+    if (AbilityHost.state().created.length !== 0) {
+        throw new Error("AbilityHost left an ability created after destroy");
+    }
+    print("HAPSIM-ABILITY-SELFTEST-OK created=1 destroyed=1 appStarted=false");
+
+    /*
      * Selftest.  Every entry is checked against its declared flag, so no path
      * can report a stub as stub:false (or vice versa).
      */

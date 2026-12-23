@@ -1188,7 +1188,8 @@ launch 不加前置，引擎按调用方/镜像的原顺序启动，行为与 P3
    失败原因与 **exit 3**（JSVM/运行时初始化失败），不新增退出码；顺序行
    缺失或首分量不对 → spike 脚本以非 0 失败。spike 成功时脚本 rc=0。
    **P5-B 现状：已达成**（shim 写状态 → engine 映射 `symbols`/exit 3，见
-   `p5.sh` I/J；framework 经 `GetSystemAbilityManager` 的路径仍留 P5-C）。
+   `p5.sh` I/J）；**P5-C 已补上 framework 经 `GetSystemAbilityManager`
+   的路径**（本地代理 + stub，`p5.sh` B/B2）。
 
 P5 只做 samgr/ipc（以及 AbilityRuntime 初始化所需的符号子集）；param/
 hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
@@ -1221,11 +1222,11 @@ hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
   （libruntime 静态初始化），`HAPSIM-SHIM-HIT` 与每实例
   `hapsim-shim.log` 一致。空 shim 时 P0.6 的缺符号/SIGSEGV 不再出现。
 - **P5-A 时未达成的验收项**（P5-B 复核）：
-  1. §7.3.2 验收 2：**探针/shim 层已达成，framework 路径仍留 P5-C**。
-     `--trace-sa` 的 `saId=401` `SendRequest` 记录由探针直接调用分发入口
-     产生（`p5.sh` G/H）；但 `GetSystemAbilityManager` 仍返回 NULL，
-     framework 走“服务不可用”分支，**没有**经 `GetSystemAbilityManager`
-     拿到代理后发出请求。MessageParcel/IPC wire、AbilityHost 仍属 P5-C。
+  1. §7.3.2 验收 2：**探针/shim 层已达成，framework 路径 P5-C 已达成**
+     （`p5.sh` B：PreConnect 经 `GetSystemAbilityManager` 拿到 401 stub；
+     B2：`p5c_probe` 走镜像 vtable）。P5-B 当时 `GetSystemAbilityManager`
+     仍返回 NULL，是这条“服务不可用”分支的最后一块；MessageParcel/IPC
+     wire 仍未实现。
   2. §7.3.2 验收 3 的“真实库打不开 → `symbols` / exit 3”：**P5-B 已实现
      并验证**。转发入口拿不到真实符号时写
      `$HAPSIM_SHIM_STATUS`（`HAPSIM-SHIM-REAL-FAIL ...`），engine 在
@@ -1361,11 +1362,12 @@ hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
   kernel/binder 层。默认 off，且 run 会移除继承的 `HAPSIM_TRACE_SA*`。
 - **未实现/边界**：真实 IPC wire、binder 线程与事务、DBinder、
   `OnRemoteDump`、死亡/刷新 recipient 仍为 trap；`GetSystemAbilityManager`
-  返回 NULL 并记 `result=null reason=no-proxy-impl`（类型安全本地代理需
-  真实 C++ vtable/RefBase 对象，留 P5-C）；`BrokerRegistration::Register`
+  在 P5-B 时返回 NULL 并记 `result=null reason=no-proxy-impl`（**已被
+  P5-C 取代**：现在返回本地代理 sptr，见下）；`BrokerRegistration::Register`
   的真实 `std::function` 只转发不复制（避免在 C 里管理 C++ 可调用对象）；
   句柄表不跨进程。
-- **测试**：宿主 `native/shims/tests/run.sh`（182 checks：生命周期、
+- **测试**：宿主 `native/shims/tests/run.sh`（现 198 checks；P5-C 追加
+  unregister/dispatch-by-id。原有覆盖：生命周期、
   世代/伪造/越界/double-release、fd dup、Append 表合并（源释放后目标仍可读、
   双析构各释放一次）+ 合并失败（表满 `-ENOMEM`、fork 内 `RLIMIT_NOFILE`
   使 fd dup 失败，均无部分合并/泄漏）+ wrapper 合并失败返回 false、
@@ -1380,6 +1382,86 @@ hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
   J（同进程 shim 写→engine `symbols`/exit 3）、
   J2/J3（同实例与 `--fresh` 重跑成功）、J4–J7（engine 读目录/符号链接/
   不可读状态→exit 3，无 shim 注入时忽略），原 A/A2/B/A3/A4/C/D/E1/E2 保持绿。
+
+**P5-C 本地 SA 代理/注册/AbilityHost 骨架（2026-12-23，代码在
+`native/shims/local_sa.cpp`、`semantics.c`、`samgr_proxy.c`、`ipc_single.c`、
+`arkts/bootstrap/bootstrap.js`）：**
+
+- **framework 路径真正可达**：`SystemAbilityManagerClient::
+  GetSystemAbilityManager` 不再写 NULL，而是把本地 `ISystemAbilityManager`
+  的 sptr 写进 sret（进程永久引用 + 本次调用者引用）；日志
+  `HAPSIM-SHIM-SA-MANAGER result=local object=<ptr>`。工厂符号缺失时仍
+  返回 NULL 并记 `reason=local-factory-missing`（fail-closed，不伪造）。
+  `BundleMgrHelper::PreConnect` 因此走到 `GetSystemAbility(401)` 并拿到
+  本地 stub；这是 `p5.sh` B/B2 的断言。
+- **代理 ABI**：`local_sa.cpp` 用 SDK clang++ 按 `-std=c++17
+  -fno-exceptions -fno-rtti` 编译，头文件只借 `IRemoteBroker`/`RefBase`
+  的声明，不 odr-use 任何 libc++ 类型（`nm -u local_sa.o` 无
+  `std::__n1`）。`LocalSAM : IRemoteBroker` 按镜像
+  `_ZTVN4OHOS25SystemAbilityManagerProxyE` 的顺序手写 43 个 virtual
+  （List +0x18、Get +0x20、Check +0x28、Remove +0x30、SetSamgrIpcPrior
+  最后），sptr 返回走一指针 sret，vector 返回用 24 字节 POD 清零，
+  其余引用参数一律不透明指针。**源码头文件的顺序与镜像不一致**，所以
+  不能用 `ISystemAbilityManager` 生成 vtable。
+- **本地 stub 与引用计数**：每个注册 id 一个 `LocalStub`，派生
+  `virtual Parcelable, virtual RefBase`——这正是 `IRemoteObject` 的两个
+  虚基形状，镜像内联 `sptr` 代码用 `vptr[-0x20]` 求 `RefBase*`（管理器是
+  单虚基，用 `-0x18`）。用 `IRemoteBroker` 冒充 `IRemoteObject` 会在
+  `RefBase::IncStrongRef` 里解引用垃圾偏移并 SIGSEGV（已实测），
+  `p5c_probe` 的 `refs=1->2->3` 与释放回 1 就是这条边界的回归锁。
+  每个 stub 取一次永久强引用：同一 id 两次 Get 返回同一指针、身份不漂移；
+  Get/Check 返回真实 sptr、未注册/非法 id 返回 NULL。
+- **注册/注销**：`hapsim_sa_register`（P5-B 已有）在首次使用管理器时惰性
+  注册默认项 `180 ability_manager`、`401 bundle_manager`
+  （`HAPSIM-SHIM-SA-DEFAULT`）；重复 id 返回 `-EEXIST(-17)` 且**不替换**
+  旧 stub；`hapsim_sa_unregister` 成功返回 0、未知 id 返回
+  `-ENOENT(-2)`，计数减一，之后 `GetSystemAbility` 回到 NULL；
+  `hapsim_sa_count`/`hapsim_sa_lookup` 与分发共用同一把锁。默认 stub
+  的生命周期是进程级，注销不释放对象（避免悬空身份）。`hapsim_sa_*`
+  是 HAPSIM-only 导出，镜像不导入。
+- **分发**：`hapsim_sa_dispatch_id` 供本地 stub 按 id 分发，校验顺序与
+  P5-B 的按 stub 分发一致：坏 parcel `-22`、未知 id `-2`、无 handler
+  `-38`、handler 返回值原样。`IPCObjectStub::SendRequest` 的 stub 指针
+  路径保持不变。
+- **Broker**：`BrokerRegistration::NewInstance` 遇到本地 stub 时**不复制
+  真实的 libc++ `std::function` creator**、也不让镜像注册表把 stub 包成
+  客户端代理，而是返回类型化空 sptr 并记
+  `HAPSIM-SHIM-BROKER new-instance result=none
+  reason=local-stub-unsupported rc=-38`；非本地对象仍透明转发。原因：
+  creator 是镜像 libc++（`__h`）对象，且本地 stub 的虚表只有引用计数/
+  身份形状，不是完整 `IRemoteObject`。`Get/Register/Unregister` 维持
+  P5-B 的“真实成功才记录、Unregister 删除”语义。
+- **libutils 依赖**：本地 stub 使用真实 `RefBase`（框架的 sptr 必须能对
+  它计数），因此 ipc shim 像真实 `libipc_single` 一样带
+  `DT_NEEDED libutils.z.so`；`p5.sh` 的受限路径场景（I/I2/I4）额外提供
+  libutils 及其 3 个依赖的只读目录（不含真实 ipc/samgr 库），保证“shim
+  能加载、被转发的真实库不可达”的语义不变。
+- **AbilityHost 最小骨架**：`arkts/bootstrap/bootstrap.js` 内的
+  `AbilityHost`（不是独立模块，DESIGN 表中的 `com.hapsim.AbilityHost`
+  仍待拆分）提供 `init/register/launch/destroy`，即 AppRunner 将来要调的
+  生命周期入口；**没有** HAP/abc 加载、ArkUI、窗口或首帧。事件
+  `HAPSIM-ABILITY-HOST init=ok samgr=180 ... presentation=none
+  appStarted=false`、`HAPSIM-ABILITY-CREATE/DESTROY ability=...
+  phase=...`，失败为 `HAPSIM-ABILITY-FAIL reason=missing-ability|
+  unregistered|callback-throw|missing-callback|not-created|duplicate-ability
+  ability=...`。bootstrap 自检创建/销毁一个合成 ability
+  （`HAPSIM-ABILITY-SELFTEST-OK`），typed 失败路径由 Node selftest 驱动。
+  `appStarted` **仍为 false**，这是既定口径，P5-C 不改。
+- **测试**：`p5.sh` 新增 B2（`p5c_probe`，31 checks：管理器非空、
+  Get/Check 同一对象、refs 1→2→3 与释放回 1、未注册/负数 id NULL、
+  List 空 vector、402 注册/重复 -17/分发 -22/-38/Remove/计数、manager
+  永久引用）；B 追加“PreConnect 到达 401 stub + broker -38”断言。宿主
+  `native/shims/tests/run.sh` 增至 198 checks（新增 unregister 与
+  dispatch-by-id）；bootstrap selftest 断言 AbilityHost 事件与
+  `appStarted=false`/失败原因不泄漏回调错误文本。
+- **仍未实现（诚实边界）**：真实 IPC wire/DBinder/OnRemoteDump/死亡与
+  刷新 recipient；stub 只有 RefBase/身份形状，**不是**完整
+  `IRemoteObject`（对 stub 的虚调用是错的；broker guard 挡住了现实路径，
+  但没有通用防线）；180/401 及其它 SA 仍是 stub，没有真实服务实现
+  （分发只会到类型化 `-38`）；无 AppRunner/HAP 加载/窗口/ArkUI 首帧；
+  `appStarted=true` 是独立裁决点；多线程注册未验证，stub 表 64 项。
+  P5-D 建议：真实 AppRunner + 窗口/首帧 + `appStarted` 裁决（届时再决定
+  是否需要完整 `IRemoteObject` 虚表或真实 wire）。
 
 ### 7.4 ArkTS 伪框架（hapsim-bootstrap.abc）
 
@@ -1409,13 +1491,16 @@ hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
 如果 ArkTS 无法直接实现某些系统接口，用 NAPI（C++）实现
 （`HostWindow`/`HostIme`/`HostAudio`/`HostNetwork`/`ControlServer`/`Inspector`）。
 
-**P3/P4 现状**：`bootstrap.js` 实际只有
-`Bootstrap`/`SamgrHost`/`FakeSAs` 三部分。**P4 已落地**（§18.1 第 11 项）：
-文件已改成 ES module 并导出 `main(args: string[])`，用 SDK `es2abc`
+**P3/P4/P5-C 现状**：`bootstrap.js` 实际有
+`Bootstrap`/`SamgrHost`/`FakeSAs`，以及 **P5-C 的 AbilityHost 最小骨架**
+（同一文件内，尚未拆成独立 `com.hapsim.AbilityHost` 模块；只有
+init/register/launch/destroy 生命周期与事件，无 HAP/ArkUI/窗口）。
+**P4 已落地**（§18.1 第 11 项）：文件已改成 ES module 并导出
+`main(args: string[])`，用 SDK `es2abc`
 `--module --merge-abc --record-name com/hapsim/Bootstrap` 编译，conf 的
 `main_module`（`com.hapsim.Bootstrap`）与 `main_function`（`main`）是真正的
 入口契约（Step 6）；同一构建只有这一种入口，IIFE 路径已删除。上表其余
-模块（`ParamStore`、`BundleDb`、`AbilityHost`、`AppRunner`、`WindowHost`、
+模块（`ParamStore`、`BundleDb`、`AppRunner`、`WindowHost`、
 `ControlServer` 等）都还不存在。
 53 个注册项中：
 
@@ -1500,7 +1585,8 @@ fallback 表完全一致（缺失/多余分别报告）；未设置时打印使�
 #### 7.5.3 SA trace 与 UNIMPL
 
 - 每次 `SendRequest` 记录：saId、saName、interface、method、调用者、
-  耗时、结果（ok/default/unimpl）；
+  耗时、结果（ok/default/unimpl）；P5-C 的本地 stub 按 id 分发
+  （`hapsim_sa_dispatch_id`）走同一条 trace/日志路径，`via=local-stub`；
 - `--trace-sa[=FILE]` 退出时写 TSV + 汇总报告；
 - `HAPSIM-UNIMPL` 日志行由 native 层统一格式；
 - `capabilities --json` 输出每个 SA 的 `hand-written|empty` 与已实现方法数。
@@ -2695,7 +2781,7 @@ warning（目录级 `file=null`）。只有“一个可读 profile 都没有”�
 
 | 风险 | 影响 | 对策 |
 |---|---|---|
-| samgr/ipc 在 native 层被直接调用 | 纯 ArkTS 伪 SA 拦不住，P3/P5 失败 | 先做同 SONAME ELF shim（`libsamgr_proxy.z.so`/`libipc_single.z.so`），由 launch 在 exec 前把 shim 目录以 `LD_LIBRARY_PATH` 前置注入（§7.3.2、§18.1 第 10 项）。**P5-A/P5-B 已实现**：两库同换、112 符号面、拦截日志、off 回退与防自递归已验证；MessageParcel 纯 buffer 转发、对象/fd/Ashmem 本地句柄表、`IPCObjectStub` 受控分发、BrokerRegistration 真实表 + 本地索引、稳定身份、SA trace 与坏真实库→`symbols`/exit 3 均已落地；真实 wire/DBinder/`GetSystemAbilityManager` 代理仍留 P5-C |
+| samgr/ipc 在 native 层被直接调用 | 纯 ArkTS 伪 SA 拦不住，P3/P5 失败 | 先做同 SONAME ELF shim（`libsamgr_proxy.z.so`/`libipc_single.z.so`），由 launch 在 exec 前把 shim 目录以 `LD_LIBRARY_PATH` 前置注入（§7.3.2、§18.1 第 10 项）。**P5-A/P5-B 已实现**：两库同换、112 符号面、拦截日志、off 回退与防自递归已验证；MessageParcel 纯 buffer 转发、对象/fd/Ashmem 本地句柄表、`IPCObjectStub` 受控分发、BrokerRegistration 真实表 + 本地索引、稳定身份、SA trace 与坏真实库→`symbols`/exit 3 均已落地；P5-C 已补本地 `GetSystemAbilityManager` 代理、SA 注册/注销与 AbilityHost 骨架；真实 wire/DBinder/窗口/AppRunner 仍未实现 |
 | shim 只拦截不实现 / ABI 近似 | framework 看到受控失败而非真实服务；未覆盖导出在加载期缺符号 | 入口返回 `NULL`/`0`/`-1`，62 个导出是返回 0 的 trap（15 forward + 27 local + 62 stub = 104，另有 8 个 samgr 符号）；未提供的真实导出（samgr 175、ipc 597）不假装存在；P5-B 按调用路径逐步实现并扩大符号面 |
 | 全局 `LD_LIBRARY_PATH` 影响进程内所有 dlopen | 同名 SONAME 被 shim 抢先；将来若有其它库复用这两个 SONAME 也会被拦 | 注入只加前缀、不重排镜像顺序；shim 目录只含这两个 SONAME；按实例解析、不写全局配置；用 `HAPSIM-LDPATH`/`HAPSIM-SHIM-HIT` 审计实际命中 |
 | ArkUI/AbilityRuntime 初始化未验证 | 首帧延期 | P0.6 已打通 `libace_compatible.z.so` dlopen + `RSRecordCmdUtils` 离屏 CPU 首帧；剩余风险是声明式页面的 `RunPage/FlushBuild/FlushLayout` 依赖 `UIContent`/窗口/伪 SA，留到 P1/P6 验证 |
@@ -3150,6 +3236,36 @@ com.hapsim.fixture/
     - host（`HAPSIM_NO_RUNTIME`）构建保持诚实：不解析入口、不伪造运行，
       `runtime=stub appStarted=false bootstrapOnly=false`、exit 2。
     - 仍然不做：`started` 事件 B/C、AppRunner、卸载/列表/去重。
+
+21. **P5-C：本地 SA 代理/注册 + AbilityHost 最小骨架**（owner 2026-12-23
+    派发，2026-12-23 实现）：
+    - **代理**：`GetSystemAbilityManager` 返回本地 `ISystemAbilityManager`
+      sptr（43 个按镜像 vtable 顺序手写的虚函数），不再返回 NULL；只有
+      本地工厂缺失时才 NULL + `reason=local-factory-missing`。framework
+      （`BundleMgrHelper::PreConnect`）因此真实到达 `GetSystemAbility(401)`。
+      代理只借用 `IRemoteBroker`/`RefBase` 声明，无 libc++ `__n1`。
+    - **stub 形状**：本地 SA stub 派生 `virtual Parcelable, virtual
+      RefBase`，复现 `IRemoteObject` 的双虚基 vtable 头；镜像内联 sptr
+      用 `vptr[-0x20]`（管理器单虚基用 `-0x18`）。stub **不是**完整
+      `IRemoteObject`，其虚槽不可调用；这是 P5-C 的明确边界，不是缺陷。
+    - **注册语义**：重复 id → `-17` 且不替换旧 stub；注销未知 id →
+      `-2`；注销后 Get 回 NULL；默认 180/401 惰性注册、stub 生命周期为
+      进程级（永久强引用，身份不漂移）；stub 表 64 项。
+    - **Broker**：本地 stub 的 `NewInstance` 返回类型化空 sptr（日志
+      `rc=-38`），不复制真实 libc++ `__h` 的 `std::function` creator，也
+      不让镜像把非完整 `IRemoteObject` 包成客户端代理；其它对象保持
+      P5-B 透明转发。
+    - **libutils**：ipc shim 显式 `DT_NEEDED libutils.z.so`（与真实
+      `libipc_single` 一致），因为本地 stub 使用真实 `RefBase`。`p5.sh`
+      的受限路径场景补 libutils 的 3 文件闭包目录，保持“shim 可加载、
+      转发目标不可达”的原语义。
+    - **AbilityHost**：最小骨架放在 `bootstrap.js`（init/register/launch/
+      destroy + `HAPSIM-ABILITY-*` 事件 + typed failure），只做生命周期；
+      无 HAP/ArkUI/窗口/首帧，AppRunner 仍不存在。**`appStarted` 仍为
+      false，本项不改变该口径**；`appStarted=true` 是独立裁决点。
+    - **仍未做（P5-D 建议）**：真实 AppRunner、窗口/ArkUI 首帧、
+      `appStarted` 裁决；如需真实服务语义，还要补 180/401 的实现、完整
+      `IRemoteObject` 虚表或真实 IPC wire/DBinder/死亡与刷新 recipient。
 
 ### 18.2 仍未决
 

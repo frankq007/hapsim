@@ -122,7 +122,7 @@ if [ ! -e "$layer/host/lib64/libffrt.so" ] && [ -e "$layer/host/lib64/ndk/libffr
     ln -s "$layer/host/lib64/ndk/libffrt.so" "$layer/host/lib64/libffrt.so"
 fi
 cp "$shim_src"/*.so "$shim_dir/"
-for probe in p5_probe resolve_probe p5b_probe; do cp "$shim_src/$probe" "$tmp/$probe"; done
+for probe in p5_probe resolve_probe p5b_probe p5c_probe; do cp "$shim_src/$probe" "$tmp/$probe"; done
 
 # A second layer with the same shims but WITHOUT the real libipc_single/
 # libsamgr_proxy in the image order.  The engine can still start (the shims
@@ -157,6 +157,19 @@ cp "$shim_src"/*.so "$bad_shim_dir/"
 for missing in libipc_single.z.so libsamgr_proxy.z.so; do
     found=$(find "$badlayer" -path '*/hapsim/shims' -prune -o -name "$missing" -print 2>/dev/null | head -n 1)
     [ -z "$found" ] || fail "bad layer still contains $missing ($found)"
+done
+
+# The ipc shim has a real libutils DT_NEEDED (its local SA stubs derive the
+# image's RefBase, as the real libipc_single's objects do).  The restricted
+# scenarios below use only the flat sysroot to make the *forwarded* real
+# libraries unreachable; they still have to be able to load the shim itself, so
+# give it its dependency closure without copying libipc_single/libsamgr_proxy.
+shimdeps=$tmp/shimdeps
+mkdir -p "$shimdeps"
+for dep in libutils.z.so libsec_shared.z.so libclang_rt.ubsan_minimal.so; do
+    src=$(find "$p06/system/lib64" -name "$dep" -print -quit)
+    [ -n "$src" ] || fail "shim dependency $dep not found under $p06"
+    ln -s "$src" "$shimdeps/$dep"
 done
 
 # The conf-declared image order (no shim), used for the off scenario and to
@@ -271,6 +284,61 @@ grep -q 'HAPSIM-SHIM-HIT soname=libipc_single.z.so symbol=_ZN4OHOS11IPCSkeleton2
 grep -qF "P5-PROBE-LDPATH value=\"$shim_dir:$image_order\"" "$tmp/b.err" \
     || fail "the child LD_LIBRARY_PATH is not <shim>:<image order>"
 [ -f "$tmp/data/run/p5-probe/hapsim-shim.log" ] || fail "probe run wrote no per-instance shim log"
+# P5-C: PreConnect reached the local stub and the broker guard refused to wrap
+# it instead of handing the image a proxy over an ABI-limited object.
+grep -q 'HAPSIM-SHIM-SA-GET via=GetSystemAbility saId=401 result=stub' "$tmp/b.err" \
+    || fail "GetSystemAbility(401) did not return the local stub"
+grep -q 'HAPSIM-SHIM-BROKER new-instance result=none reason=local-stub-unsupported rc=-38' "$tmp/b.err" \
+    || fail "the broker did not reject the local stub with the typed -38 path"
+
+echo "== B2. P5-C local SAM proxy through the image vtable"
+set +e
+run_cli "$cli" run com.hapsim.bootstrap --headless --instance p5c-probe \
+    --host "$layer/host" --sysroot "$sysroot" --data-root "$tmp/data" \
+    --engine "$tmp/p5c_probe" >"$tmp/b2.out" 2>"$tmp/b2.err"
+code=$?
+set -e
+[ "$code" -eq 0 ] || { tail -40 "$tmp/b2.err"; fail "p5c_probe exited $code"; }
+grep -q 'P5C-PROBE-OK checks=[0-9][0-9]* failures=0' "$tmp/b2.err" \
+    || fail "the P5-C probe reported a failed check"
+grep -q 'P5C-PROBE-IMPL manager=shim' "$tmp/b2.err" || fail "GetSystemAbilityManager is not the shim"
+grep -q 'P5C-PROBE-MANAGER nonnull=1' "$tmp/b2.err" \
+    || fail "GetSystemAbilityManager returned NULL on the framework path"
+# The two Gets must be the same object and move the refcount by exactly one
+# each: that proves the sptr Inc/Dec in the image's inline code landed on the
+# local stub's real RefBase (vptr[-0x20]) and not on unmapped memory.
+grep -q 'P5C-PROBE-GET saId=401 first=0x[0-9a-f]* second=0x[0-9a-f]* same=1 refs=1->2->3' "$tmp/b2.err" \
+    || fail "GetSystemAbility(401) did not return one retained object"
+grep -q 'P5C-PROBE-RELEASE refs=1 baseline=1' "$tmp/b2.err" \
+    || fail "releasing the sptrs did not restore the stub refcount"
+grep -q 'P5C-PROBE-MISS saId=999999 nonnull=0' "$tmp/b2.err" \
+    || fail "GetSystemAbility(unregistered) returned an object"
+grep -q 'P5C-PROBE-CHECK saId=401 nonnull=1 same=1' "$tmp/b2.err" \
+    || fail "CheckSystemAbility(401) disagreed with GetSystemAbility"
+grep -q 'P5C-PROBE-LIST all_zero=1' "$tmp/b2.err" \
+    || fail "ListSystemAbilities did not return an empty vector"
+grep -q 'P5C-PROBE-REGISTER saId=402 rc=0' "$tmp/b2.err" \
+    || fail "registering a fake SA failed"
+grep -q 'P5C-PROBE-DUPLICATE saId=402 rc=-17' "$tmp/b2.err" \
+    || fail "duplicate registration was not rejected with -17"
+grep -q 'P5C-PROBE-FAKE saId=402 nonnull=1' "$tmp/b2.err" \
+    || fail "a probe-registered fake SA did not resolve through the vtable"
+grep -q 'P5C-PROBE-SEND saId=402 code=7 rc=-22' "$tmp/b2.err" \
+    || fail "local stub dispatch did not reject NULL parcels with -22"
+grep -q 'P5C-PROBE-SEND2 saId=402 code=7 rc=-38' "$tmp/b2.err" \
+    || fail "local stub dispatch with parcels did not reach the typed -38 path"
+grep -q 'P5C-PROBE-REMOVE saId=402 rc=0 count=3->2' "$tmp/b2.err" \
+    || fail "RemoveSystemAbility(402) did not unregister exactly one entry"
+grep -q 'P5C-PROBE-GONE saId=402 nonnull=0' "$tmp/b2.err" \
+    || fail "an unregistered SA still resolved"
+grep -q 'P5C-PROBE-MANAGER-RELEASE refcount=1' "$tmp/b2.err" \
+    || fail "the manager singleton lost its permanent reference"
+grep -q 'HAPSIM-SHIM-SA-DEFAULT saId=180 name=ability_manager rc=0' "$tmp/b2.err" \
+    || fail "ability_manager (180) was not registered"
+grep -q 'HAPSIM-SHIM-SA-DEFAULT saId=401 name=bundle_manager rc=0' "$tmp/b2.err" \
+    || fail "bundle_manager (401) was not registered"
+grep -q 'HAPSIM-SHIM-SA-UNREGISTER saId=402' "$tmp/b2.err" \
+    || fail "the unregister was not observable in the shim log"
 
 echo "== A3. prepend keeps an inherited base after the shim dir"
 set +e
@@ -502,7 +570,7 @@ set +e
 ( umask 000
   unset LD_LIBRARY_PATH
   HAPSIM_SHIM_STATUS="$status" HAPSIM_SHIM_LOG="$tmp/g1-shim.log" \
-  LD_LIBRARY_PATH="$shim_dir:$sysroot/system/lib64" \
+  LD_LIBRARY_PATH="$shim_dir:$shimdeps:$sysroot/system/lib64" \
       "$loader" "$tmp/p5b_probe" ) >"$tmp/i.out" 2>"$tmp/i.err"
 code=$?
 set -e
@@ -528,7 +596,7 @@ mkdir -p "$status_dir"
 set +e
 ( unset LD_LIBRARY_PATH
   HAPSIM_SHIM_STATUS="$status_dir" HAPSIM_SHIM_LOG="$tmp/g2-shim.log" \
-  LD_LIBRARY_PATH="$shim_dir:$sysroot/system/lib64" \
+  LD_LIBRARY_PATH="$shim_dir:$shimdeps:$sysroot/system/lib64" \
       "$loader" "$tmp/p5b_probe" ) >"$tmp/i2.out" 2>"$tmp/i2.err"
 code=$?
 set -e
@@ -547,7 +615,7 @@ if [ "$(id -u)" -ne 0 ]; then
     set +e
     ( unset LD_LIBRARY_PATH
       HAPSIM_SHIM_STATUS="$ro_dir/status" HAPSIM_SHIM_LOG="$tmp/g3-shim.log" \
-      LD_LIBRARY_PATH="$shim_dir:$sysroot/system/lib64" \
+      LD_LIBRARY_PATH="$shim_dir:$shimdeps:$sysroot/system/lib64" \
           "$loader" "$tmp/p5b_probe" ) >"$tmp/i3.out" 2>"$tmp/i3.err"
     code=$?
     set -e
@@ -571,7 +639,7 @@ set +e
 i4_out=$(
   unset LD_LIBRARY_PATH
   HAPSIM_SHIM_STATUS="$write_status" HAPSIM_SHIM_LOG="$tmp/g4-shim.log" \
-  LD_LIBRARY_PATH="$shim_dir:$sysroot/system/lib64" \
+  LD_LIBRARY_PATH="$shim_dir:$shimdeps:$sysroot/system/lib64" \
   python3 -I -c '
 import os, resource, signal, sys
 resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))

@@ -466,6 +466,89 @@ function main() {
         "capabilities stub count matches the independent manifest");
     assert.strictEqual(Number(capsCounts[1]) + Number(capsCounts[2]), MANIFEST.length,
         "capabilities counts sum to the independent manifest length");
+
+    /* --- P5-C AbilityHost skeleton ------------------------------------- */
+    const host = context.__hapsim_abilityHost;
+    assert.ok(host, "bootstrap exposed its AbilityHost");
+    assert.strictEqual(host.state().appStarted, false,
+        "AbilityHost state reports appStarted=false");
+    assert.strictEqual(host.state().created.length, 0,
+        "the bootstrap's self-check ability was destroyed");
+
+    function abilityEvent(prefix) {
+        return printed.filter(function (line) { return line.indexOf(prefix) === 0; });
+    }
+
+    const hostInit = abilityEvent("HAPSIM-ABILITY-HOST ");
+    assert.strictEqual(hostInit.length, 1, "one AbilityHost init event");
+    assert.ok(hostInit[0].indexOf("init=ok samgr=180") !== -1,
+        "AbilityHost binds the local ability_manager SA");
+    assert.ok(hostInit[0].indexOf("presentation=none") !== -1,
+        "AbilityHost init claims no presentation");
+    const abilityCreates = abilityEvent("HAPSIM-ABILITY-CREATE ");
+    const abilityDestroys = abilityEvent("HAPSIM-ABILITY-DESTROY ");
+    assert.strictEqual(abilityCreates.length, 1, "one bootstrap ability created");
+    assert.strictEqual(abilityDestroys.length, 1, "one bootstrap ability destroyed");
+    assert.ok(abilityCreates[0].indexOf(
+        "ability=com.hapsim.bootstrap.SelfCheck phase=onCreate presentation=none") !== -1,
+        "create event names the ability and its phase");
+    assert.ok(abilityDestroys[0].indexOf("phase=onDestroy") !== -1,
+        "destroy event carries its phase");
+    assert.ok(printed.some(function (line) {
+        return line === "HAPSIM-ABILITY-SELFTEST-OK created=1 destroyed=1 appStarted=false";
+    }), "AbilityHost self-check reported one create/destroy pair");
+
+    /* Typed failure paths, driven through the same API an AppRunner will use.
+     * The reasons are the contract; the callback error text must not leak. */
+    assert.strictEqual(host.launch("").reason, "missing-ability",
+        "empty ability name is missing-ability");
+    assert.strictEqual(host.launch(undefined).reason, "missing-ability",
+        "absent ability name is missing-ability");
+    assert.strictEqual(host.launch("com.hapsim.selftest.unregistered").reason, "unregistered",
+        "unregistered ability is reported as such");
+    assert.strictEqual(host.destroy("com.hapsim.selftest.unregistered").reason, "not-created",
+        "destroy of an unlaunched ability is not-created");
+    assert.strictEqual(host.register("com.hapsim.selftest.throw", {
+        onCreate: function () { throw new Error("create-boom"); },
+        onDestroy: function () {}
+    }).code, 0, "a throwing ability can be registered");
+    assert.strictEqual(host.launch("com.hapsim.selftest.throw").reason, "callback-throw",
+        "a throwing onCreate is callback-throw");
+    assert.strictEqual(host.register("com.hapsim.selftest.throw", {
+        onCreate: function () {}
+    }).reason, "duplicate-ability", "duplicate registration is rejected");
+    assert.strictEqual(host.register("com.hapsim.selftest.nocb", {}).code, 0,
+        "an ability without callbacks can be registered");
+    assert.strictEqual(host.launch("com.hapsim.selftest.nocb").reason, "missing-callback",
+        "an ability without onCreate is missing-callback");
+    host.register("com.hapsim.selftest.destroy-throw", {
+        onCreate: function () {},
+        onDestroy: function () { throw new Error("destroy-boom"); }
+    });
+    assert.strictEqual(host.launch("com.hapsim.selftest.destroy-throw").code, 0,
+        "an ability with a throwing onDestroy still launches");
+    assert.strictEqual(host.destroy("com.hapsim.selftest.destroy-throw").reason,
+        "callback-throw", "a throwing onDestroy is callback-throw");
+    assert.strictEqual(host.destroy("com.hapsim.selftest.destroy-throw").reason,
+        "not-created", "a failed destroy still ends the lifecycle");
+
+    const abilityFails = abilityEvent("HAPSIM-ABILITY-FAIL ");
+    ["missing-ability", "unregistered", "callback-throw", "not-created",
+        "missing-callback", "duplicate-ability"].forEach(function (reason) {
+        assert.ok(abilityFails.some(function (line) {
+            return line.indexOf("reason=" + reason + " ") !== -1;
+        }), "typed failure " + reason + " was emitted");
+    });
+    assert.ok(abilityFails.every(function (line) {
+        return line.indexOf("appStarted=false") !== -1;
+    }), "every ability failure stays appStarted=false");
+    assert.ok(printed.every(function (line) {
+        return line.indexOf("create-boom") === -1 && line.indexOf("destroy-boom") === -1;
+    }), "callback error text was not copied into an event line");
+    assert.ok(printed.every(function (line) {
+        return line.indexOf("appStarted=true") === -1;
+    }), "no event claims appStarted=true (that decision is not P5-C)");
+
     assert.ok(printed.every(function (line) {
         return !/[\u0000-\u001f\u007f-\u009f]/.test(line);
     }), "no event line contains control characters");

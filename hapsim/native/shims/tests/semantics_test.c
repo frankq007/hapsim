@@ -91,7 +91,7 @@ static void count_release(void *refs, const void *owner)
 
 static void test_parcel_lifecycle(void)
 {
-    int a, b;
+    int a = 0, b = 0;
     CHECK_EQ(hapsim_parcel_known(&a), 0);
     CHECK_EQ(hapsim_parcel_register(&a), HAPSIM_IPC_OK);
     CHECK_EQ(hapsim_parcel_register(&a), HAPSIM_IPC_OK); /* idempotent */
@@ -561,6 +561,52 @@ static void test_dispatch_trace_line(void)
     hapsim_parcel_release(&reply);
 }
 
+/* P5-C: unregister is the inverse of register, and dispatch-by-id must go
+ * through the same parcel/handler checks as dispatch-by-stub.  Uses id 777 so
+ * it cannot disturb the 401 registrations above. */
+static int id_handler(uint32_t sa_id, uint32_t code, void *data, void *reply, void *option)
+{
+    (void)data;
+    (void)reply;
+    (void)option;
+    return (sa_id == 777 && code == 3) ? HAPSIM_IPC_OK : HAPSIM_IPC_ERR_UNIMPLEMENTED;
+}
+
+static void test_sa_unregister_and_dispatch_id(void)
+{
+    static int stub;
+    int data, reply;
+    int foreign = 0;
+    CHECK_EQ(hapsim_parcel_register(&data), HAPSIM_IPC_OK);
+    CHECK_EQ(hapsim_parcel_register(&reply), HAPSIM_IPC_OK);
+
+    size_t before = hapsim_sa_count();
+    CHECK_EQ(hapsim_sa_register(777, "unreg", &stub, id_handler), HAPSIM_IPC_OK);
+    CHECK_EQ(hapsim_sa_count(), before + 1);
+    CHECK_EQ(hapsim_sa_dispatch_id(777, 3, &data, &reply, NULL, "local-stub"), HAPSIM_IPC_OK);
+    CHECK_EQ(hapsim_sa_dispatch_id(777, 4, &data, &reply, NULL, "local-stub"),
+             HAPSIM_IPC_ERR_UNIMPLEMENTED);
+    CHECK_EQ(hapsim_sa_dispatch_id(778, 3, &data, &reply, NULL, "local-stub"),
+             HAPSIM_IPC_ERR_UNKNOWN_OBJECT);
+    CHECK_EQ(hapsim_sa_dispatch_id(777, 3, NULL, &reply, NULL, "local-stub"),
+             HAPSIM_IPC_ERR_INVALID_PARCEL);
+    CHECK_EQ(hapsim_sa_dispatch_id(777, 3, &foreign, &reply, NULL, "local-stub"),
+             HAPSIM_IPC_ERR_INVALID_PARCEL);
+
+    CHECK_EQ(hapsim_sa_unregister(777), HAPSIM_IPC_OK);
+    CHECK_EQ(hapsim_sa_count(), before);
+    CHECK(hapsim_sa_lookup(777) == NULL);
+    CHECK_EQ(hapsim_sa_dispatch_id(777, 3, &data, &reply, NULL, "local-stub"),
+             HAPSIM_IPC_ERR_UNKNOWN_OBJECT);
+    /* The second unregister is a typed miss, not a silent success. */
+    CHECK_EQ(hapsim_sa_unregister(777), HAPSIM_IPC_ERR_UNKNOWN_OBJECT);
+    CHECK_EQ(hapsim_sa_unregister(0x1000000), HAPSIM_IPC_ERR_UNKNOWN_OBJECT);
+    CHECK_EQ(hapsim_sa_count(), before);
+
+    hapsim_parcel_release(&data);
+    hapsim_parcel_release(&reply);
+}
+
 /* The status channel is the only signal that a forwarded entry never reached
  * the real library.  When it cannot record the failure (open/fstat/chmod/write
  * fails) the shim must not let the launcher's pre-created empty file pass as
@@ -720,6 +766,7 @@ int main(void)
     test_trace_filter();
     test_trace_enforces_mode_and_logs_open_failure();
     test_dispatch_trace_line();
+    test_sa_unregister_and_dispatch_id();
     /* Status-channel exit tests run before anything sets the "already wrote"
      * flag, so each forked child starts with it clear. */
     test_fatal_unrecordable();

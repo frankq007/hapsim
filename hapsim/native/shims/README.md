@@ -1,4 +1,4 @@
-# P5-A/P5-B native shims
+# P5-A/P5-B/P5-C native shims
 
 Same-SONAME replacements for two libraries of the HarmonyOS emulator image:
 
@@ -16,8 +16,12 @@ a wire: pure-buffer MessageParcel methods forward to the real library; remote
 objects, file descriptors and Ashmem use a local handle table; `IPCObjectStub`
 dispatch returns typed errors; BrokerRegistration forwards to the real registry
 and keeps a local index; identity is synthetic but stable; SA traffic can be
-traced. There is still no binder wire, no DBinder and no type-safe
-`GetSystemAbilityManager` proxy (P5-C).
+traced. P5-C makes the framework path reachable: `GetSystemAbilityManager`
+returns a local, vtable/RefBase-correct `ISystemAbilityManager` that hands out
+per-SA local stub objects for registered ids (180/401 by default) and NULL for
+unregistered ones; the broker refuses to wrap a local stub and returns the
+typed `-38` path. There is still no binder wire, no DBinder and no full
+`IRemoteObject` behind the stubs.
 
 ## Layout
 
@@ -27,15 +31,17 @@ native/shims/
 ├── gen_surface.py            # regenerates maps/stubs/coverage from the .syms
 ├── shim_common.{h,c}         # logging, counters, resolver, RefBase bridge, status file
 ├── semantics.{h,c}           # portable IPC semantics (parcel/handle/fd/broker/SA/trace)
-├── samgr_proxy.c             # 7 hand-written entries
-├── ipc_single.c              # 42 hand-written entries (15 forward, 27 local)
+├── local_sa.cpp              # P5-C local ISystemAbilityManager + per-SA stubs (SDK clang++)
+├── samgr_proxy.c             # 7 hand-written entries; manager factory calls local_sa
+├── ipc_single.c              # 42 hand-written entries (15 forward, 27 local) + broker guard
 ├── ldpath.h                  # HAPSIM-LDPATH diagnostic shared with the engine
 ├── generated/                # committed trap assembly generated from surface/
 ├── surface/                  # symbol lists, version scripts, coverage tables
-├── tests/{run.sh,semantics_test.c}  # host unit test for semantics.c + ipc_single.c wiring (182 checks)
+├── tests/{run.sh,semantics_test.c}  # host unit test for semantics.c + ipc_single.c wiring (198 checks)
 ├── probe/p5_probe.c          # loads libruntime.z.so, calls PreConnect
 ├── probe/resolve_probe.c     # verifies the resolver does not return the shim
 ├── probe/p5b_probe.c         # on-image semantics probe (fake SA, handles, trace)
+├── probe/p5c_probe.c         # framework-path probe (image vtable, local manager/stubs)
 └── out/<arch>/               # build output (git-ignored)
 ```
 
@@ -71,7 +77,7 @@ Coverage after P5-B (full table in `surface/*_coverage.md`):
 | coverage | samgr | ipc | meaning |
 |---|---|---|---|
 | forward | 1 | 15 | transparent: resolves the real symbol and calls it (buffer parcel methods, interface token, BrokerRegistration, ServiceRegistry, `IPCPayloadStatistics::GetTotalCount`) |
-| local | 6 | 27 | shim semantics: handle tables, identity, dispatch, controlled NULL/empty results; no wire or kernel object |
+| local | 6 | 27 | shim semantics: handle tables, identity, dispatch, local ISystemAbilityManager proxy (P5-C), controlled NULL/empty results; no wire or kernel object |
 | stub (trap) | 0 | 62 | generated trap: logs `HAPSIM-SHIM-HIT` and returns 0 |
 | data-zero | 1 | 0 | `SystemAbilityLoadCallbackStub` VTT: 160 zero bytes |
 | **not covered** | 175 | 597 | exports of the real libraries not imported by the P0.6 closure; not provided, so a future closure referencing them fails at load |
@@ -135,10 +141,11 @@ the stub up in a 64-entry local SA registry:
 | duplicate `saId` registration | `-EEXIST` (`-17`) |
 
 Each dispatch logs `HAPSIM-SHIM-DISPATCH via=... saId=... code=... result=...
-rc=...`. Production code has no SA registrations yet; `p5b_probe.c` registers a
-fake SA through `hapsim_sa_register`, which the ipc version script exports
-under its HAPSIM-only name (no image library imports it). P5-C's AbilityHost
-will use the same entry.
+rc=...`. `p5b_probe.c` registers a fake SA through `hapsim_sa_register`;
+P5-C's local manager also registers 180/401 lazily through the same entry.
+Both names are HAPSIM-only exports in the ipc version script (no image library
+imports them). P5-C adds `hapsim_sa_dispatch_id`, used by the local stub
+objects (same validation order: `-22`, `-2`, `-38`, handler value).
 
 **BrokerRegistration.** `Get/Register/Unregister/NewInstance` forward to the
 real registry (so `NewInstance` keeps the real behavior), and the shim also
@@ -151,7 +158,12 @@ must not dereference a NULL `Get()`**: a framework path that does so would
 SIGSEGV before the engine reads the status, losing the `symbols`/exit-3 signal.
 `p5b_probe.c` asserts the NULL contract by comparing the pointer only; P5-C's
 framework path must null-check and take its service-unavailable branch. The
-real `std::function` creator is forwarded, not copied. The local table is
+real `std::function` creator is forwarded, not copied **for real objects**.
+P5-C: when the object is a local SA stub, `NewInstance` copies nothing and
+returns an empty sptr, logging
+`HAPSIM-SHIM-BROKER new-instance result=none reason=local-stub-unsupported
+rc=-38`; the stub is not a full `IRemoteObject`, so wrapping it in a real
+client proxy would dispatch into the wrong virtual slots. The local table is
 protected by one mutex; the real call sites are single-threaded during
 start-up.
 
@@ -160,6 +172,45 @@ rule `0x48415053_00000000 | uid` (high word is the "HAPS" marker). Same uid ⇒
 same token on every run; nothing is random. String returns that have no local
 meaning (`GetCallingSid`, device ids, `ResetCallingIdentity`,
 `ConvertToSecureString`) are valid empty strings.
+
+## P5-C local proxy, registration and stubs
+
+`local_sa.cpp` is compiled by the SDK clang++ (`-std=c++17 -fno-exceptions
+-fno-rtti`) against the OHOS source headers **for declarations only**: no
+libc++ type is odr-used (`nm -u local_sa.o` has no `std::__n1`), and the ipc
+shim is linked with `-nostdlib++` plus a real `DT_NEEDED libutils.z.so` (the
+local stubs use the image's `RefBase`, exactly like the real `libipc_single`).
+The manager's virtual functions are hand-declared in the image's order read
+from `_ZTVN4OHOS25SystemAbilityManagerProxyE`; the source header order does
+not match the image.
+
+| entry / symbol | category | behavior |
+|---|---|---|
+| `SystemAbilityManagerClient::GetInstance` | proxy factory (local) | returns the singleton client |
+| `SystemAbilityManagerClient::GetSystemAbilityManager` | proxy factory (local) | writes a local manager sptr into sret; `result=local`; NULL + `reason=local-factory-missing` if the local factory is absent |
+| `ISystemAbilityManager::GetSystemAbility` / `CheckSystemAbility` (+ remote variants) | local proxy | registered id -> the id's local stub as a real sptr (one ref per call); unregistered/invalid -> NULL |
+| `ISystemAbilityManager::RemoveSystemAbility` | local proxy | unregisters the id (0) or returns `-ENOENT`; count drops |
+| `ISystemAbilityManager::ListSystemAbilities` | local proxy | zeroed 24-byte POD (valid empty libc++ vector) |
+| other 39 `ISystemAbilityManager` virtuals | controlled error | log `HAPSIM-SHIM-SA-UNIMPL method=... rc=-38` |
+| `hapsim_sa_register` | registration | store by id; duplicate -> `-EEXIST (-17)`, old stub is not replaced |
+| `hapsim_sa_unregister` | registration | remove by id; 0, or `-ENOENT (-2)` for an unknown id |
+| `hapsim_sa_lookup` / `hapsim_sa_count` / `hapsim_sa_dispatch_id` | registration | lookup/count; dispatch-by-id with the same `-22/-2/-38` rules |
+| `hapsim_local_manager_sptr` | local factory | returns the retained manager sptr (samgr shim calls it through `dlsym`) |
+| `hapsim_local_get_ability` / `hapsim_local_release_sptr` | local stub | get one retained stub sptr / release one sptr (decides the `-0x20` vs `-0x18` vbase slot) |
+| `hapsim_local_refcount` / `hapsim_local_manager_refcount` | observability | current `RefBase` strong count (test/probe only) |
+| `hapsim_local_is_stub` | observability | pointer-identity check used by the broker guard |
+| `BrokerRegistration::NewInstance` | controlled error (local stub) / forward (others) | empty sptr + `rc=-38` log for a local stub; real forwarding otherwise |
+| `IPCObjectStub::{SendRequest,OnRemoteRequest,ProcessProto}` | local stub dispatch | same typed errors as P5-B, by stub pointer |
+| `HAPSIM-ABILITY-*` (ArkTS bootstrap) | AbilityHost skeleton | init/register/launch/destroy events, typed failure reasons, `appStarted=false` |
+
+Local stub objects are `virtual Parcelable, virtual RefBase` so their vtable
+header matches `IRemoteObject`'s two-virtual-base layout: the image's inline
+sptr code converts `IRemoteObject* -> RefBase*` via `vptr[-0x20]` (the manager,
+a single-base `IRemoteBroker`, uses `-0x18`). A stub keeps one permanent
+strong reference, so the same id always returns the same object and its
+refcount baseline is 1. **The stub is not a full `IRemoteObject`**: its
+virtual slots are not the image's; the broker guard stops the realistic wrap
+path, but nothing generically prevents a caller from invoking those slots.
 
 ## Injection and observability
 
@@ -280,8 +331,8 @@ absolute components if the process may change its working directory.
 ## Build and test
 
 ```sh
-native/shims/build.sh            # writes out/x86_64/ (shims + three probes)
-native/shims/tests/run.sh        # host unit test of semantics.c + wiring (182 checks)
+native/shims/build.sh            # writes out/x86_64/ (shims + four probes)
+native/shims/tests/run.sh        # host unit test of semantics.c + wiring (198 checks)
 tests/integration/p5.sh          # full acceptance (needs .work/sysroot + p06)
 ```
 
@@ -289,10 +340,12 @@ tests/integration/p5.sh          # full acceptance (needs .work/sysroot + p06)
 P1–P3 gate and does not require the P0.6 extraction, while P5 needs the real
 `libipc_single.z.so`/`libsamgr_proxy.z.so` closure. Run both.
 
-P5-B scenarios in `p5.sh`:
+P5-B/P5-C scenarios in `p5.sh`:
 
 | scenario | what it proves |
 |---|---|
+| B | `BundleMgrHelper::PreConnect` reaches `GetSystemAbility(401)`, gets the local stub, and the broker guard rejects it with the typed `-38` line |
+| B2 | `p5c_probe` (31 checks): manager non-NULL through the image's sret/vtable ABI, Get/Check return one retained stub (`refs=1->2->3`, release back to 1), unregistered/negative ids NULL, List is an empty vector, 402 register/duplicate `-17`/dispatch `-22` and `-38`/Remove/count, manager permanent ref |
 | G | parcel/token forwarding, object/Ashmem/fd round-trips, `Append` carrying the local handle tables (source destroyed first), forged ids rejected, fake-SA dispatch errors and a non-zero handler result, stable identity, broker singleton, `CheckInputSysAbilityId` boundaries |
 | H1/H2/H3 | trace to a TSV file (a pre-existing 0644 file is tightened to 0600 under umask 000), `saId=` filtering, and default-off |
 | I/I2/I4 | with no real library on the path the shim writes `HAPSIM-SHIM-REAL-FAIL` (0600 even from a pre-existing 0644 file); a directory/unwritable destination logs `status-open-failed` and hard-exits 3; with `RLIMIT_FSIZE=0` and `SIGXFSZ` ignored, open succeeds, write fails, the file stays empty and the process still hard-exits 3 |
@@ -316,22 +369,26 @@ image loader because the probes are OHOS musl binaries.
 - Only `libsamgr_proxy.z.so` and `libipc_single.z.so`; param/hilog shims are
   later phases.
 - No wire semantics: no binder thread/transaction, no DBinder, no
-  `OnRemoteDump`, no death/refresh recipient delivery. `GetSystemAbilityManager`
-  still returns NULL (`result=null reason=no-proxy-impl`), so framework code
-  takes its "service unavailable" path; a type-safe local proxy needs a real
-  C++ vtable/RefBase object (P5-C).
+  `OnRemoteDump`, no death/refresh recipient delivery.
+- The local stub objects are RefBase/identity-shaped, not full
+  `IRemoteObject`s: their virtual slots are not the image's and must not be
+  called. The broker guard blocks the one realistic wrap path; there is no
+  generic defense. Real implementations of SA 180/401 (and all other services)
+  are still absent, so dispatch only reaches the typed `-38`.
+- No AppRunner/HAP loading, no ArkUI/window/first frame, `appStarted` stays
+  false (a separate decision). The AbilityHost skeleton is lifecycle-only and
+  lives inside `bootstrap.js`, not yet as the DESIGN's separate module.
 - Handle tables are process-local and bounded: 4096 parcels, 1024 objects per
   parcel, 256 fds per parcel, 64 SAs, 256 broker names. Exhaustion returns
   `-ENOMEM`/`-EEXIST` and logs; it never silently drops an entry. A handle
   carries no wire identity: another process cannot use it.
-- The local SA registry is currently reachable only through the exported
-  `hapsim_sa_register` test hook; production SAs arrive with P5-C. That is why
-  distribution success is covered by the probe/host test, not by the image
-  bootstrap.
+- The local SA registry is populated by the test hook and by P5-C's lazy
+  defaults (180/401); there are no real service implementations behind those
+  stubs.
 - The shim ABI is an approximation. Calls that remain traps return 0; any
   export outside the 112-symbol surface (plus the HAPSIM-only
-  `hapsim_shim_resolve_real` and `hapsim_sa_register`) is absent and fails at
-  load if a future closure needs it.
+  `hapsim_shim_resolve_real`, `hapsim_sa_register/unregister/count` and
+  `hapsim_local_*`) is absent and fails at load if a future closure needs it.
 - The injected `LD_LIBRARY_PATH` applies to every `dlopen` in the engine
   process. Only same-named SONAMEs are affected today, but a future library
   with one of these two SONAMEs would also be intercepted.

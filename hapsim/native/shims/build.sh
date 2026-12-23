@@ -58,6 +58,18 @@ for d in "$inc_sam" "$inc_ipc" "$inc_cutils"; do
     fi
 done
 
+# P5-C local_sa derives real RefBase (the framework's sptr code adjusts to it),
+# so the ipc shim calls libutils' RefBase out-of-line entries.  Make libutils an
+# explicit DT_NEEDED, exactly like the real libipc_single: the probe scenarios
+# dlopen the shim with RTLD_NOW without having loaded a runtime, and an
+# unresolved RefBase symbol there would fail the load instead of reaching the
+# shim.  libutils is present in every image layer the shims run against.
+utils_libdir=$sysroot/system/lib64/chipset-pub-sdk
+if [ ! -f "$utils_libdir/libutils.z.so" ]; then
+    echo "build-shims: libutils.z.so not found under $utils_libdir" >&2
+    exit 2
+fi
+
 "$clang" -O2 -Wall -Wextra -Werror -fPIC -shared -I"$here" \
     -Wl,-soname,libsamgr_proxy.z.so \
     -Wl,--version-script="$here/surface/samgr_proxy.map" \
@@ -82,7 +94,8 @@ ipc_cflags="-O2 -Wall -Wextra -Werror -fPIC -I$here -pthread"
     -Wl,--version-script="$here/surface/ipc_single.map" \
     -o "$out/libipc_single.z.so" \
     "$out/ipc_single_stubs.o" "$out/ipc_shim_common.o" "$out/ipc_semantics.o" \
-    "$out/ipc_single.o" "$out/local_sa.o" -ldl
+    "$out/ipc_single.o" "$out/local_sa.o" \
+    -Wl,--no-as-needed -L"$utils_libdir" -l:libutils.z.so -ldl
 
 "$clang" -O2 -Wall -Wextra -Werror -I"$here" -Wl,--dynamic-linker="$loader" \
     -o "$out/p5_probe" "$here/probe/p5_probe.c" -ldl
