@@ -17,8 +17,9 @@
  * proven when the fd 3 status says reason=ok; reason=bootstrap-unverified is
  * also exit 0 and means success could not be established), 1 uncaught ArkTS
  * exception, 2 config/usage error, or 2 from the host (no-runtime) build,
- * which cannot start anything.  3 is a JSVM/runtime-init failure (load,
- * symbols, CreateJSVM); it stays distinct from the config/usage exit 2.
+ * which cannot start anything.  3 is an ArkTS-runtime (panda::JSNApi) init
+ * failure (load, symbols, CreateJSVM); it stays distinct from the
+ * config/usage exit 2.
  */
 
 #define _POSIX_C_SOURCE 200809L

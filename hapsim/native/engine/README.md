@@ -270,7 +270,7 @@ bootstrap; **or** a bootstrap that could not be verified —
 `reason=bootstrap-unverified`, see below), `1` uncaught ArkTS exception or
 `Execute` returning false (`reason=bootstrap-failed`), `2` config/usage error
 **or any live run of the host (no-runtime) build, which cannot start an app**,
-`3` JSVM/runtime-init failure (`reason=symbols` or `jsvm-create`), a diagnostic
+`3` ArkTS-runtime init failure (`reason=symbols` or `jsvm-create`), a diagnostic
 subcode of `2`, `124` from the CLI's `--timeout`.  A missing/non-callable
 module export is `bootstrap-entry-missing` (exit 2, `bootstrapOnly=false`); an
 exception in `main` is `bootstrap-failed` (exit 1).  The host build prints

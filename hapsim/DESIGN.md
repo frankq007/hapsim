@@ -27,6 +27,12 @@ hapsim 复刻 apksim 的产品形态，但把 Android 技术栈替换为 OpenHar
 | `~/.apksim/run/<instance>` | `~/.hapsim/run/<instance>` |
 | 706 MB pack | 预计 400–900 MB pack（取决于宿主 sysroot 与 ArkWeb） |
 
+术语：下文的 **ArkTS 运行时** 指镜像自带的
+`/system/lib64/platformsdk/libark_jsruntime.so`（panda VM），嵌入 API 为
+`panda::JSNApi`（`CreateJSVM`/`DestroyJSVM`），与 Android 的 V8/ART 无关；
+项目复用镜像的 `.so`，不含 Android 组件。`reason=jsvm-create` 是兼容保留的
+历史命名，值不改。
+
 **核心原则：不写“鸿蒙模拟器”，只写“宿主运行时 + 伪系统 + HAP 引导”。**
 
 ---
@@ -477,7 +483,7 @@ trace_sa = off
 尚未实现（P4+）：`initProcessSignals()`、自 re-exec
 （`HAPSIM_ENGINE_REEXEC=1`）、`controlLoop`、hilog 环形缓冲。
 本设计不含 ANR：hapsim 面向 OpenHarmony，不是 Android；退出码 3 只表示
-JSVM/运行时初始化失败（见 §7.13）。
+ArkTS 运行时初始化失败（panda::JSNApi）（见 §7.13）。
 
 ### Step 5 — 载入宿主运行时
 
@@ -640,7 +646,7 @@ UIAbility.loadContent(page)
 - 未捕获异常/ArkVM crash → exit 1；
 - `ctl quit` → finish 所有 ability → exit 0（控制面未实现前不可用）；
 - 预检/安装/启动失败 → exit 2；
-- JSVM/运行时初始化失败（缺符号、`CreateJSVM` 失败）→ exit 3，是 exit 2
+- ArkTS 运行时初始化失败（panda::JSNApi）（缺符号、`CreateJSVM` 失败）→ exit 3，是 exit 2
   的诊断子码：agent 一律按“无法启动”处理。
 
 ---
@@ -1185,7 +1191,7 @@ launch 不加前置，引擎按调用方/镜像的原顺序启动，行为与 P3
    （`--trace-sa`）出现 `saId=401`（bundle_manager）的 SendRequest
    记录，即 framework 请求真的到达手写 SA；
 3. 失败行为：shim 缺符号 / 真实库绝对路径打不开 → 沿用既有 `symbols`
-   失败原因与 **exit 3**（JSVM/运行时初始化失败），不新增退出码；顺序行
+   失败原因与 **exit 3**（ArkTS 运行时初始化失败（panda::JSNApi）），不新增退出码；顺序行
    缺失或首分量不对 → spike 脚本以非 0 失败。spike 成功时脚本 rc=0。
    **P5-B 现状：已达成**（shim 写状态 → engine 映射 `symbols`/exit 3，见
    `p5.sh` I/J）；**P5-C 已补上 framework 经 `GetSystemAbilityManager`
@@ -2003,7 +2009,7 @@ HAPSIM-RUN exit status= instance= conf= runtime= appStarted= bootstrapOnly= [rea
 | 0 | 正常结束/窗口关闭/`ctl quit`（P1–P3 控制面不可用，`ctl quit` 不是可用路径）；**`exitCode=0` 也可能与 `runtime=unknown` 并存，那不是失败也不是干净成功的证明，见 §18.1 第 9 项**。P1–P3 的 `reason=bootstrap-unverified` 同样是 exit 0：只表示进程正常结束，bootstrap 成功未经证实（§7.13） |
 | 1 | 应用崩溃（未捕获异常或致命信号） |
 | 2 | 无法启动（坏 HAP/坏 ABI（host 运行时初始化失败见 3）/API/无入口/安装失败/坏参数/无显示；host 构建无运行时也走这里） |
-| 3 | JSVM/运行时初始化失败（缺 JSNApi 符号、`CreateJSVM` 失败）；是 **2 的诊断子码**，agent 一律按“无法启动”处理 |
+| 3 | ArkTS 运行时初始化失败（panda::JSNApi）（缺 JSNApi 符号、`CreateJSVM` 失败）；是 **2 的诊断子码**，agent 一律按“无法启动”处理 |
 | 124 | `--timeout` 到期 |
 
 **终态状态（P1–P3 已实现）**：CLI 建一根私有管道并把写端作为 fd 3 交给
@@ -2655,7 +2661,7 @@ warning（目录级 `file=null`）。只有“一个可读 profile 都没有”�
 
 1. **事件流**：`HAPSIM-RUN` 行流，agent 无需解析人类日志。
 2. **退出码**：0/1/2/3/124 语义固定；3 是 2 的诊断子码，表示
-   JSVM/运行时初始化失败，agent 按“无法启动”处理。
+   ArkTS 运行时初始化失败（panda::JSNApi），agent 按“无法启动”处理。
 3. **JSON 观测面**：`dump-views`、`windows`、`input state`、`capabilities`、
    `list --json`。
 4. **能力自披露**：`--trace-sa` + `HAPSIM-UNIMPL` + `capabilities.unsupported`。
@@ -2756,7 +2762,7 @@ warning（目录级 `file=null`）。只有“一个可读 profile 都没有”�
 | P6 | ArkUI（`libace_compatible.z.so`）+ 离屏 surface + 首帧 | 最小页面渲染，`window-first-frame` 事件 |
 | P7 | 控制面 + dump-views + screenshot | JSON 树/PNG 可用；UI 线程一致 |
 | P8 | 输入 + IME | tap/key/text 能改变 UI 状态 |
-| P9 | 日志/事件/退出码/超时 | 0/2/3/124 可复现；3 是 2 的诊断子码（JSVM/运行时初始化失败）；1 由 fake-engine 转发验证，且 P4 起 `selftest.sh` 的 fake ArkVM（`HAPSIM_STUB_MAIN_THROW`）直接在 runtime 构建上复现 `bootstrap-failed` |
+| P9 | 日志/事件/退出码/超时 | 0/2/3/124 可复现；3 是 2 的诊断子码（ArkTS 运行时初始化失败（panda::JSNApi））；1 由 fake-engine 转发验证，且 P4 起 `selftest.sh` 的 fake ArkVM（`HAPSIM_STUB_MAIN_THROW`）直接在 runtime 构建上复现 `bootstrap-failed` |
 | P10 | hdc 兼容 + am + dumpsys | `hdc shell aa start`、`hdc install` |
 | P11 | 通知/权限/音频/网络/剪贴板 | 宿主桥接；deny-permissions 生效 |
 | P12 | 原生库 + NDK 垫片 + ElfFixup | x86_64 HAP 的 so 能 dlopen |
@@ -2877,7 +2883,7 @@ com.hapsim.fixture/
 5. `screenshot` 输出非空 PNG；
 6. `--timeout 5` → exit 124；
 7. 故意抛异常 → exit 1；
-8. JSVM/运行时初始化失败（缺 JSNApi 符号或 `CreateJSVM` 失败）→ exit 3
+8. ArkTS 运行时初始化失败（panda::JSNApi）（缺 JSNApi 符号或 `CreateJSVM` 失败）→ exit 3
    （exit 2 的诊断子码）；
 9. 坏 HAP/arm64 → exit 2；
 10. `ctl quit` → exit 0（控制面实现后才可用）。
@@ -3024,7 +3030,7 @@ com.hapsim.fixture/
    也不会产生断链。
 5. **不设 Android 式 ANR**：hapsim 面向 OpenHarmony，不是 Android，
    删除了 UI 无响应看门狗、对应 CLI 选项与 `HAPSIM-RUN` 事件。退出码 3
-   改为“JSVM/运行时初始化失败”（缺符号、`CreateJSVM` 失败），是 exit 2
+   改为“ArkTS 运行时初始化失败（panda::JSNApi）”（缺符号、`CreateJSVM` 失败），是 exit 2
    的诊断子码，agent 按“无法启动”处理。理由：保留 Android 的 ANR 语义
    会误导调用方；3 仍需要一个与配置错误可区分的诊断位。
 6. **stub 仍 exit 2**：host 无运行时构建以 exit 2 结束，并带

@@ -491,8 +491,8 @@ set -e
 [ "$slow_code" -eq 124 ] || fail "timeout: expected exit 124, got $slow_code"
 grep -q 'HAPSIM-RUN exit status=124' "$tmp/slow.txt" || fail "timeout did not report exit status 124"
 
-echo "== exit 3 (JSVM/runtime init)"
-# Exit 3 is the JSVM/runtime-init diagnostic subcode (missing JSNApi symbols or
+echo "== exit 3 (ArkTS runtime init)"
+# Exit 3 is the ArkTS runtime-init diagnostic subcode (missing JSNApi symbols or
 # a NULL CreateJSVM).  The host engine is built without ArkVM, so it cannot
 # reach those paths; a fake engine emits the exact fd 3 status and
 # START-FAILED event the OHOS build emits there and exits 3.  This proves the
@@ -743,7 +743,7 @@ grep -q 'HAPSIM-ENGINE-START-FAILED runtime=none appStarted=false bootstrapOnly=
 
 echo "== removed watchdog surface"
 # HISTORICAL-REMOVED: the UI-watchdog option/key was deleted in batch B (exit 3
-# is a JSVM/runtime-init failure).  p1.sh and *.md are exempt because this note
+# is an ArkTS runtime-init failure).  p1.sh and *.md are exempt because this note
 # and the docs (batch C) live there; the code surface must be clean.
 set +e
 grep -rni --exclude-dir=target --exclude-dir=out --exclude=p1.sh --exclude='*.md' 'anr' \

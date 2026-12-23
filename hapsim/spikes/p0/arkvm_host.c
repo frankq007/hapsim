@@ -13,7 +13,7 @@
  *   0  script executed and completed without an uncaught exception
  *   1  uncaught exception / execution failed
  *   2  runtime symbol missing
- *   3  JSVM creation failed
+ *   3  ArkTS runtime creation failed
  */
 
 #include <dlfcn.h>

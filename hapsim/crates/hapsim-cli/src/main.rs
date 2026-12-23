@@ -924,8 +924,9 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
     if parsed.verify_signature {
         return Err(signature_unimplemented());
     }
-    // There is no UI watchdog.  Exit 3 is a JSVM/runtime-init failure, kept
-    // distinct from the config/usage exit 2 used for rejected flags.
+    // There is no UI watchdog.  Exit 3 is an ArkTS-runtime (panda::JSNApi) init
+    // failure, kept distinct from the config/usage exit 2 used for rejected
+    // flags.
     if parsed.bundle.is_empty() {
         return Err(Error::usage("run: missing <bundleName>"));
     }

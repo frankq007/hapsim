@@ -28,7 +28,7 @@
  *   0  entry record executed without an uncaught exception
  *   1  execution failed or an uncaught exception is pending
  *   2  usage/config error
- *   3  runtime symbol / JSVM creation failure
+ *   3  runtime symbol / ArkTS runtime creation failure
  */
 
 #include <dlfcn.h>

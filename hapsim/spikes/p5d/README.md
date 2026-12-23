@@ -139,7 +139,7 @@ grep -ci libwms /tmp/hapsim-index.txt                                           
 | # | 卡点 | 证据 | 量级 | 是否推翻现有抽象 | 风险 |
 |---|------|------|------|------------------|------|
 | B1 | `etsstdlib.abc` 是 ArkTS static 1.2，1.1 JSNApi 拒绝 | 版本 `0x07000100`；`index_section_off` + SIGABRT；`/system/etc/etsstdlib.abc` == `/system/framework/etsstdlib_bootabc.abc`（md5 相同） | **large**：换 static VM/es2panda 或改运行时 | **是**（若 etsstdlib 必须）：JSNApi 1.1 假设作废 | 高：libark 1.1 的 ABI/对象模型与 1.2 不同 |
-| B2 | 页面 abc 依赖 `ViewPU` 等 ArkUI 全局；裸 JSVM 没有 | 真实 HAP（ams）反汇编可见 `tryldglobalbyname "ViewPU"`；`es2abc` 直接编最小装饰器页面被拒（`SyntaxError: Decorators are not valid here`）；bootstrap 只提供 `globalThis` 最小面 | **medium-large**：在 bootstrap 里实现/转发 ViewPU 声明式 facade，或原生 declarative frontend | 否（bootstrap 可扩展）；若走 static VM 则同 B1 | 中：facade 与真实 ArkUI 语义偏差 |
+| B2 | 页面 abc 依赖 `ViewPU` 等 ArkUI 全局；裸 ArkTS 运行时没有 | 真实 HAP（ams）反汇编可见 `tryldglobalbyname "ViewPU"`；`es2abc` 直接编最小装饰器页面被拒（`SyntaxError: Decorators are not valid here`）；bootstrap 只提供 `globalThis` 最小面 | **medium-large**：在 bootstrap 里实现/转发 ViewPU 声明式 facade，或原生 declarative frontend | 否（bootstrap 可扩展）；若走 static VM 则同 B1 | 中：facade 与真实 ArkUI 语义偏差 |
 | B3 | WindowManager SA 4606 不可达，镜像无 `libwms.z.so` | `HAPSIM-SHIM-SA-GET … saId=4606 result=miss`（2 次）；`GetWindowStyleType=0`；`foundation.json` 4606→`libwms.z.so`（run-on-create, CoreStartPhase）；全镜像索引 `libwms` 0 命中 | **large**（真实 WMS wire）；**medium**（拦截 libwm 客户端 + 本地 Window） | 部分：shim/local-SA 抽象成立，但 P5-C 的“stub 不是完整 IRemoteObject”边界要突破 | 高：libwm 客户端面大，Window/Surface 生命周期复杂；**未验证** `Window::Create` 在 4606 miss 时是返回错误还是崩溃——D2 的第一件事应是这个探针 |
 | B4 | 首帧需要 RS 连接；声明式 `RSCanvasNode` 不是纯 CPU 路径 | P0.6 的 CPU Skia `RecordCmd` 可出图，但 `RSCanvasNode::Create` 需要 RSTransactionProxy/RS 连接 | **large**：实现 RS client stub（帧 sink）或绕开 NG 渲染节点 | 否（新增一层 render shim） | 高：stub 与真实 RS 行为偏差，布局/脏区难对齐 |
 | B5 | `UIContent` 需要 `AbilityRuntime::Context`、`AbilityInfo`、`ResourceManager`、`HapModuleInfo` | `UIContent::Create(Context*, NativeEngine*)`；`libace` NEEDED `libruntime`、`libappexecfwk_core` 等 | **medium**：本地 Context/AbilityInfo 桩 + 最小 ResourceManager | 否（AbilityHost 扩展） | 中：Context 内部字段/虚表多，缺失可能晚崩溃 |
@@ -185,7 +185,7 @@ B7 的细节值得留在仓库里：自旋时 `/proc/<pid>/maps` 冻结（372 �
 建议把 owner 提的 `D1 render → D2 window → D3 first frame` 前面加一个
 决策门，并把 render 拆成“帧 sink”与“真实 RS”两条：
 
-- **P5-D0（新，2–3 天）页面执行路线**：在 1.1 JSVM 上证明最小
+- **P5-D0（新，2–3 天）页面执行路线**：在 1.1 ArkTS 运行时上证明最小
   `ViewPU`/`@Component` facade 能建出一棵节点树并调用本机 frame sink；
   或明确选择移植 static VM（则回到 B1 的 large 评估）。**不过此门不进
   D1**。
