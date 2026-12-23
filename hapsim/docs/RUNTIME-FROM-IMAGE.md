@@ -207,6 +207,13 @@ es2abc --output hello.abc hello.js
 可直接用），不需要加载该文件；因此 P0.5 直接执行 HAP 记录。
 `console`、`ViewPU` 等属于 ArkNativeEngine / ArkUI 注入的全局，见 §8。
 
+P5-D spike（2026-12-23）把上述格式结论做成了**默认关闭**的失败关闭开关：
+`--with-etsstdlib` / conf `etsstdlib_abc` 让 engine 在 bootstrap 前尝试
+`JSNApi::Execute` 该文件，但先读 panda 头，版本 > `0xff` 时以
+`reason=etsstdlib-unloadable` / exit 2 拒绝，不触发 libpandafile 的
+abort。可用性、窗口/首帧卡点与分期见 `spikes/p5d/README.md` 与
+DESIGN §18.1 第 22 项。
+
 ## 4.6 P0.6：框架库 dlopen 与离屏 ArkUI 首帧（已验证）
 
 `spikes/p06/` 把闭包提取到独立的 `.work/sysroot-p06`，验证 ELF 层与图形栈：

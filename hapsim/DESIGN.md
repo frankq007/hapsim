@@ -3316,6 +3316,46 @@ com.hapsim.fixture/
       `appStarted` 裁决；如需真实服务语义，还要补 180/401 的实现、完整
       `IRemoteObject` 虚表或真实 IPC wire/DBinder/死亡与刷新 recipient。
 
+22. **P5-D spike：etsstdlib / 窗口 / 首帧可行性**（owner 2026-12-23
+    派发，spike 2026-12-23 完成；**只验证，不实现 P5-D**）：
+    - **实验开关**：入口是 CLI `--with-etsstdlib`；它只把 conf 键
+      `etsstdlib_abc` 写进 `launcher.conf`（engine 只读 conf），默认
+      关闭；关闭时 conf 不含该键、engine 不打 `ETSSTDLIB` 行。
+      engine 在 bootstrap 前把该 abc 交给同一 `JSNApi::Execute`；读
+      panda 头预检，版本 > `0xff` 时以
+      `reason=etsstdlib-unloadable` / exit 2 失败关闭，不把 1.2 文件交给
+      1.1 libpandafile（后者会 abort）。
+    - **硬结论 1（B1）**：镜像 `/system/etc/etsstdlib.abc` 是 ArkTS
+      static 1.2（`0x07000100`，与 `etsstdlib_bootabc.abc` 同一文件，
+      1,991,776 B），1.1 JSNApi 不能执行；真实消费者是 static VM /
+      es2panda。按字面“加载 etsstdlib”=换运行时（large，推翻 1.1
+      JSNApi 假设）；本 spike 不改运行时。
+    - **硬结论 2（B3）**：`Rosen::WindowManager` 客户端存在，但
+      `GetSystemAbility(4606)` 恒 `miss`（`GetWindowStyleType=0`）；
+      `foundation.json` 的 4606 实现 `libwms.z.so` 在 system/sys_prod/
+      vendor 全部分区不存在，镜像里只有 SceneBoard 的 ArkTS 应用包。
+      真实 WMS 无法从本镜像拉起；local-SA/`libwm` 拦截是可行方向。
+    - **硬结论 3（B4/B6）**：`render_service` 是独立 SA 进程
+      （`graphic.cfg`，gid `composer_host`，bootevent
+      `renderservice.ready`），需要 composer HDI/GPU；本机（WSL2）无
+      `/dev/dri`、`/dev/mali0`。真实 RS 不作为本机验收路径；首帧需
+      软件帧 sink，或接受 P0.6 式 CPU Skia 的边界。
+    - **可加载性（非卡点）**：在镜像搜索顺序 + shim 注入契约下，
+      `libruntime.z.so` 与 `libace_compatible.z.so` 均可 `RTLD_NOW`
+      加载（390 对象）；`UIContent`/`AceContainer`/`JsAcePage` 符号在。
+      手工搭环境必须同时设 `HAPSIM_SHIM_DIR`（否则 shim 可能把同
+      SONAME 的另一份 shim 当真实库；spike 里表现为动态链接器自旋，
+      见 `spikes/p5d/README.md` B7）。这是工具/契约问题，不是 UI 库
+      卡点。
+    - **口径不变**：`appStarted=false`；首帧事件与真实启动信号仍是
+      独立裁决点，本 spike 不提交 `appStarted=true`。
+    - **结论/建议：有条件 GO**——若“首帧”=软件渲染 + 假窗口 + 非
+      etsstdlib 页面执行，则按 P5-D0（页面执行路线，新决策门）→
+      P5-D1（帧 sink）→ P5-D2（`libwm` 拦截/本地 Window）→ P5-D3
+      （UIContent 首帧）推进；若必须“真实 etsstdlib + 真实 WMS + 真实
+      RS”，本镜像/本机 **no-go**（两处实现缺失 + 一处换引擎级工作）。
+      卡点量级、证据命令与分期详见 `spikes/p5d/README.md`。
+
 ### 18.2 仍未决
 
 1. **51 个占位 SA id 与真实 id 对齐**：实现某个 SA 时改用
@@ -3335,3 +3375,13 @@ com.hapsim.fixture/
    appStarted=false）或 C（appStarted=true），只需改
    `emit_bootstrap_success()` 一处并同步文档/测试；在此之前
    `appStarted=true` 仍只属于 P5 AppRunner。
+6. **P5-D 路线二选一（spike 后新增）**：
+   (a) **保留 JSNApi 1.1**：页面走 bootstrap 提供的 ArkUI/`ViewPU`
+   facade，窗口拦截 `libwm` 客户端或本地 4606 SA，首帧写软件帧 sink；
+   不需要执行镜像 `etsstdlib.abc`，也不需要真实 WMS/RS。
+   (b) **换 static VM**：移植/集成镜像的 ArkTS 1.2 运行时并使用
+   `etsstdlib.abc`，再争取真实 WMS/RS；本镜像缺 `libwms.z.so`，本机
+   （WSL2）缺 composer/GPU 设备，且 ABI/对象模型与 1.1 不同。
+   (a) 是 medium-large 的增量工程，(b) 是换引擎 + 补两个缺失服务；
+   owner 需在 P5-D1 动工前裁决（spike 报告 §6 的 P5-D0 决策门）。
+   其它 spike 结论与证据见 `spikes/p5d/README.md`。

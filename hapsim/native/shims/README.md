@@ -368,6 +368,20 @@ exactly as the loader would treat it. `hapsim-launch` prepends an absolute
 shim directory but does not rewrite the caller's other components; give
 absolute components if the process may change its working directory.
 
+> Manual-harness caveat (observed in the P5-D spike, 2026-12-23): only
+> `HAPSIM_SHIM_DIR` makes every shim skip the whole shim directory. Without
+> it the `dladdr` guard skips only the *same file*; another shim (or a copy)
+> with the same SONAME can be taken as the "real" library, producing
+> shim→shim recursion. In the spike this showed up as a 100% CPU spin inside
+> the dynamic linker's symbol lookup (`libappexecfwk_core.z.so` did not
+> finish in 90 s); setting `HAPSIM_SHIM_DIR` made the same load finish in
+> under a second. The product path (launch) always sets the variable, so it
+> is unaffected. Any manual harness that prepends the shim directory to
+> `LD_LIBRARY_PATH` must also set `HAPSIM_SHIM_MODE=prepend` and
+> `HAPSIM_SHIM_DIR`. A possible follow-up (not implemented) is to strengthen
+> the guard by recognizing a candidate that is itself a shim (for example by
+> checking for `hapsim_shim_*` exports).
+
 ## Build and test
 
 ```sh

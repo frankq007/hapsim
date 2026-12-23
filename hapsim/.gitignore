@@ -5,6 +5,7 @@
 target/
 spikes/p0/out/
 spikes/p06/out/
+spikes/p5d/out/
 native/engine/out/
 native/shims/out/
 

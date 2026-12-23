@@ -936,6 +936,23 @@ broker guard 挡住现实路径，但没有通用防线）；180/401 仍是 stub
 `LD_LIBRARY_PATH` 会影响 engine 进程内每一次 `dlopen`，只是同 SONAME
 的两个库命中 shim；ABI 只是“调用不崩”的近似，不是 wire 兼容实现。
 
+### P5-D spike 与实验开关（2026-12-23）
+
+`hapsim run --with-etsstdlib` 是 P5-D spike 的实验开关（只把 conf 键
+`etsstdlib_abc` 写进 `launcher.conf`；engine 只读 conf），**默认关闭**；
+关闭时生成的 conf 与运行路径不变（无该键、无 `ETSSTDLIB` 行）。打开后
+engine 在 bootstrap 前把镜像 `/system/etc/etsstdlib.abc` 交给同一 JSNApi
+执行。
+
+限制（当前事实）：该文件是 ArkTS static 1.2（`0x07000100`），1.1 运行时
+拒绝；engine 会先读 panda 头并以 `reason=etsstdlib-unloadable` / exit 2
+失败关闭，不会把 1.2 文件交给 libpandafile（后者会 abort）。因此这个
+开关目前只证明“默认关闭的安全路径”，不是可用功能。spike 另确认
+`libruntime`/`libace` 可加载，但 WindowManager SA 4606 的
+`libwms.z.so` 不在镜像、`render_service` 需要 composer/GPU。卡点、证据
+与分期见 [spikes/p5d/README.md](spikes/p5d/README.md) 与 DESIGN §18.1
+第 22 项；`appStarted` 口径不变。
+
 ## 一句话架构
 
 ```
