@@ -685,3 +685,290 @@ python3 native/shims/vtable_check.py --so "$so" --dump 2>&1 | grep P5-VTABLE-DUM
 grep -c 'virtual ' $OHOS_SRC/foundation/window/window_manager/wmserver/include/zidl/window_manager_interface.h
 grep -c 'SendRequest(' $OHOS_SRC/foundation/window/window_manager/wmserver/src/zidl/window_manager_proxy.cpp   # 41
 ```
+
+## 11. P5-D3 阶段一：ArkUI 首帧可行性与路线门（2026-12-23）
+
+本节是**只读评估**：只回答「首帧经真实 ArkUI 语义（`UIContent`/`JsAcePage`
++ `AceContainer`）写进 D1 sink 是否可行、走哪条路线」。不改 D0/D1/D2 已交付
+契约、不改门禁、不加产品代码；所有探针源码/产物只在 `/tmp`，不入库。
+base `aaefb95`（clean，`== origin/main`）。
+
+### 11.1 结论
+
+- **加载面**：三个入口都**不在主 sysroot**（`.work/sysroot`，49 个真实
+  文件 / 46 MB）。它们只在镜像分区的
+  `/system/lib64/platformsdk/`（`libwm.z.so` 在 `/system/lib64/`），本仓
+  只有 P0.6 抽出的 `.work/sysroot-p06`（273 MB）副本。
+  - `libace_compatible.z.so` 72,575,872 B、`NEEDED` 127 项，主 sysroot
+    缺 **105** 项；完整传递闭包在 p06 内是 **388 个 so / 271.3 MiB**，
+    主 sysroot 只能解析 37 个（含自身）就停在 105 个未解析项。
+  - `libace_uicontent.z.so` 22,184 B、`NEEDED` 5 项，主 sysroot 只缺
+    `libace_forward_compatibility.z.so`（22,456 B）。补上它后该 shim 能
+    加载，但 `UIContent::Create` 在运行时 `dlopen("libace_compatible.z.so")`
+    失败，**静默返回 null**（不报错、不崩溃）。
+  - `libruntime.z.so` 691,200 B、`NEEDED` 34 项，主 sysroot 缺 **18**
+    项；p06 闭包 80 个 so / 38.8 MiB。
+- **驱动面**（在 p06 全闭包上实测，属于「主 sysroot 之外」的可行性上界）：
+  - `UIContent::CreateWithAnyRuntime` 用 D2 的 `HapsimContext` **能建出
+    对象**（非 null）。
+  - `Initialize(window=nullptr, …)` 返回 **`UIContentErrorCode=2`
+    （`NULL_POINTER`）**，不崩溃、不建容器、不出页面。该枚举是
+    `uint16_t`，按 `int` 读要取低 16 位。
+  - 把 **D2 的本地 `Window`** 传给镜像 ACE：`InitializeInner` 内
+    **SIGSEGV**（`libace_compatible +0x34aaf5f`，`addr=0`）——镜像 ACE
+    用 7.0.0.130 的 vtable 虚调用 7.0.0.21 头编译的对象，落到错 slot。
+    §18.3 的 R1 从「风险」变为实测。
+  - `RSCanvasNode::Create` 在没有 RS 时 **SIGSEGV**
+    （`librender_service_client +0x2386e4`，`addr=0`），**不是**类型化
+    错误，也不是假成功。
+  - D2 落地后，shim 目录里的本地 `libwm.z.so` 只提供 ACE 需要的
+    **4/17** 个 `Window`/`WindowOption` 符号（缺 13 个，含
+    `WindowOption::SetWindowRect`）：`RTLD_NOW` 得到明确缺符号错误，
+    `RTLD_LAZY` 在构造器崩溃。把本地 `libwm` 从搜索路径移走、让 p06
+    真实 `libwm` 顶替后，`libruntime` + `libace_compatible` 都能
+    `RTLD_NOW` 加载。**即 A 路线要么扩本地 libwm 到 17 个符号，要么加载
+    p06 真实 libwm（后者再拖 39 项 NEEDED / 216-lib 闭包）。**
+- **路线判定**：A（复用镜像 ACE 出首帧）**必须新增 p06 图形闭包硬依赖**，
+  且还卡在窗口 ABI、真实 RS 与 ArkTS 1.2/static VM 上。按派发规则
+  「若结论是必须依赖 p06 才能做首帧 → 立即停下报 PM」，**本阶段停在这里，
+  不做 D3 实现**。推荐 B（自研 facade），见 §11.4/§11.5。
+
+### 11.2 定位、大小与主 sysroot 缺失计数
+
+镜像索引（`extract_sysroot.py index`）确认文件在分区里；本仓 `.work`
+只有 p06 提取副本：
+
+```text
+/system/lib64/platformsdk/libace_compatible.z.so 72,575,872
+/system/lib64/platformsdk/libace_uicontent.z.so      22,184
+/system/lib64/platformsdk/libruntime.z.so           691,200
+/system/lib64/libwm.z.so                          2,927,784
+（另：/system/lib64/libace_compatible_components.z.so 7,773,760）
+```
+
+| 库 | 真实路径（p06） | 大小 | NEEDED | 主 sysroot 直接缺 | 传递闭包（p06） |
+|---|---|---:|---:|---:|---|
+| `libace_compatible.z.so` | `.work/sysroot-p06/system/lib64/platformsdk/` | 72,575,872 | 127 | **105** | 388 so / 271.3 MiB |
+| `libace_uicontent.z.so` | 同上 | 22,184 | 5 | **1**（`libace_forward_compatibility`） | 12 so / 3.2 MiB |
+| `libruntime.z.so` | 同上 | 691,200 | 34 | **18** | 80 so / 38.8 MiB |
+| `libwm.z.so`（真实客户端） | `.work/sysroot-p06/system/lib64/` | 2,927,784 | 39 | 26（§10.2） | 216 so / 111.7 MiB |
+
+sha256（p06 副本，与镜像字节一致）：
+
+```text
+libace_compatible.z.so 12363688f2e29d76393ebec028d2cfd035b596c04ff120141d52207dbecac377
+libace_uicontent.z.so  95ae720756b6c2d448cfa1b89da8874e14f788a7437a8e2ffcdf4fdf15e47222
+libruntime.z.so        0ee3ae031532988914392baf59b6e4bea3d749becdc92bb1b658c1b39ed32917
+```
+
+**入口形状（`nm -D`/反汇编）**：`libace_compatible.z.so` 里没有
+`UIContent::Create` 的导出；入口在 `libace_uicontent.z.so` 的
+**trampoline**：`GetAceLibName()` → `dlopen()` → `dlsym` 下列 C 符号：
+
+```text
+UIContent::Create(Context*, NativeEngine*)        -> OHOS_ACE_CreateUIContent
+UIContent::Create(Context*, NativeEngine*, bool)  -> OHOS_ACE_CreateFormContent
+UIContent::Create(Ability*)                       -> OHOS_ACE_CreateSubWindowUIContent
+```
+
+`GetAceLibName()` 读 param `persist.arkui.libace.og`（默认 true → 旧管线）
+后返回 `libace_compatible.z.so`（新管线才返回镜像里不存在的
+`libace.z.so`）。真正的实现类 `UIContentImpl`、`AceContainer`、
+`JsAcePage`、`PipelineContext::FlushBuild/FlushLayout` 都在
+`libace_compatible.z.so` 内；不存在名为 `libace_engine.so` /
+`libwindow_manager.z.so` 的库（ACE 引擎本体就是 72 MB 的
+`libace_compatible`）。
+
+**P5 注入下的实际加载结果**（主 sysroot 18 项目录 + shim 前置；
+`RTLD_LAZY`/`RTLD_NOW` 行为一致）：
+
+```text
+LOAD-FAIL libace_uicontent.z.so  :: Error loading shared library libace_forward_compatibility.z.so
+LOAD-FAIL libace_compatible.z.so :: Error loading shared library librender_service_client.z.so
+LOAD-FAIL libruntime.z.so        :: Error loading shared library libconnect_server_manager.z.so
+```
+
+结论：**主 sysroot 连 ACE 的入口 shim 都加载不了**；补一个 22 KB 的
+`libace_forward_compatibility` 只能让入口 shim 加载，`Create` 仍然是
+null（§11.3）。要真正拿到 `libace_compatible` 就进入 p06 的 388-lib
+闭包。
+
+### 11.3 驱动面探针（/tmp，只读）
+
+探针源码与二进制只在 `/tmp/p5d3/`（`loadprobe.c`、`uicontent_probe.cpp`、
+`rsprobe.c`），用镜像 loader + OHOS clang 构建，链接主 sysroot 的
+`libc++.so`/`libutils.z.so`；**未入库、未接门禁**。
+
+**(a) 主 sysroot + 只补 `libace_forward_compatibility`**
+
+```text
+PROBE-LOAD-OK  libace_uicontent.z.so
+PROBE-CREATE-sym 0x…492a
+PROBE-CONTENT 0
+PROBE-RESULT null-content
+```
+
+`Create` 的 trampoline 对 `dlopen` 失败**静默返回 null**，没有 reason/
+errno；调用方若不检查 null 就会把「ACE 没起来」当正常。
+
+**(b) p06 全闭包，`Initialize(window=nullptr)`**
+
+```text
+PROBE-CONTENT 0x…6910          # UIContent 对象已建
+PROBE-INIT-ERR raw=1677787138 code=2
+PROBE-DONE
+```
+
+`code=2` 即 `UIContentErrorCode::NULL_POINTER`（`uint16_t`）。源码路径
+一致：`InitializeInner` 只在 `window != nullptr` 时走
+`CommonInitialize → CreateContainer`；无窗口就跳过，`RunPage` 找不到
+container，返回 `NULL_POINTER`。**不崩、不假成功**，但也**到不了容器**。
+
+**(c) p06 全闭包，把 D2 本地 `Window` 传进去**
+
+```text
+PROBE-WINDOW 0x…7670
+PROBE-INIT-CALL window=0x…7670
+PROBE-SIGNAL sig=11 addr=0 rip=libace_compatible.z.so+0x34aaf5f
+             sym=UIContentImpl::InitializeInner
+```
+
+崩溃点在 `InitializeInner` 开头的 `window->GetWindowName()` 虚调用：
+镜像 ACE 按 7.0.0.130 的 `window.h` 调 slot，本地对象按 7.0.0.21 头
+构造，落到错 slot（null 调用）。**D2 的本地 Window 不能驱动镜像 ACE**，
+与 §18.3 第 1 条一致，这次是实测。
+
+**(d) 缺 RS 的行为：`RSCanvasNode::Create`**
+
+```text
+RS-DLOPEN ok
+RS-CALL
+RS-SIGNAL sig=11 addr=0 rip=librender_service_client.z.so+0x2386e4
+```
+
+**SIGSEGV（null 调用）**，不是类型化错误。P0.6 的结论（`RSCanvasNode::Create`
+触发 `RSTransactionProxy`，需要 RS 连接）在这里表现为直接崩溃；即使
+解决了窗口，原生 NG 渲染仍必须先有 RS 客户端桩（或真实 RS）。
+
+**(e) 与 D2 shim 的冲突（重要）**
+
+D2 之后 `native/shims/out/x86_64/` 里的本地 `libwm.z.so` 会被 P5 注入
+到所有依赖之前。ACE 需要的 `Window`/`WindowOption` 符号共 17 个，本地
+只提供 4 个（`Window::Create`、`WindowOption` 构造、`SetWindowType`、
+`SetWindowMode`），缺 13 个：
+
+```text
+DLOPEN-NOW-FAIL libace_compatible.z.so:
+  _ZN4OHOS5Rosen12WindowOption13SetWindowRectERKNS0_4RectE: symbol not found
+```
+
+把本地 `libwm.z.so` 从 shim 目录移走（保留 samgr/ipc shim，真实 libwm
+由 p06 提供）后：
+
+```text
+DLOPEN-NOW-OK libruntime.z.so
+DLOPEN-NOW-OK libace_compatible.z.so
+dlopen_now exit=0
+```
+
+所以 A 路线与 D2 的「最小 libwm」直接冲突：要么把本地 libwm 扩到 17 个
+符号并承担 `Window` 对象 ABI 漂移（见 c），要么加载真实 libwm（p06）。
+
+**(f) 附带发现：符号互染**
+
+探针用 `--export-dynamic` 导出 `HapsimContext` 的符号时，
+`libace_compatible` 的静态初始化在 `libapp_context.z.so+0x4235c`
+SIGSEGV（`Context::CONTEXT_TYPE_ID` 被可执行文件定义互染）。改用
+`--export-dynamic-symbol` 只导出 `GetHardwareModel`/`GetProductModel`
+后正常。D3 若做 A，Context/Window 桩必须以 hidden visibility 编译，不能
+把本地 C++ 符号暴露给镜像库。
+
+### 11.4 路线对比
+
+**A = 复用镜像 ACE**（`libace_*` + 我们的 Context/窗口/sink 桩，把首帧从
+ACE 渲染路径接出来）；**B = 不复用 ACE**，在 D0/D1/D2 面上自研等效 facade
+（`UIContent`/`JsAcePage` 语义子集 + 自己的布局/绘制）。
+
+| 维度 | A：镜像 ACE | B：自研 facade |
+|---|---|---|
+| 闭包依赖 | **p06 388 so / 271.3 MiB**；主 sysroot 缺 105 个直接 NEEDED | 零新增；只用主 sysroot |
+| 主 sysroot 硬门禁 | **破坏**（必须让 P3/P5 门禁接受 p06） | 保持 |
+| 窗口 | 真实 libwm（p06，216-lib）或本地 libwm 扩到 17 符号；两种都被 ABI/RS 咬住 | 沿用 D2 本地 Window（自洽） |
+| Context | 必须 `AbilityContext`/`ExtensionContext` + `AbilityInfo`/`ApplicationInfo`/`HapModuleInfo`/`ResourceManager`（CommonInitialize 会解引用） | 沿用/扩展现有 `HapsimContext`，偏差可文档化 |
+| RS/surface | **必须**；`RSCanvasNode::Create` 无 RS 直接 SIGSEGV | 不需要；D1 帧 sink 即 surface |
+| 页面运行时 | 镜像 ACE 的 DeclarativeFrontend 面向 etsstdlib/ArkTS static；与 D0 的 1.1 JSNApi + 手写 facade 不是一条链 | 就是 D0 的 abc + facade，自洽 |
+| 失败形态 | 弱：`Create` 静默 null、`Initialize` 只在有窗口时才有类型化错误、缺 RS 崩溃、缺符号是加载期错误 | 强：沿用 D0/D1/D2 的类型化 token，全路径可 fail-closed |
+| 与真实 ArkUI 语义偏差 | 理论上最小（真引擎），实际因窗口/RS/运行时卡住，**不可达** | 大：自写布局/控件子集，需逐项文档化（同 D0 §8.7） |
+| D3 之后是否被 D4 绑死 | **是**：D3 之后必然要真实 RS/WMS + static VM | 否：D4 可替换光栅/窗口，facade 接口不变 |
+| `appStarted` | 仍 false | 仍 false |
+
+### 11.5 推荐与量级
+
+**推荐 B**，理由按决策规则排序：
+
+1. 唯一能保持硬门禁在主 sysroot、不新增 p06 硬依赖的路线；
+2. 失败面完全由我们掌控（每个失败都有类型化 token），A 有静默 null、
+   加载期缺符号、构造器崩溃三种不同失败形态；
+3. D0/D1/D2 已把树、像素、窗口做完，B 是**扩展现有契约**而不是新建
+   图形栈；
+4. A 的所谓「语义最真」在本机不可达：窗口 ABI 已实测崩溃、缺 RS 已实测
+   崩溃、页面运行时还是 1.2/static 的另一条链。
+
+量级（单人，含测试/文档；与 §6 的 D3「2–4 周」对比）：
+
+| 路线 | 主要工作 | 估计 | 对比 2–4 周 |
+|---|---|---|---|
+| A | p06 闭包接入 + 门禁例外 2–3 人日；本地 window 头对齐/17 符号/ABI 基线 5–10；Context/AbilityInfo/ResourceManager 5–10；RS 客户端桩 15–30+；页面运行时（static VM 或自定义 frontend）20–40+ | **45–90+ 人日（9–18+ 周）**，且 RS/VM 部分不确定 | **3–5 倍以上，且仍被 p06 绑死** |
+| B | UIContent/JsAcePage 语义子集 + FlushBuild/FlushLayout 状态机 5–8 人日；控件/布局从 Column/Text 扩到 Row/Stack/Image/Button 5–10；接 D1/D2、类型化失败、门禁与文档 3–5 | **13–23 人日（3–5 周）**；只做 hello 最小首帧可压到 **10–15 人日（2–3 周）** | **落在 2–4 周区间**（略偏高，取决于控件面） |
+
+结论：spike 的 2–4 周估计对 **B** 基本成立；对 **A** 严重低估，
+A 实质是 D4（真实 RS/WMS）加 static VM 的前置工程。
+
+### 11.6 决策规则落点（待 owner 裁决）
+
+- 硬门禁继续在主 sysroot；**不新增 p06 硬依赖**。
+- fail-closed 优先：B 的失败有类型化 token；A 的 `Create` null/缺符号/
+  崩溃混合，不满足现有口径。
+- 偏差可文档化：B 的布局/控件子集偏差写入 D3 契约（同 D0 §8.7）。
+- **需要 owner 明确一件事**：D3 的「ArkUI 首帧」是否接受 B 的
+  「facade 语义子集」定义。若不接受、要求真实 ACE 渲染路径，则按本
+  评估它是 p06 + 真实 RS/WMS + static VM 的 D4 级工程，不是 2–4 周的 D3；
+  本阶段不自行改口径、不实现。
+
+### 11.7 复现命令
+
+```bash
+cd hapsim
+# 1) 主 sysroot 缺项与闭包（只用 readelf，脚本在 /tmp）
+P06=.work/sysroot-p06; MAIN=.work/sysroot
+for so in libace_compatible libace_uicontent libruntime; do
+  f=$P06/system/lib64/platformsdk/$so.z.so
+  echo "$so NEEDED=$(readelf -d "$f" | grep -c NEEDED)"
+  for lib in $(readelf -d "$f" | sed -n 's/.*NEEDED.*\[\(.*\)\]/\1/p'); do
+    test -e "$MAIN/system/lib64/$lib" || test -e "$MAIN/system/lib64/platformsdk/$lib" ||
+    test -e "$MAIN/system/lib64/chipset-pub-sdk/$lib" || test -e "$MAIN/system/lib64/chipset-sdk-sp/$lib" ||
+    echo "  missing-main $lib"; done | wc -l
+done
+# 2) 入口 trampoline（dlopen 名字 + dlsym 符号）
+so=$P06/system/lib64/platformsdk/libace_uicontent.z.so
+strings "$so" | grep -E 'libace(_compatible)?\.z\.so|OHOS_ACE_Create'
+nm -D --defined-only $P06/system/lib64/platformsdk/libace_compatible.z.so |
+  c++filt | grep -E 'UIContentImpl|AceContainer::RunPage|JsAcePage::'
+
+# 3) 加载矩阵（主 sysroot 失败 / p06 成功）
+#    探针在 /tmp/p5d3/loadprobe.c，按 §11.2 的 18 项顺序设 LD_LIBRARY_PATH；
+#    主 sysroot 下用 .so 绝对路径 dlopen，p06 下同样绝对路径即可。
+/tmp/p5d3/loadprobe $P06/system/lib64/platformsdk/libace_compatible.z.so
+
+# 4) UIContent 驱动探针（/tmp/p5d3/uicontent_probe.cpp）
+#    编译：OHOS clang++ + native/wm/shadow(__h) + OHOS_SRC 头 + 主 sysroot libc++/libutils
+#    运行：LD_LIBRARY_PATH=<p06 18 项目录>；mode=create 传 nullptr window，
+#          mode=window 传 native/wm 的 HapsimLocalWindow；第三条参数是 libace_compatible 绝对路径。
+
+# 5) 缺 RS 的崩溃点
+#    /tmp/p5d3/rsprobe.c 调 RSCanvasNode::Create，LD_LIBRARY_PATH 同上。
+
+# 6) 与 D2 shim 的冲突（可执行脚本，已入库）
+spikes/p5d/run-dlopen-now.sh                       # 默认含本地 libwm -> 缺 SetWindowRect
+HAPSIM_SHIM_DIR=/tmp/p5d3/shims-nolwm spikes/p5d/run-dlopen-now.sh   # 去掉本地 libwm -> OK
+```
