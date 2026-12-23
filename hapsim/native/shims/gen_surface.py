@@ -163,6 +163,11 @@ def main():
         # The resolver is exported only so the anti-self-recursion probe can
         # call it; it is not part of the intercepted library's real surface.
         out.write("    hapsim_shim_resolve_real;\n")
+        if tag == "ipc_single":
+            # P5-B probe hook: lets the on-image test register a fake SA so
+            # IPCObjectStub dispatch has a success path.  No image library
+            # imports this name, so it cannot interpose anything.
+            out.write("    hapsim_sa_register;\n")
         out.write("  local: *;\n};\n")
 
     print("%s: %d symbols, %d semantic, %d traps (%d data)" %

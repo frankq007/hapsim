@@ -106,5 +106,6 @@
     _ZTv0_n40_NK4OHOS13IRemoteObject11MarshallingERNS_6ParcelE;
     _ZTv0_n48_N4OHOS13IPCObjectStub15OnLastStrongRefEPKv;
     hapsim_shim_resolve_real;
+    hapsim_sa_register;
   local: *;
 };

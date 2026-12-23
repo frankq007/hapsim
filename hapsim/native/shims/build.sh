@@ -53,6 +53,9 @@ semantics="$here/semantics.c"
 "$clang" -O2 -Wall -Wextra -Werror -I"$here" -Wl,--dynamic-linker="$loader" \
     -o "$out/resolve_probe" "$here/probe/resolve_probe.c" -ldl
 
+"$clang" -O2 -Wall -Wextra -Werror -I"$here" -Wl,--dynamic-linker="$loader" \
+    -o "$out/p5b_probe" "$here/probe/p5b_probe.c" -ldl
+
 {
     echo "arch=$arch"
     for file in libsamgr_proxy.z.so libipc_single.z.so; do
