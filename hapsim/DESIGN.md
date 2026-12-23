@@ -2129,8 +2129,8 @@ P1–P3 已实现）：
 | `runtime-stub` | 2 | host 构建无运行时 |
 | `internal-error` | 2 | OOM、getcwd、mkdir/chmod/unlink/lstat/opendir/rmdir/truncate/write、意外 flock 等内部失败 |
 | `frame-size-invalid` | 2 | **P5-D1**：`--frame-size`/conf `frame_size` 非法（非 `WxH`、任一边不在 `1..=4096`、`W*H > 2,097,152`）。CLI 与 launcher 各校验一次；launcher 输出 `HAPSIM-FRAME-FAIL reason=frame-size-invalid size=<raw> appStarted=false`，页面不执行（sink 侧的纵深防御分支带 `detail=size-out-of-range`） |
-| `frame-sink-open-failed` | 2 | **P5-D1**：帧文件打开/写入失败。`detail` 是路径/打开类全集合：`empty-path`、`control-char-path`（路径含 CR/LF）、`parent-escape`（含 `..`）、`path-too-long`、`bad-basename`、`parent-unresolved`、`instance-unresolved`、`outside-instance`（realpath 不在实例目录内，含符号链接逃逸）、`exists`（已有文件且未 `--force`）、`open`、`chmod`、`write`、`close`。失败时已打开的文件被 unlink，成功路径才打印 `HAPSIM-FRAME-WRITE` |
-| `raster-failed` | 2 | **P5-D1**：页面返回的 `draw` 串不可用（缺 `draw`、非字符串、超长、头/行解析失败、`size` 与请求尺寸不符、分配失败）。`detail` 全集：`null-argument`、`draw-too-large`、`draw-header`、`draw-line-too-long`、`draw-frame`、`draw-size`、`draw-bg`、`draw-oom`、`draw-too-many-prims`、`draw-rect`、`draw-rect-color`、`draw-rect-bounds`、`draw-text`、`draw-text-color`、`draw-text-size`、`draw-text-hex`、`draw-op`、`size-mismatch`、`raster-oom`、`unknown-format`、`header-too-long`、`write-oom`。页面不被当作成功，无 `PAGE-OK` |
+| `frame-sink-open-failed` | 2 | **P5-D1**：帧文件打开/写入失败。`detail` 是路径/打开类全集合：`empty-path`、`control-char-path`（路径含 LF 或 CR；实现只做这两个窄判据，ESC/TAB 等控制字符由事件行消毒层处理，不在路径层拒绝）、`parent-escape`（含 `..`）、`path-too-long`、`bad-basename`、`parent-unresolved`、`instance-unresolved`、`outside-instance`（realpath 不在实例目录内，含符号链接逃逸）、`exists`（已有文件且未 `--force`）、`open`、`chmod`、`write`、`close`。失败时已打开的文件被 unlink，成功路径才打印 `HAPSIM-FRAME-WRITE` |
+| `raster-failed` | 2 | **P5-D1**：页面返回的 `draw` 串不可用（缺 `draw`、非字符串、超长、头/行解析失败、`size` 与请求尺寸不符、分配失败）。`detail` 全集：`null-argument`、`draw-symbol-missing`/`return-missing`/`draw-missing`/`draw-not-string`/`draw-pending`（runtime shim 在交给 sink 之前判）、`draw-too-large`、`draw-header`、`draw-line-too-long`、`draw-frame`、`draw-size`、`draw-bg`、`draw-oom`、`draw-too-many-prims`、`draw-rect`、`draw-rect-color`、`draw-rect-bounds`、`draw-text`、`draw-text-color`、`draw-text-size`、`draw-text-hex`、`draw-op`、`size-mismatch`、`raster-oom`、`unknown-format`、`header-too-long`、`write-oom`。页面不被当作成功，无 `PAGE-OK` |
 | `png-encode-failed` | 2 | **P5-D1**：`--frame-format png` 编码后的**最终文件**（签名+IHDR+IDAT+IEND 全部 chunk）超过 2 MiB 上限（`HAPSIM_FRAME_MAX_PNG_BYTES`）；`detail` 为 `output-too-large` 或 `encode-oom`。失败发生在打开文件之前，不落盘 |
 
 **P5-D1 软件帧 sink 契约**（`--frame-out`，默认关闭；完整说明见
@@ -2162,8 +2162,10 @@ SHA-256（两处可验）。`path=` 是**消毒后的展示形式**：与 bootst
 U+2028/U+2029；其余安全集 `[A-Za-z0-9._:@/+\-]` 之外的 code unit 替换为
 `_`；截到 64 个 UTF-16 code unit 后加 `...`），因此空格/`=`/引号不能向
 同一行再添 `appStarted=`/`hash=` 字段，消费方按空格分隔的**单字段**读取。
-`HAPSIM-FRAME-FAIL` 的 `path=` 同样消毒。真实落盘路径以 conf 的
-`frame_out` 与 realpath 后的目标为准，事件行不承担路径权威。文件
+该消毒函数要求输出缓冲 `cap >= 4`（截断标记 `...` 加 NUL）；`cap < 4`
+时安全地输出空串，绝不越界。`HAPSIM-FRAME-FAIL` 的 `path=` 同样消毒。
+真实落盘路径以 conf 的 `frame_out` 与 realpath 后的目标为准，事件行不承担
+路径权威。文件
 `O_WRONLY|O_CREAT|O_CLOEXEC|O_NOFOLLOW`、0600；
 默认 `O_EXCL` 拒绝覆盖，`--frame-force` 才 `O_TRUNC`；输出路径按 realpath
 必须位于实例目录内。四种失败 token 见上表，CLI 侧尺寸/格式非法是

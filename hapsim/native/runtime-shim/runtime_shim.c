@@ -304,7 +304,11 @@ static int event_path_safe(unsigned int cp)
  * other code unit outside the safe set with "_" (so a space or "=" cannot add
  * a second appStarted=/hash= field); cap at 64 UTF-16 code units plus "..."
  * without splitting a surrogate pair.  The result is a display form: the
- * authoritative on-disk path is the conf value and the realpath'd target. */
+ * authoritative on-disk path is the conf value and the realpath'd target.
+ *
+ * cap must be at least 4: the truncated form needs three dots plus the NUL.
+ * A smaller cap still terminates safely and yields the empty string, so a
+ * caller can never be written past its buffer. */
 #define EVENT_PATH_MAX 64
 static void sanitize_event_path(const char *in, char *out, size_t cap)
 {
@@ -312,8 +316,11 @@ static void sanitize_event_path(const char *in, char *out, size_t cap)
     size_t n = 0;
     unsigned int units = 0;
     int truncated = 0;
-    if (cap == 0)
+    if (cap < 4) {
+        if (cap > 0)
+            out[0] = '\0';
         return;
+    }
     while (*p != 0) {
         unsigned int cp;
         p += utf8_next(p, &cp);
