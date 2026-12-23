@@ -341,6 +341,41 @@ if grep -q 'HAPSIM-BOOTSTRAP-OK' "$run_stdout"; then
 fi
 echo "ok: healthy pending path stays verified; Execute=false fails"
 
+# P5-D experimental etsstdlib switch, default off: the healthy run above must
+# not mention etsstdlib at all.
+if grep -q 'ETSSTDLIB' "$run_stderr"; then
+    fail "etsstdlib switch leaked into the default path"
+fi
+
+# On, with a 1.1-version header: handed to JSNApi::Execute, then bootstrap.
+ets_ok=$tmp/ets-ok.abc
+printf 'PANDA\000\000\000\001\000\000\000\030\000\000\000' >"$ets_ok"
+sed "/^classpath_abc/a etsstdlib_abc = $ets_ok" "$tmp/live-ok.conf" >"$tmp/ets-ok.conf"
+HAPSIM_STUB_TRACE_FILE=$trace run_runtime etsok "$tmp/ets-ok.conf" --bundle com.example --headless
+[ "$run_code" -eq 0 ] || fail "etsstdlib-ok run: expected exit 0, got $run_code"
+grep -qx "HAPSIM-ETSSTDLIB-OK path=$ets_ok" "$run_stderr" \
+    || fail "etsstdlib-ok run: no OK marker"
+grep -qx 'status runtime=arkvm appStarted=false bootstrapOnly=true reason=ok' \
+    "$run_status" || fail "etsstdlib-ok run: bootstrap did not stay verified"
+grep -q 'HAPSIM-BOOTSTRAP-OK instance=selftest' "$run_stdout" \
+    || fail "etsstdlib-ok run: bootstrap did not run after the stdlib"
+
+# On, with the image's static 1.2 header (0x07000100): refused before
+# libpandafile runs, so the engine reports it instead of aborting.
+ets_12=$tmp/ets-1.2.abc
+printf 'PANDA\000\000\000\001\000\000\000\000\001\000\007' >"$ets_12"
+sed "/^classpath_abc/a etsstdlib_abc = $ets_12" "$tmp/live-ok.conf" >"$tmp/ets-1.2.conf"
+run_runtime ets12 "$tmp/ets-1.2.conf" --bundle com.example --headless
+[ "$run_code" -eq 2 ] || fail "etsstdlib-1.2 run: expected exit 2, got $run_code"
+grep -qx "HAPSIM-ETSSTDLIB-FAIL reason=incompatible-version format=0x07000100 runtime=1.1 path=$ets_12" \
+    "$run_stderr" || fail "etsstdlib-1.2 run: wrong rejection diagnostic"
+grep -qx 'status runtime=arkvm appStarted=false bootstrapOnly=false reason=etsstdlib-unloadable' \
+    "$run_status" || fail "etsstdlib-1.2 run: fd 3 did not report etsstdlib-unloadable"
+if grep -q 'HAPSIM-BOOTSTRAP-OK' "$run_stdout"; then
+    fail "etsstdlib-1.2 run: bootstrap ran despite the unloadable stdlib"
+fi
+echo "ok: etsstdlib switch is off by default and fails closed when enabled"
+
 # Multiple want triples and an ability: order and element content are a
 # verbatim replay of the engine argv, no reordering.
 HAPSIM_STUB_TRACE_FILE=$trace run_runtime want3 "$tmp/live-ok.conf" \

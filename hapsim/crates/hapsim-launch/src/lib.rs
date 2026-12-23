@@ -564,6 +564,15 @@ pub fn render(plan: &Plan, paths: &LaunchPaths) -> String {
         "classpath_abc",
         "${SYSROOT}/system/framework/hapsim-bootstrap.abc",
     );
+    /* Experimental P5-D switch, off by default so the generated conf is
+     * byte-for-byte unchanged unless --with-etsstdlib was passed. */
+    if plan.with_etsstdlib {
+        line(
+            &mut out,
+            "etsstdlib_abc",
+            "${SYSROOT}/system/etc/etsstdlib.abc",
+        );
+    }
     line(&mut out, "main_module", "com.hapsim.Bootstrap");
     line(&mut out, "main_function", "main");
     out.push('\n');
@@ -783,6 +792,7 @@ mod tests {
             install: None,
             trace_sa: None,
             trace_sa_file: None,
+            with_etsstdlib: false,
         }
         .plan()
         .unwrap()
@@ -791,6 +801,8 @@ mod tests {
     #[test]
     fn renders_required_keys() {
         let root = std::env::temp_dir().join(format!("hapsim-launch-{}", std::process::id()));
+        let mut plan_on = plan(&root);
+        plan_on.with_etsstdlib = true;
         let plan = plan(&root);
         let paths = LaunchPaths {
             host: PathBuf::from("/opt/hapsim/host"),
@@ -820,6 +832,11 @@ mod tests {
                 .count(),
             2
         );
+        // Experimental P5-D switch: absent by default, one line when asked.
+        assert!(!text.contains("etsstdlib_abc"));
+        let text_on = render(&plan_on, &paths);
+        assert!(text_on
+            .contains("etsstdlib_abc = ${SYSROOT}/system/etc/etsstdlib.abc"));
     }
 
     #[test]

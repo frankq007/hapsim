@@ -1178,6 +1178,7 @@ mod tests {
             install: None,
             trace_sa: None,
             trace_sa_file: None,
+            with_etsstdlib: false,
         }
         .plan()
         .unwrap()

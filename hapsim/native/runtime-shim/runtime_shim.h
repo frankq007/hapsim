@@ -23,6 +23,11 @@ typedef struct {
     const char *const *argv;
     int argc;
     const char *instance_dir;
+    /* Experimental, default NULL/empty: when set, this abc is executed on the
+     * same JSNApi before the bootstrap module.  Image etsstdlib.abc is ArkTS
+     * static 1.2 and this 1.1 runtime rejects it; see DESIGN §18.1 P5-D
+     * spike notes and docs/RUNTIME-FROM-IMAGE.md §4.5. */
+    const char *etsstdlib_abc;
 } HapsimRuntimeConfig;
 
 typedef enum {
@@ -49,7 +54,12 @@ typedef enum {
     HAPSIM_RUNTIME_SYMBOLS,
     HAPSIM_RUNTIME_JSVM,
     HAPSIM_RUNTIME_ABC_MISSING,
-    HAPSIM_RUNTIME_ABC_INVALID
+    HAPSIM_RUNTIME_ABC_INVALID,
+    /* The optional experimental etsstdlib abc could not be executed (missing,
+     * wrong magic, or a panda file version this runtime rejects).  Only
+     * reachable when HapsimRuntimeConfig.etsstdlib_abc is set; the default
+     * path never reads or loads it.  bootstrapOnly stays false. */
+    HAPSIM_RUNTIME_ETSSTDLIB
 } HapsimRuntimeResult;
 
 /* Returns a HapsimRuntimeResult.  Diagnostics go to stderr; stdout is the

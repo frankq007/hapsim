@@ -206,6 +206,11 @@ pub struct Options {
     pub trace_sa: Option<String>,
     /// Optional TSV destination for the SA trace.
     pub trace_sa_file: Option<PathBuf>,
+    /// Experimental P5-D spike switch.  When true, launcher.conf gets an
+    /// `etsstdlib_abc` key and the engine hands the image stdlib to JSNApi
+    /// before the bootstrap.  Off by default; the image file is ArkTS static
+    /// 1.2 and the 1.1 runtime rejects it (see DESIGN §18.1 P5-D notes).
+    pub with_etsstdlib: bool,
 }
 
 impl Options {
@@ -263,6 +268,7 @@ impl Options {
                 Some(value) => value.to_string(),
             },
             trace_sa_file: self.trace_sa_file.clone(),
+            with_etsstdlib: self.with_etsstdlib,
         })
     }
 }
@@ -292,6 +298,8 @@ pub struct Plan {
     pub trace_sa: String,
     /// Optional TSV file for the SA trace.
     pub trace_sa_file: Option<PathBuf>,
+    /// Experimental P5-D switch: emit `etsstdlib_abc` in launcher.conf.
+    pub with_etsstdlib: bool,
 }
 
 impl Plan {
@@ -576,6 +584,7 @@ mod tests {
             install: None,
             trace_sa: None,
             trace_sa_file: None,
+            with_etsstdlib: false,
         }
     }
 

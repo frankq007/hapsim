@@ -178,6 +178,9 @@ RUN OPTIONS
   --trace-sa[=SPEC]     record SA requests that reach shim dispatch.  SPEC is
                         off (default), all, saId=N, or a TSV file path; today
                         only the shim layer is observable (no samgr wire)
+  --with-etsstdlib      experimental P5-D spike: hand the image etsstdlib.abc
+                        to JSNApi before bootstrap.  Default off; the image
+                        file is ArkTS static 1.2 and the 1.1 runtime rejects it
   --renderer auto|software   (gpu rejected: exit 2; auto resolves to software)
   --audio auto|null          (host rejected: exit 2)
   --verify-signature         rejected (exit 2): HAP signatures are never verified
@@ -686,6 +689,7 @@ struct ParsedRun {
     want: Vec<hapsim_plan::WantParam>,
     trace_sa: Option<String>,
     trace_sa_file: Option<PathBuf>,
+    with_etsstdlib: bool,
 }
 
 fn split_want(args: &[String]) -> (&[String], Vec<String>) {
@@ -826,6 +830,7 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
         want: Vec::new(),
         trace_sa: None,
         trace_sa_file: None,
+        with_etsstdlib: false,
     };
 
     let mut i = 0;
@@ -874,6 +879,7 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
                 parsed.timeout_ms = Some(parse_seconds(&secs, "--timeout")?);
             }
             "--trace-sa" => parse_trace_sa(&mut parsed, head, &mut i, inline)?,
+            "--with-etsstdlib" => parsed.with_etsstdlib = true,
             "--config-only" => parsed.config_only = true,
             "--dry-run" => parsed.dry_run = true,
             "--json" => parsed.json = true,
@@ -1016,6 +1022,7 @@ fn run_cmd(args: &[String]) -> Result<u8> {
         install,
         trace_sa: parsed.trace_sa,
         trace_sa_file: parsed.trace_sa_file,
+        with_etsstdlib: parsed.with_etsstdlib,
     };
     let plan = options.plan()?;
     let paths = LaunchPaths::resolve(parsed.host, parsed.sysroot, parsed.engine)?;

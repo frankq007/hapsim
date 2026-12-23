@@ -24,6 +24,9 @@
 #include <string.h>
 
 typedef void *(*CreateJSVM)(const void *option);
+typedef bool (*ExecBuffer)(void *vm, const unsigned char *buf, int size,
+                           const void *entry, const void *filename,
+                           int needUpdate, void *data);
 typedef bool (*ExecModuleSecure)(void *vm, unsigned char *buf, int size,
                                  const void *filename, int needUpdate,
                                  void *fileMapper);
@@ -43,6 +46,8 @@ typedef uintptr_t (*GetAndClearFn)(const void *vm);
 typedef void (*DestroyJSVM)(void *vm);
 
 #define SYM_CREATE "_ZN5panda6JSNApi10CreateJSVMERKNS_13RuntimeOptionE"
+#define SYM_EXEC                                                                     \
+    "_ZN5panda6JSNApi7ExecuteEPNS_10ecmascript6EcmaVMEPKhiRKNSt3__h12basic_stringIcNS6_11char_traitsIcEENS6_9allocatorIcEEEESE_bPv"
 #define SYM_EXECM                                                                    \
     "_ZN5panda6JSNApi25ExecuteModuleBufferSecureEPNS_10ecmascript6EcmaVMEPhiRKNSt3__h12basic_stringIcNS5_11char_traitsIcEENS5_9allocatorIcEEEEbPv"
 #define SYM_EXPORT                                                                   \
@@ -127,6 +132,58 @@ static char *bootstrap_ohm_url(const char *main_module)
     return url;
 }
 
+/* Experimental etsstdlib loading (default off).  The image ships
+ * /system/etc/etsstdlib.abc as ArkTS static 1.2 (panda file version 0x07000100);
+ * this 1.1 runtime's libpandafile aborts on it.  The device's real consumer is
+ * the static VM's ETS_BOOT_FILE option (es2panda), which JSNApi 1.1 does not
+ * expose.  The closest available JSNApi entry is Execute(), so this switch
+ * hands the file to that; a version preflight keeps an incompatible file from
+ * aborting the engine before we can report it.  Only reached when
+ * HapsimRuntimeConfig.etsstdlib_abc is non-empty. */
+static HapsimRuntimeResult run_etsstdlib(void *vm, ExecBuffer exec,
+                                         HasPendingFn pending, const char *path)
+{
+    long size = 0;
+    unsigned char *abc = read_file(path, &size);
+    if (abc == NULL) {
+        fprintf(stderr, "HAPSIM-ETSSTDLIB-FAIL reason=missing path=%s\n", path);
+        return HAPSIM_RUNTIME_ETSSTDLIB;
+    }
+    if (size < 16 || memcmp(abc, "PANDA", 5) != 0) {
+        fprintf(stderr, "HAPSIM-ETSSTDLIB-FAIL reason=not-panda path=%s\n", path);
+        free(abc);
+        return HAPSIM_RUNTIME_ETSSTDLIB;
+    }
+    unsigned int version = (unsigned int)abc[12] | ((unsigned int)abc[13] << 8) |
+                           ((unsigned int)abc[14] << 16) |
+                           ((unsigned int)abc[15] << 24);
+    /* 1.1-era abc files seen in this image use 0x09/0x18.  The static 1.2
+     * stdlib uses the 0xMMmmpp release tuple (0x07000100), which the 1.1
+     * libpandafile rejects.  Refuse anything with high bits set instead of
+     * letting libpandafile abort the whole engine. */
+    if (version > 0xffu) {
+        fprintf(stderr,
+                "HAPSIM-ETSSTDLIB-FAIL reason=incompatible-version format=0x%08x"
+                " runtime=1.1 path=%s\n",
+                version, path);
+        free(abc);
+        return HAPSIM_RUNTIME_ETSSTDLIB;
+    }
+    hstr entry_string, file_string;
+    hstr_init(&entry_string, path);
+    hstr_init(&file_string, path);
+    bool ok = exec(vm, abc, (int)size, &entry_string, &file_string, 0, NULL);
+    int pending_now = pending != NULL ? (pending(vm) ? 1 : 0) : 0;
+    free(abc);
+    if (!ok || pending_now) {
+        fprintf(stderr, "HAPSIM-ETSSTDLIB-FAIL reason=execute-failed path=%s\n",
+                path);
+        return HAPSIM_RUNTIME_ETSSTDLIB;
+    }
+    fprintf(stderr, "HAPSIM-ETSSTDLIB-OK path=%s\n", path);
+    return HAPSIM_RUNTIME_OK;
+}
+
 /* Optional symbols keep the bootstrap running, but their absence narrows what
  * the engine can observe.  HasPendingException is the important one: it is the
  * only way to learn whether an uncaught JS exception is pending.  Without it
@@ -153,6 +210,7 @@ HapsimRuntimeResult hapsim_runtime_start(const HapsimRuntimeConfig *config)
         return HAPSIM_RUNTIME_LIB;
     }
     CreateJSVM create = (CreateJSVM)dlsym(h, SYM_CREATE);
+    ExecBuffer exec = (ExecBuffer)dlsym(h, SYM_EXEC);
     ExecModuleSecure exec_module = (ExecModuleSecure)dlsym(h, SYM_EXECM);
     GetExportFn get_export = (GetExportFn)dlsym(h, SYM_EXPORT);
     IsFunctionFn is_function = (IsFunctionFn)dlsym(h, SYM_ISFN);
@@ -226,6 +284,30 @@ HapsimRuntimeResult hapsim_runtime_start(const HapsimRuntimeConfig *config)
 
     if (enable)
         enable(vm);
+
+    if (config->etsstdlib_abc != NULL && config->etsstdlib_abc[0] != '\0') {
+        if (exec == NULL) {
+            fprintf(stderr,
+                    "HAPSIM-ETSSTDLIB-FAIL reason=missing-symbol symbol=Execute\n");
+            free(ohm_url);
+            free(abc);
+            if (destroy)
+                destroy(vm);
+            free(option);
+            return HAPSIM_RUNTIME_ETSSTDLIB;
+        }
+        HapsimRuntimeResult ets = run_etsstdlib(vm, exec, pending,
+                                                config->etsstdlib_abc);
+        if (ets != HAPSIM_RUNTIME_OK) {
+            free(ohm_url);
+            free(abc);
+            if (destroy)
+                destroy(vm);
+            free(option);
+            return ets;
+        }
+    }
+
     bool exec_ok =
         exec_module(vm, abc, (int)size, &url_string, 0, NULL);
 

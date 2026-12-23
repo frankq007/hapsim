@@ -1030,6 +1030,10 @@ static void runtime_result_fields(HapsimRuntimeResult result, const char **reaso
         *reason = "abc-invalid";
         *code = 2;
         break;
+    case HAPSIM_RUNTIME_ETSSTDLIB:
+        *reason = "etsstdlib-unloadable";
+        *code = 2;
+        break;
     default:
         *reason = "internal-error";
         *code = 2;
@@ -1127,6 +1131,12 @@ int main(int argc, char **argv)
     v = conf_join(&conf, "classpath_abc", "");
     fprintf(stderr, "engine: classpath_abc %s\n", v);
     free(v);
+    /* Experimental, absent by default: the P5-D etsstdlib switch.  Printing
+     * nothing when it is unset keeps the default engine output unchanged. */
+    v = conf_join(&conf, "etsstdlib_abc", "");
+    if (v[0] != '\0')
+        fprintf(stderr, "engine: etsstdlib_abc %s\n", v);
+    free(v);
     v = conf_join(&conf, "instance_root", "");
     fprintf(stderr, "engine: instance_root %s\n", v);
     free(v);
@@ -1180,6 +1190,7 @@ int main(int argc, char **argv)
     /* The bootstrap is optional on the host build. */
     char *abc_path = conf_join(&conf, "classpath_abc", "");
     char *ark_lib = conf_join(&conf, "ark_lib", "");
+    char *etsstdlib_abc = conf_join(&conf, "etsstdlib_abc", "");
 #ifndef HAPSIM_NO_RUNTIME
     g_status.runtime = "arkvm";
     if (access(abc_path, R_OK) != 0) {
@@ -1197,6 +1208,7 @@ int main(int argc, char **argv)
         .argv = bootstrap_argv,
         .argc = bootstrap_argc,
         .instance_dir = instance_dir,
+        .etsstdlib_abc = etsstdlib_abc,
     };
     HapsimRuntimeResult result = hapsim_runtime_start(&config);
     free(bootstrap_argv);
@@ -1248,6 +1260,7 @@ int main(int argc, char **argv)
     free(instance_dir);
     free(abc_path);
     free(ark_lib);
+    free(etsstdlib_abc);
     param_free(&params);
     conf_free(&conf);
     return 0;
