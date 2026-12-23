@@ -122,7 +122,7 @@ if [ ! -e "$layer/host/lib64/libffrt.so" ] && [ -e "$layer/host/lib64/ndk/libffr
     ln -s "$layer/host/lib64/ndk/libffrt.so" "$layer/host/lib64/libffrt.so"
 fi
 cp "$shim_src"/*.so "$shim_dir/"
-for probe in p5_probe resolve_probe; do cp "$shim_src/$probe" "$tmp/$probe"; done
+for probe in p5_probe resolve_probe p5b_probe; do cp "$shim_src/$probe" "$tmp/$probe"; done
 
 # The conf-declared image order (no shim), used for the off scenario and to
 # check that launch's fallback order is exactly that order.
@@ -172,14 +172,19 @@ order_field=$(printf '%s\n' "$line" | sed -n 's/.* order="\([^"]*\)".*/\1/p')
 [ "$match_field" = "1" ] || fail "HAPSIM-LDPATH match is not 1: $line"
 [ "$order_field" = "$shim_dir:$image_order" ] \
     || fail "effective order is not <shim>:<documented image order>"
-grep -q 'HAPSIM-SHIM-HIT soname=libipc_single.z.so .*caller=engine' "$tmp/a.err" \
-    || fail "no libipc_single interception was logged"
+# P5-B: the bootstrap's ipc calls now land on hand-written semantics (most do
+# not log a HIT per call).  Broker registration is the observable proof that
+# the shim body ran, since it is forwarded and logged with a local index.
+grep -q 'HAPSIM-SHIM-BROKER-REGISTER name=.* index=[0-9][0-9]* result=1 count=' "$tmp/a.err" \
+    || fail "no libipc_single broker registration was logged"
+grep -qF "HAPSIM-SHIM-REAL soname=libipc_single.z.so path=$layer_ipc status=ok" "$tmp/a.err" \
+    || fail "the forwarding path never opened the real libipc_single.z.so"
 if grep -qiE 'symbol not found|undefined symbol|Segmentation fault|DLOPEN-FAIL' "$tmp/a.err" "$tmp/a.out"; then
     fail "runtime reported a missing symbol or crashed"
 fi
 instance_log=$tmp/data/run/p5/hapsim-shim.log
 [ -f "$instance_log" ] || fail "no per-instance shim log at $instance_log"
-grep -q 'HAPSIM-SHIM-HIT soname=libipc_single.z.so' "$instance_log" \
+grep -q 'HAPSIM-SHIM-BROKER-REGISTER' "$instance_log" \
     || fail "the per-instance shim log has no interception line"
 mode=$(stat -c %a "$instance_log")
 [ "$mode" = "600" ] || fail "shim log mode is $mode, expected 600"
@@ -365,6 +370,130 @@ grep -qF "HAPSIM-SHIM-REAL soname=libipc_single.z.so path=$layer_ipc status=ok" 
     || fail "the resolver cached the failed candidate instead of continuing"
 grep -qF "P5-PROBE-FORWARD-REAL real=$layer_ipc symbol=StartStatistics value=1" "$tmp/e2.err" \
     || fail "the forward did not reach the real library after status=fail"
+
+echo "== G. P5-B semantics probe (parcel, handles, fd, dispatch, identity)"
+set +e
+run_cli "$cli" run com.hapsim.bootstrap --headless --instance p5b \
+    --host "$layer/host" --sysroot "$sysroot" --data-root "$tmp/data" \
+    --engine "$tmp/p5b_probe" >"$tmp/g.out" 2>"$tmp/g.err"
+code=$?
+set -e
+[ "$code" -eq 0 ] || { tail -40 "$tmp/g.err"; fail "p5b_probe exited $code"; }
+grep -q 'P5B-PROBE-MODE real=present' "$tmp/g.err" || fail "the probe could not reach the real library"
+grep -q 'P5B-PARCEL empty=0 wrote=1 used=5 readback=1' "$tmp/g.err" || fail "raw buffer forwarding failed"
+grep -q 'P5B-TOKEN wrote=1 roundtrip=1' "$tmp/g.err" || fail "interface token forwarding failed"
+grep -q 'P5B-OBJ fake_write=1 fake_match=1' "$tmp/g.err" || fail "remote-object handle round-trip failed"
+grep -q 'P5B-ASHMEM write=1 match=1' "$tmp/g.err" || fail "Ashmem handle round-trip failed"
+grep -q 'P5B-FD write=1 contains=1 .*same_inode=1 data=1' "$tmp/g.err" || fail "fd round-trip failed"
+grep -q 'P5B-FORGED obj_write=1 obj_read=1' "$tmp/g.err" || fail "a forged object id was not rejected"
+grep -q 'P5B-FORGED bad_magic_read=1' "$tmp/g.err" || fail "a bad handle blob was not rejected"
+grep -q 'P5B-FORGED fd_read=-1' "$tmp/g.err" || fail "a forged fd id was not rejected"
+grep -q 'P5B-SA-REGISTER duplicate rc=-17' "$tmp/g.err" || fail "a duplicate saId was not rejected"
+grep -q 'P5B-DISPATCH via=on-remote-request code=7 rc=0' "$tmp/g.err" || fail "OnRemoteRequest did not dispatch"
+grep -q 'P5B-DISPATCH via=on-remote-request code=9 rc=123' "$tmp/g.err" || fail "a handler result was not returned"
+grep -q 'P5B-DISPATCH invalid-parcel-null rc=-22' "$tmp/g.err" || fail "a NULL parcel was not rejected"
+grep -q 'P5B-DISPATCH unknown-object rc=-2' "$tmp/g.err" || fail "an unknown stub was not rejected"
+grep -q 'P5B-DISPATCH unimplemented rc=-38' "$tmp/g.err" || fail "a NULL handler did not return ENOSYS"
+grep -q 'P5B-DISPATCH via=send-request rc=0' "$tmp/g.err" || fail "SendRequest did not dispatch"
+grep -q 'P5B-DISPATCH via=send-request invalid-parcel rc=-22' "$tmp/g.err" \
+    || fail "SendRequest did not reject a NULL parcel"
+grep -q 'P5B-DISPATCH via=send-request unknown-object rc=-2' "$tmp/g.err" \
+    || fail "SendRequest did not reject an unregistered stub"
+grep -q 'P5B-DISPATCH via=process-proto rc=123' "$tmp/g.err" || fail "ProcessProto did not return the handler result"
+grep -q 'P5B-ID .* marker=1 stable=1' "$tmp/g.err" || fail "the synthetic identity is not stable"
+grep -q 'P5B-PROBE-OK checks=[0-9][0-9]* failures=0 real=1' "$tmp/g.err" \
+    || fail "the probe reported failed checks"
+# Fail-closed but non-fatal: a bad handle is visible in the log, never a crash.
+grep -q 'HAPSIM-SHIM-FAIL reason=bad-handle' "$tmp/g.err" || fail "no bad-handle log line"
+grep -q 'HAPSIM-SHIM-DISPATCH .*result=unimplemented' "$tmp/g.err" \
+    || fail "the dispatch log has no unimplemented line"
+# The real library was reachable, so the shim must not have written a failure.
+[ ! -e "$tmp/data/run/p5b/hapsim-shim-status" ] \
+    || fail "the shim wrote a failure status although the real library loaded"
+grep -q 'HAPSIM-SHIM-DISPATCH' "$tmp/data/run/p5b/hapsim-shim.log" \
+    || fail "the per-instance log has no dispatch line"
+
+echo "== H1. --trace-sa=<file> records the shim-observable SA traffic"
+trace=$tmp/trace.tsv
+set +e
+run_cli "$cli" run com.hapsim.bootstrap --headless --instance p5b-trace \
+    --host "$layer/host" --sysroot "$sysroot" --data-root "$tmp/data" \
+    --engine "$tmp/p5b_probe" --trace-sa="$trace" >"$tmp/h1.out" 2>"$tmp/h1.err"
+code=$?
+set -e
+[ "$code" -eq 0 ] || { tail -20 "$tmp/h1.err"; fail "trace run exited $code"; }
+grep -q 'P5B-TRACE spec=all' "$tmp/h1.err" || fail "the probe did not see the trace spec"
+[ -f "$trace" ] || fail "no trace file was written"
+[ "$(stat -c %a "$trace")" = "600" ] || fail "the trace file is not 0600"
+grep -q '^401[[:space:]]probe\.sa[[:space:]]' "$trace" \
+    || fail "the trace file has no 401 record"
+grep -q '^402[[:space:]]' "$trace" || fail "trace-all did not record the 402 dispatch"
+grep -q 'P5B-TRACE spec=all lines=[1-9][0-9]* has401=1 has402=1' "$tmp/h1.err" \
+    || fail "the probe did not observe both SAs in the trace file"
+
+echo "== H2. --trace-sa=saId=401 filters out other SAs"
+set +e
+run_cli "$cli" run com.hapsim.bootstrap --headless --instance p5b-trace-one \
+    --host "$layer/host" --sysroot "$sysroot" --data-root "$tmp/data" \
+    --engine "$tmp/p5b_probe" --trace-sa=saId=401 >"$tmp/h2.out" 2>"$tmp/h2.err"
+code=$?
+set -e
+[ "$code" -eq 0 ] || { tail -20 "$tmp/h2.err"; fail "filtered trace run exited $code"; }
+grep -q 'P5B-TRACE spec=saId=401 file=none' "$tmp/h2.err" \
+    || fail "the probe did not see the saId=401 spec"
+grep -q 'HAPSIM-SA-TRACE saId=401 ' "$tmp/h2.err" || fail "401 traffic was not traced"
+if grep -q 'HAPSIM-SA-TRACE saId=402 ' "$tmp/h2.err"; then
+    fail "the saId=401 filter still traced 402"
+fi
+
+echo "== H3. tracing is off unless requested"
+grep -q 'P5B-TRACE spec=unset file=none' "$tmp/g.err" || fail "default trace state is not unset"
+if grep -q 'HAPSIM-SA-TRACE' "$tmp/g.err"; then fail "SA traffic was traced without --trace-sa"; fi
+
+echo "== I. a forward that cannot reach the real library is fail-closed (status file)"
+status=$tmp/g1.status
+set +e
+( unset LD_LIBRARY_PATH
+  HAPSIM_SHIM_STATUS="$status" HAPSIM_SHIM_LOG="$tmp/g1-shim.log" \
+  LD_LIBRARY_PATH="$shim_dir:$sysroot/system/lib64" \
+      "$loader" "$tmp/p5b_probe" ) >"$tmp/i.out" 2>"$tmp/i.err"
+code=$?
+set -e
+# The probe tolerates the missing real library; the point is that the shim
+# reports it instead of returning 0 as if the forward had succeeded.
+[ "$code" -eq 0 ] || { tail -30 "$tmp/i.err"; fail "bad-real-lib probe exited $code"; }
+grep -q 'P5B-PROBE-MODE real=missing' "$tmp/i.err" || fail "the real library was unexpectedly reachable"
+grep -q 'P5B-PROBE-OK checks=[0-9][0-9]* failures=0 real=0' "$tmp/i.err" \
+    || fail "the probe did not survive the missing real library"
+grep -q 'HAPSIM-SHIM-FAIL .*reason=real-unavailable' "$tmp/i.err" \
+    || fail "the shim did not report the missing real symbol"
+[ -f "$status" ] || fail "no shim status file was written"
+[ "$(stat -c %a "$status")" = "600" ] || fail "the status file is not 0600"
+grep -q '^HAPSIM-SHIM-REAL-FAIL soname=libipc_single.z.so symbol=' "$status" \
+    || fail "the status file has no REAL-FAIL line"
+
+echo "== J. the engine maps a shim failure to reason=symbols / exit 3"
+# The launcher hands the engine a per-instance status path; pre-seeding it is
+# equivalent to a shim having written it during the run and isolates the
+# engine's mapping from the shim's writing.
+mkdir -p "$tmp/data/run/p5b-symbols"
+printf 'HAPSIM-SHIM-REAL-FAIL soname=libipc_single.z.so symbol=x reason=real-unavailable\n' \
+    >"$tmp/data/run/p5b-symbols/hapsim-shim-status"
+chmod 600 "$tmp/data/run/p5b-symbols/hapsim-shim-status"
+set +e
+run_cli "$cli" run com.hapsim.bootstrap --headless --instance p5b-symbols \
+    --host "$layer/host" --sysroot "$sysroot" --data-root "$tmp/data" \
+    --engine "$engine" >"$tmp/j.out" 2>"$tmp/j.err"
+code=$?
+set -e
+[ "$code" -eq 3 ] || { tail -20 "$tmp/j.out"; tail -10 "$tmp/j.err"; fail "engine exited $code, expected 3"; }
+grep -q 'reason=symbols' "$tmp/j.out" || fail "the engine did not report reason=symbols"
+grep -q 'HAPSIM-RUN exit status=3' "$tmp/j.out" || fail "the CLI did not forward exit 3"
+grep -q 'engine: shim forward failure: HAPSIM-SHIM-REAL-FAIL' "$tmp/j.err" \
+    || fail "the engine did not log the shim failure"
+if grep -q 'HAPSIM-BOOTSTRAP-OK' "$tmp/j.out" "$tmp/j.err"; then
+    fail "a shim forward failure was reported as a successful bootstrap"
+fi
 
 echo "== F. host stub with a shim-bearing pack stays a stub (no false green)"
 set +e

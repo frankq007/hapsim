@@ -26,6 +26,10 @@
 
 #include "semantics.h"
 
+/* All probe output goes to stderr: when hapsim-launch uses this binary as the
+ * engine, stdout is reserved for the engine protocol. */
+#define say(...) fprintf(stderr, __VA_ARGS__)
+
 #define IPC_SONAME "libipc_single.z.so"
 #define PARCEL_STORAGE 512
 
@@ -181,7 +185,7 @@ static void parcel_lifecycle(unsigned char *p, fn_ctor ctor, fn_dtor dtor, fn_wr
     size_t used = raw_size(p);
     const void *back = rraw(p, 5);
     int same = back != NULL && memcmp(back, "P5-B", 5) == 0;
-    printf("P5B-PARCEL empty=%zu wrote=%d used=%zu readback=%d\n", empty, wrote, used, same);
+    say("P5B-PARCEL empty=%zu wrote=%d used=%zu readback=%d\n", empty, wrote, used, same);
     check(empty == 0, "new MessageParcel reported a non-empty raw buffer");
     if (g_real) {
         check(wrote == 1, "WriteRawData was not forwarded to the real library");
@@ -210,7 +214,7 @@ static void parcel_token(unsigned char *p, fn_ctor ctor, fn_dtor dtor, fn_write_
     memset(out, 0xaa, sizeof out);
     rtok(out, p);
     int roundtrip = u16_equals_ascii(out, descriptor);
-    printf("P5B-TOKEN wrote=%d roundtrip=%d raw=%02x%02x%02x%02x%02x%02x%02x%02x\n", wrote,
+    say("P5B-TOKEN wrote=%d roundtrip=%d raw=%02x%02x%02x%02x%02x%02x%02x%02x\n", wrote,
            roundtrip, out[0], out[1], out[2], out[3], out[4], out[5], out[6], out[7]);
     *available = wrote == 1;
     if (g_real && wrote == 1)
@@ -227,20 +231,20 @@ static void parcel_objects(unsigned char *p, fn_ctor ctor, fn_dtor dtor, fn_writ
     int wrote_null = wobj(p, &null_sptr);
     void *null_read = (void *)1;
     robj(&null_read, p);
-    printf("P5B-OBJ null_write=%d null_read=%d\n", wrote_null, null_read == NULL);
+    say("P5B-OBJ null_write=%d null_read=%d\n", wrote_null, null_read == NULL);
 
     void *fake_sptr = g_fake_refs;
     int wrote_fake = wobj(p, &fake_sptr);
     void *fake_read = NULL;
     robj(&fake_read, p);
-    printf("P5B-OBJ fake_write=%d fake_match=%d\n", wrote_fake,
+    say("P5B-OBJ fake_write=%d fake_match=%d\n", wrote_fake,
            fake_read == (void *)g_fake_refs);
 
     void *fake_ashmem = g_fake_refs;
     int wrote_ashmem = washmem(p, &fake_ashmem);
     void *ashmem_read = NULL;
     rashmem(&ashmem_read, p);
-    printf("P5B-ASHMEM write=%d match=%d\n", wrote_ashmem,
+    say("P5B-ASHMEM write=%d match=%d\n", wrote_ashmem,
            ashmem_read == (void *)g_fake_refs);
 
     if (g_real) {
@@ -281,7 +285,7 @@ static void parcel_fd(unsigned char *p, fn_ctor ctor, fn_dtor dtor, fn_write_fd 
             data_ok = read(got, &c, 1) == 1 && c == 'x';
         }
     }
-    printf("P5B-FD write=%d contains=%d read=%d same_inode=%d data=%d\n", wrote, contains, got,
+    say("P5B-FD write=%d contains=%d read=%d same_inode=%d data=%d\n", wrote, contains, got,
            same, data_ok);
     if (g_real) {
         check(wrote == 1, "WriteFileDescriptor did not accept the fd");
@@ -312,18 +316,18 @@ static void parcel_forged(unsigned char *p, fn_ctor ctor, fn_dtor dtor, fn_write
     int wrote = write_raw(wraw, p, &forged, sizeof forged);
     void *obj = (void *)1;
     robj(&obj, p);
-    printf("P5B-FORGED obj_write=%d obj_read=%d\n", wrote, obj == NULL);
+    say("P5B-FORGED obj_write=%d obj_read=%d\n", wrote, obj == NULL);
 
     HandleBlob bad_magic = {0x00000000u, 0, 0};
     (void)write_raw(wraw, p, &bad_magic, sizeof bad_magic);
     void *obj2 = (void *)1;
     robj(&obj2, p);
-    printf("P5B-FORGED bad_magic_read=%d\n", obj2 == NULL);
+    say("P5B-FORGED bad_magic_read=%d\n", obj2 == NULL);
 
     HandleBlob forged_fd = {0x48415046u, 0, 0x1122334455667788ULL};
     (void)write_raw(wraw, p, &forged_fd, sizeof forged_fd);
     int fd = rfd(p);
-    printf("P5B-FORGED fd_read=%d\n", fd);
+    say("P5B-FORGED fd_read=%d\n", fd);
 
     if (g_real) {
         check(obj == NULL, "a forged remote-object id produced an object");
@@ -341,36 +345,45 @@ static void dispatch_checks(unsigned char *data, unsigned char *reply, unsigned 
     ctor(reply);
 
     int rc = on_remote(g_stub401, 7, data, reply, opt);
-    printf("P5B-DISPATCH via=on-remote-request code=7 rc=%d calls=%d\n", rc, g_handler_calls);
+    say("P5B-DISPATCH via=on-remote-request code=7 rc=%d calls=%d\n", rc, g_handler_calls);
     check(rc == 0, "OnRemoteRequest did not dispatch a registered SA");
     check(g_handler_calls == 1, "the registered handler was not called");
 
     rc = on_remote(g_stub401, 9, data, reply, opt);
-    printf("P5B-DISPATCH via=on-remote-request code=9 rc=%d\n", rc);
+    say("P5B-DISPATCH via=on-remote-request code=9 rc=%d\n", rc);
     check(rc == 123, "a non-trivial handler result was not returned");
 
     rc = on_remote(g_stub401, 7, NULL, reply, opt);
-    printf("P5B-DISPATCH invalid-parcel-null rc=%d\n", rc);
+    say("P5B-DISPATCH invalid-parcel-null rc=%d\n", rc);
     check(rc == HAPSIM_IPC_ERR_INVALID_PARCEL, "a NULL data parcel was not rejected");
 
     rc = on_remote(g_stub401, 7, (void *)g_unregistered, reply, opt);
-    printf("P5B-DISPATCH invalid-parcel-unregistered rc=%d\n", rc);
+    say("P5B-DISPATCH invalid-parcel-unregistered rc=%d\n", rc);
     check(rc == HAPSIM_IPC_ERR_INVALID_PARCEL, "an unregistered parcel was not rejected");
 
     rc = on_remote(g_unregistered, 7, data, reply, opt);
-    printf("P5B-DISPATCH unknown-object rc=%d\n", rc);
+    say("P5B-DISPATCH unknown-object rc=%d\n", rc);
     check(rc == HAPSIM_IPC_ERR_UNKNOWN_OBJECT, "an unregistered stub was not rejected");
 
     rc = on_remote(g_stub403, 7, data, reply, opt);
-    printf("P5B-DISPATCH unimplemented rc=%d\n", rc);
+    say("P5B-DISPATCH unimplemented rc=%d\n", rc);
     check(rc == HAPSIM_IPC_ERR_UNIMPLEMENTED, "a NULL handler did not return unimplemented");
 
     rc = send(g_stub401, 7, data, reply, opt);
-    printf("P5B-DISPATCH via=send-request rc=%d\n", rc);
+    say("P5B-DISPATCH via=send-request rc=%d\n", rc);
     check(rc == 0, "SendRequest did not dispatch a registered SA");
 
+    rc = send(g_stub401, 7, NULL, reply, opt);
+    say("P5B-DISPATCH via=send-request invalid-parcel rc=%d\n", rc);
+    check(rc == HAPSIM_IPC_ERR_INVALID_PARCEL, "SendRequest did not reject a NULL parcel");
+
+    rc = send(g_unregistered, 7, data, reply, opt);
+    say("P5B-DISPATCH via=send-request unknown-object rc=%d\n", rc);
+    check(rc == HAPSIM_IPC_ERR_UNKNOWN_OBJECT,
+          "SendRequest did not reject an unregistered stub");
+
     rc = process(g_stub401, 9, data, reply, opt);
-    printf("P5B-DISPATCH via=process-proto rc=%d\n", rc);
+    say("P5B-DISPATCH via=process-proto rc=%d\n", rc);
     check(rc == 123, "ProcessProto did not return the handler result");
 
     dtor(data);
@@ -389,7 +402,7 @@ static void identity_checks(void)
     int real_uid = (int)getuid();
     int real_pid = (int)getpid();
     int marker = (int)(a >> 32) == (int)TOKEN_MARKER;
-    printf("P5B-ID self=%016llx repeat=%d calling=%08x uid=%d pid=%d real_uid=%d "
+    say("P5B-ID self=%016llx repeat=%d calling=%08x uid=%d pid=%d real_uid=%d "
            "real_pid=%d marker=%d stable=%d\n",
            a, a == b, token, uid(), pid(), real_uid, real_pid, marker, a == b);
     check(a == b, "the synthetic token changed between calls");
@@ -405,7 +418,7 @@ static void broker_check(void)
 {
     fn_get get = (fn_get)need(SYM_BROKER_GET);
     void *instance = get();
-    printf("P5B-BROKER instance=%d\n", instance != NULL);
+    say("P5B-BROKER instance=%d\n", instance != NULL);
     if (g_real)
         check(instance != NULL, "BrokerRegistration::Get returned NULL");
 }
@@ -415,7 +428,7 @@ static void report_trace_file(void)
     const char *path = getenv("HAPSIM_TRACE_SA_FILE");
     const char *spec = getenv("HAPSIM_TRACE_SA");
     if (path == NULL || path[0] == '\0') {
-        printf("P5B-TRACE spec=%s file=none\n", spec != NULL ? spec : "unset");
+        say("P5B-TRACE spec=%s file=none\n", spec != NULL ? spec : "unset");
         return;
     }
     FILE *file = fopen(path, "re");
@@ -435,7 +448,7 @@ static void report_trace_file(void)
         }
         fclose(file);
     }
-    printf("P5B-TRACE spec=%s lines=%d has401=%d has402=%d\n", spec != NULL ? spec : "unset",
+    say("P5B-TRACE spec=%s lines=%d has401=%d has402=%d\n", spec != NULL ? spec : "unset",
            lines, has401, has402);
 }
 
@@ -446,14 +459,14 @@ int main(int argc, char **argv)
 
     g_ipc = dlopen(IPC_SONAME, RTLD_NOW | RTLD_LOCAL);
     if (g_ipc == NULL) {
-        printf("P5B-PROBE-DLOPEN-FAIL %s\n", dlerror());
+        say("P5B-PROBE-DLOPEN-FAIL %s\n", dlerror());
         return 2;
     }
     Dl_info info;
     const char *path = "unknown";
     if (dladdr((void *)dlsym(g_ipc, SYM_MP_CTOR), &info) != 0 && info.dli_fname != NULL)
         path = info.dli_fname;
-    printf("P5B-PROBE-DLOPEN-OK path=%s\n", path);
+    say("P5B-PROBE-DLOPEN-OK path=%s\n", path);
 
     fn_ctor ctor = (fn_ctor)need(SYM_MP_CTOR);
     fn_dtor dtor = (fn_dtor)need(SYM_MP_DTOR);
@@ -483,7 +496,7 @@ int main(int argc, char **argv)
     ctor(probe_parcel);
     g_real = write_raw(wraw, probe_parcel, "p", 1) == 1;
     dtor(probe_parcel);
-    printf("P5B-PROBE-MODE real=%s\n", g_real ? "present" : "missing");
+    say("P5B-PROBE-MODE real=%s\n", g_real ? "present" : "missing");
 
     /* Every parcel the shim sees is constructed through its ctor, which is
      * also what registers it in the local parcel table. */
@@ -508,7 +521,7 @@ int main(int argc, char **argv)
 
     int token_available = 0;
     parcel_token(p2, ctor, dtor, wtok, rtok, &token_available);
-    printf("P5B-TOKEN available=%d\n", token_available);
+    say("P5B-TOKEN available=%d\n", token_available);
 
     parcel_objects(p3, ctor, dtor, wobj, robj, washmem, rashmem);
     parcel_fd(p4, ctor, dtor, wfd, rfd, contain);
@@ -518,22 +531,22 @@ int main(int argc, char **argv)
         /* The fake SA lives in the probe; only the shim build exports the
          * registration hook.  Against the bare real library this is skipped. */
         int rc = sa_register(401, "probe.sa", g_stub401, probe_handler);
-        printf("P5B-SA-REGISTER saId=401 rc=%d\n", rc);
+        say("P5B-SA-REGISTER saId=401 rc=%d\n", rc);
         check(rc == HAPSIM_IPC_OK, "registering the fake SA failed");
         rc = sa_register(402, "probe.sa.unimplemented", g_stub403, NULL);
-        printf("P5B-SA-REGISTER saId=402 rc=%d\n", rc);
+        say("P5B-SA-REGISTER saId=402 rc=%d\n", rc);
         check(rc == HAPSIM_IPC_OK, "registering the unimplemented fake SA failed");
         rc = sa_register(401, "probe.sa.again", g_stub401, probe_handler);
-        printf("P5B-SA-REGISTER duplicate rc=%d\n", rc);
+        say("P5B-SA-REGISTER duplicate rc=%d\n", rc);
         check(rc == HAPSIM_IPC_ERR_EXISTS, "a duplicate saId was not rejected");
         dispatch_checks(p6, p7, option, ctor, dtor, on_remote, send, process);
     } else {
-        printf("P5B-SA skipped=no-hook\n");
+        say("P5B-SA skipped=no-hook\n");
     }
     identity_checks();
     broker_check();
     report_trace_file();
 
-    printf("P5B-PROBE-OK checks=%d failures=%d real=%d\n", g_checks, g_failures, g_real);
+    say("P5B-PROBE-OK checks=%d failures=%d real=%d\n", g_checks, g_failures, g_real);
     return g_failures == 0 ? 0 : 1;
 }

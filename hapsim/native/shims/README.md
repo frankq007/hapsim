@@ -1,4 +1,4 @@
-# P5-A native shims (spike)
+# P5-A/P5-B native shims
 
 Same-SONAME replacements for two libraries of the HarmonyOS emulator image:
 
@@ -10,10 +10,14 @@ Same-SONAME replacements for two libraries of the HarmonyOS emulator image:
 Both replace the real libraries at once. Replacing only one leaves the closure
 with unresolved symbols, which is why this is not configurable per library.
 
-This is a **spike**: the goal is to prove the interception path works on the
-real image (no missing symbols, no SIGSEGV, intercepted calls logged), not to
-implement samgr/IPC semantics. MessageParcel, binder, SA dispatch, and
-`BundleMgrHelper`'s real connection are P5-B.
+P5-A proved the interception path works on the real image (no missing symbols,
+no SIGSEGV, intercepted calls logged). P5-B adds the semantics that fit without
+a wire: pure-buffer MessageParcel methods forward to the real library; remote
+objects, file descriptors and Ashmem use a local handle table; `IPCObjectStub`
+dispatch returns typed errors; BrokerRegistration forwards to the real registry
+and keeps a local index; identity is synthetic but stable; SA traffic can be
+traced. There is still no binder wire, no DBinder and no type-safe
+`GetSystemAbilityManager` proxy (P5-C).
 
 ## Layout
 
@@ -21,14 +25,17 @@ implement samgr/IPC semantics. MessageParcel, binder, SA dispatch, and
 native/shims/
 ├── build.sh                  # OHOS clang build; requires SDK + image loader
 ├── gen_surface.py            # regenerates maps/stubs/coverage from the .syms
-├── shim_common.{h,c}         # logging, counters, anti-self-recursion resolver
+├── shim_common.{h,c}         # logging, counters, resolver, RefBase bridge, status file
+├── semantics.{h,c}           # portable IPC semantics (parcel/handle/fd/broker/SA/trace)
 ├── samgr_proxy.c             # 7 hand-written entries
-├── ipc_single.c              # 19 hand-written entries (one forwards)
+├── ipc_single.c              # 42 hand-written entries (15 forward, 27 local)
 ├── ldpath.h                  # HAPSIM-LDPATH diagnostic shared with the engine
 ├── generated/                # committed trap assembly generated from surface/
 ├── surface/                  # symbol lists, version scripts, coverage tables
+├── tests/{run.sh,semantics_test.c}  # host unit test for semantics.c (97 checks)
 ├── probe/p5_probe.c          # loads libruntime.z.so, calls PreConnect
 ├── probe/resolve_probe.c     # verifies the resolver does not return the shim
+├── probe/p5b_probe.c         # on-image semantics probe (fake SA, handles, trace)
 └── out/<arch>/               # build output (git-ignored)
 ```
 
@@ -59,19 +66,79 @@ Result: 8 needed from samgr (183 exported) and 104 needed from ipc (701
 exported). Both real libraries version their symbols as `1.0`, so each shim
 uses a version script with the same version; `local: *` hides everything else.
 
-Coverage for the spike (full table in `surface/*_coverage.md`):
+Coverage after P5-B (full table in `surface/*_coverage.md`):
 
-| coverage | count | meaning |
-|---|---|---|
-| entry | 25 | hand-written; controlled result (`NULL`, `0`, `-1`, empty string). 10 of them log `HAPSIM-SHIM-HIT`; the coverage table marks which |
-| forward | 1 | `IPCPayloadStatistics::GetTotalCount` resolves and calls the real library; logs HIT |
-| stub | 85 | generated trap: logs `HAPSIM-SHIM-HIT` and returns 0 |
-| data-zero | 1 | `SystemAbilityLoadCallbackStub` VTT: 160 zero bytes |
-| **not covered** | 175 + 597 | exports of the real libraries not imported by the P0.6 closure; not provided, so a future closure referencing them fails at load |
+| coverage | samgr | ipc | meaning |
+|---|---|---|---|
+| forward | 1 | 15 | transparent: resolves the real symbol and calls it (buffer parcel methods, interface token, BrokerRegistration, ServiceRegistry, `IPCPayloadStatistics::GetTotalCount`) |
+| local | 6 | 27 | shim semantics: handle tables, identity, dispatch, controlled NULL/empty results; no wire or kernel object |
+| stub (trap) | 0 | 62 | generated trap: logs `HAPSIM-SHIM-HIT` and returns 0 |
+| data-zero | 1 | 0 | `SystemAbilityLoadCallbackStub` VTT: 160 zero bytes |
+| **not covered** | 175 | 597 | exports of the real libraries not imported by the P0.6 closure; not provided, so a future closure referencing them fails at load |
 
-The 85 traps are honest placeholders. A trap returning 0 through a non-trivial
-return ABI (e.g. an sret object) can make a caller misbehave; only the paths
-P5-A exercises are known not to. That is why the task stops at interception.
+The remaining traps are honest placeholders for APIs the P0.6 closure imports
+but that this phase does not implement (DBinder, `OnRemoteDump`, death/refresh
+recipients, …). A trap returning 0 through a non-trivial return ABI can make a
+caller misbehave; only the paths the probes and `p5.sh` exercise are known not
+to. A forward that cannot reach the real library is **not** a zero result; see
+"Fail-closed status" below.
+
+## P5-B semantics
+
+The parts that need no real framework live in `semantics.c` (portable C11,
+libc + pthread) so the same code runs in the musl shims and in a host unit
+test. `ipc_single.c` only translates the C++ ABIs (`sptr`, `std::u16string`,
+`std::function`) into opaque pointers.
+
+**MessageParcel.** `MessageParcel` still derives from the real `Parcel` in
+`libutils.z.so`; forwarding the constructor builds a genuine object. The pure
+buffer methods — ctor (both overloads), dtor, `Append`, `ReadRawData`,
+`WriteRawData`, `GetRawDataSize`, `GetRawDataCapacity`, `ReadInterfaceToken`,
+`WriteInterfaceToken` — call the real implementation. Object, fd and Ashmem
+methods are local:
+
+- `WriteRemoteObject`/`ReadRemoteObject`, `WriteAshmem`/`ReadAshmem`: the blob
+  written into the real buffer is 16 bytes `{magic, kind, id}`. The local table
+  maps `id` to the `RefBase*`; `put` retains it once with
+  `RefBase::IncStrongRef(objectId=id)` and the parcel destructor releases it
+  with the same id. Reading does not retain in the shim: the caller constructs
+  its own `sptr`, which increments.
+- `WriteFileDescriptor`/`ReadFileDescriptor`: `F_DUPFD_CLOEXEC` copies the fd;
+  the parcel owns that copy and `ReadFileDescriptor` returns a fresh dup.
+- ids are `(generation << 32) | (slot + 1)`. A forged, stale, out-of-range,
+  wrong-kind or already-released id returns a negative errno and logs
+  `HAPSIM-SHIM-FAIL`; it never aliases a reused slot and never crashes. No
+  binder/ashmem kernel object is faked: these handles are process-local.
+
+**Dispatch.** `IPCObjectStub::{SendRequest,OnRemoteRequest,ProcessProto}` look
+the stub up in a 64-entry local SA registry:
+
+| condition | result |
+|---|---|
+| data/reply NULL or not a registered parcel | `-EINVAL` (`-22`) |
+| stub pointer not registered | `-ENOENT` (`-2`) |
+| registered with a NULL handler | `-ENOSYS` (`-38`) |
+| handler returns N | N (a positive or negative N is returned unchanged) |
+| duplicate `saId` registration | `-EEXIST` (`-17`) |
+
+Each dispatch logs `HAPSIM-SHIM-DISPATCH via=... saId=... code=... result=...
+rc=...`. Production code has no SA registrations yet; `p5b_probe.c` registers a
+fake SA through `hapsim_sa_register`, which the ipc version script exports
+under its HAPSIM-only name (no image library imports it). P5-C's AbilityHost
+will use the same entry.
+
+**BrokerRegistration.** `Get/Register/Unregister/NewInstance` forward to the
+real registry (so `NewInstance` keeps the real behavior), and the shim also
+records a local name→delegator index plus an observation counter, logged as
+`HAPSIM-SHIM-BROKER-REGISTER name=... index=N result=1 count=N`. The real
+`std::function` creator is forwarded, not copied. The local table is protected
+by one mutex; the real call sites are single-threaded during start-up.
+
+**Identity.** `GetCallingPid`/`GetCallingUid` are real; tokens use the fixed
+rule `0x48415053_00000000 | uid` (high word is the "HAPS" marker). Same uid ⇒
+same token on every run; nothing is random. String returns that have no local
+meaning (`GetCallingSid`, device ids, `ResetCallingIdentity`,
+`ConvertToSecureString`) are valid empty strings.
 
 ## Injection and observability
 
@@ -87,13 +154,45 @@ HAPSIM-LDPATH mode=prepend shim="<abs>" order="<colon list>" first="<first>" mat
 ```
 
 Generated traps and the hand-written entries marked `logs HIT` in
-`surface/*_coverage.md` log; the other hand-written entries return their
-controlled result silently. Every intercepted call that logs does so on both
-stderr and the per-instance 0600 log:
+`surface/*_coverage.md` log; many local entries return their controlled result
+silently (a per-call HIT for hot identity paths would flood the log). Every
+intercepted call that logs does so on both stderr and the per-instance 0600 log:
 
 ```
 HAPSIM-SHIM-HIT soname=<shim> symbol=<mangled> caller=engine via=entry|stub|forward count=N
+HAPSIM-SHIM-DISPATCH via=send-request|on-remote-request|process-proto saId=... result=... rc=...
+HAPSIM-SHIM-BROKER-REGISTER name=... index=N result=1 count=N
+HAPSIM-SHIM-FAIL reason=bad-handle|bad-handle-blob|fd-get|sa-register|...
 ```
+
+**Fail-closed status.** A forward that cannot reach the real library writes one
+line to `$HAPSIM_SHIM_STATUS` (the launcher sets it to
+`<instance>/hapsim-shim-status`; `O_TRUNC|O_NOFOLLOW|O_NONBLOCK`, 0600, regular
+file only, first failure only):
+
+```
+HAPSIM-SHIM-REAL-FAIL soname=... symbol=... reason=real-unavailable
+```
+
+The engine reads it after the runtime starts and before reporting READY, and
+maps it to the existing `symbols` failure: `reason=symbols`, exit 3, no
+`HAPSIM-BOOTSTRAP-OK`. This is the only channel that turns a shim forward
+failure into a process failure; a zero from the forward itself is never treated
+as success. Off mode removes the variable and creates no file.
+
+**SA trace.** `--trace-sa[=off|all|saId=N|<file>]` becomes `HAPSIM_TRACE_SA`
+(and `HAPSIM_TRACE_SA_FILE` for a path; a path implies `all`). Every dispatched
+SA call writes
+
+```
+HAPSIM-SA-TRACE saId=... saName=... command=... result=<ok|invalid-parcel|invalid-handle|unimplemented|unknown-object|error> layer=shim-native
+```
+
+to stderr and the instance log, and appends a TSV row (`saId, name, command,
+result, layer`, 0600, `O_APPEND|O_NOFOLLOW`) when a file is given. This is
+**shim-layer observability only**: there is no wire, so "an SA request arrived"
+means it passed through a shim dispatch entry. The default is off, and the
+launcher strips inherited `HAPSIM_TRACE_SA*` variables.
 
 The resolver logs `HAPSIM-SHIM-SKIP ... reason=shim-dir|self|not-regular` and
 `HAPSIM-SHIM-REAL soname=... path=... status=ok|fail`. It requires a regular
@@ -135,9 +234,23 @@ absolute components if the process may change its working directory.
 ## Build and test
 
 ```sh
-native/shims/build.sh          # writes out/x86_64/
-tests/integration/p5.sh        # full spike acceptance (needs .work/sysroot + p06)
+native/shims/build.sh            # writes out/x86_64/ (shims + three probes)
+native/shims/tests/run.sh        # host unit test of semantics.c (97 checks)
+tests/integration/p5.sh          # full acceptance (needs .work/sysroot + p06)
 ```
+
+`p5.sh` stays independent of `run-all.sh` on purpose: `run-all.sh` is the
+P1–P3 gate and does not require the P0.6 extraction, while P5 needs the real
+`libipc_single.z.so`/`libsamgr_proxy.z.so` closure. Run both.
+
+P5-B scenarios in `p5.sh`:
+
+| scenario | what it proves |
+|---|---|
+| G | parcel/token forwarding, object/Ashmem/fd round-trips, forged ids rejected, fake-SA dispatch errors and a non-zero handler result, stable identity, broker singleton |
+| H1/H2/H3 | trace to a 0600 TSV file, `saId=` filtering, and default-off |
+| I | with no real library on the path the shim writes `HAPSIM-SHIM-REAL-FAIL` (0600) and still does not crash |
+| J | the engine maps that status to `reason=symbols`/exit 3 and never prints `HAPSIM-BOOTSTRAP-OK` |
 
 The host (`HAPSIM_NO_RUNTIME`) engine has no dlopen path and never loads these
 shims; there is deliberately no glibc variant pretending otherwise. Note the
@@ -154,28 +267,43 @@ image loader because the probes are OHOS musl binaries.
 
 - Only `libsamgr_proxy.z.so` and `libipc_single.z.so`; param/hilog shims are
   later phases.
-- No wire semantics. `GetSystemAbilityManager` returns NULL, so framework code
-  takes its "service unavailable" path; that is a controlled failure, not a
-  working SA.
-- The shim ABI is an approximation. Calls that are not intercepted are traps
-  returning 0; any export outside the 112-symbol surface is absent and fails
-  at load if a future closure needs it.
+- No wire semantics: no binder thread/transaction, no DBinder, no
+  `OnRemoteDump`, no death/refresh recipient delivery. `GetSystemAbilityManager`
+  still returns NULL (`result=null reason=no-proxy-impl`), so framework code
+  takes its "service unavailable" path; a type-safe local proxy needs a real
+  C++ vtable/RefBase object (P5-C).
+- Handle tables are process-local and bounded: 4096 parcels, 1024 objects per
+  parcel, 256 fds per parcel, 64 SAs, 256 broker names. Exhaustion returns
+  `-ENOMEM`/`-EEXIST` and logs; it never silently drops an entry. A handle
+  carries no wire identity: another process cannot use it.
+- The local SA registry is currently reachable only through the exported
+  `hapsim_sa_register` test hook; production SAs arrive with P5-C. That is why
+  distribution success is covered by the probe/host test, not by the image
+  bootstrap.
+- The shim ABI is an approximation. Calls that remain traps return 0; any
+  export outside the 112-symbol surface (plus the HAPSIM-only
+  `hapsim_shim_resolve_real` and `hapsim_sa_register`) is absent and fails at
+  load if a future closure needs it.
 - The injected `LD_LIBRARY_PATH` applies to every `dlopen` in the engine
   process. Only same-named SONAMEs are affected today, but a future library
   with one of these two SONAMEs would also be intercepted.
 - The per-instance log is written by the shim on first hit; a run that loads
   no shim produces no log file.
-- **Log trust boundary**: the shim appends to `HAPSIM_SHIM_LOG` with
-  `O_NOFOLLOW | O_NONBLOCK` and writes only if `fstat` says `S_ISREG`, so a
-  symlink or FIFO planted in a shared/pre-extracted data root cannot redirect
-  or block the append. The instance directory itself is created 0700 by the
-  launcher/engine; the shim does not re-check its ownership or mode. Treat the
-  data root as belonging to the launching user.
-- **Hit-table thread safety**: `g_hits` insertion (and `g_hit_count`) is not
-  locked; only the per-row count is atomic. This is safe because the
-  framework calls the intercepted entry points from one thread during
-  start-up (what P5-A exercises). A caller that intercepts from several
-  threads at once must add a lock; atomics on `count` alone are not enough.
+- **Log/status trust boundary**: the shim appends to `HAPSIM_SHIM_LOG` and
+  writes `HAPSIM_SHIM_STATUS` with `O_NOFOLLOW | O_NONBLOCK` and only if
+  `fstat` says `S_ISREG`, so a symlink or FIFO planted in a shared/pre-extracted
+  data root cannot redirect or block the write. The instance directory itself
+  is created 0700 by the launcher/engine; the shim does not re-check its
+  ownership or mode. Treat the data root as belonging to the launching user.
+  The engine reads the status file with `fopen` and only trusts a first line
+  beginning `HAPSIM-SHIM-REAL-FAIL`; a stale file from a previous run can
+  therefore mask a good run, which is why the launcher uses a per-instance
+  path and the file is 0600 inside a 0700 directory.
+- **Thread safety**: the semantics core guards its tables with one mutex. The
+  hit table (`g_hits`) is not locked (only its counters are atomic); this is
+  safe for the single-threaded start-up path P5 exercises. Broker registration
+  is recorded under the mutex but the real call is single-threaded at start-up.
+  A caller that enters the shims from several threads must review both.
 - The resolver order is the literal `LD_LIBRARY_PATH` order; `access()` and
   then `dlopen()` are two syscalls, so a concurrently replaced candidate can
   still fail at load. It is then logged `status=fail` and skipped like any

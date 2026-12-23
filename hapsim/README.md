@@ -66,10 +66,10 @@ tools/                                  tools/
 | [crates/hapsim-launch/](crates/hapsim-launch/) | `launcher.conf` 生成与原子写入 |
 | [native/engine/](native/engine/) | engine：conf/argv、实例目录、flock 锁、`control.sock` bind、param 灌入、Bootstrap argv 构造与结果映射 |
 | [native/runtime-shim/](native/runtime-shim/) | 唯一接触 ArkVM JSNApi ABI 的层：模块记录实例化、导出查找、可调用性检查、以单个 `string[]` 调用 `main`；缺 `HasPendingException` 时降级 |
-| [native/shims/](native/shims/) | P5-A：`libsamgr_proxy.z.so`/`libipc_single.z.so` 同 SONAME shim、`nm -D` 符号面、生成 trap、LDPATH 诊断与两个探针 |
+| [native/shims/](native/shims/) | P5-A/P5-B：`libsamgr_proxy.z.so`/`libipc_single.z.so` 同 SONAME shim、`nm -D` 符号面、可移植语义核心（parcel/句柄/fd/分发/注册表/身份/trace）、生成 trap 与三个镜像探针 |
 | [tests/integration/p1.sh](tests/integration/p1.sh) | P1/P2 验收：config-only、dry-run、engine exec、实例/param、`--fresh`/`--timeout`、instances/path |
 | [tests/integration/p3.sh](tests/integration/p3.sh) | P3 验收：镜像 ArkVM 执行 bootstrap，逐个查询 53 个注册项，断言 2 个手写 SA 与 stub 划分（`window_manager` 同时断言 `id=9000` 和 `name`） |
-| [tests/integration/p5.sh](tests/integration/p5.sh) | P5-A 验收：真实镜像下 shim 前置注入与顺序、P3 bootstrap、eager binding、PreConnect 拦截、off 回退、防自递归 |
+| [tests/integration/p5.sh](tests/integration/p5.sh) | P5-A/P5-B 验收：真实镜像下 shim 前置注入与顺序、P3 bootstrap、eager binding、PreConnect 拦截、off 回退、防自递归、parcel/句柄/fd/分发/注册表/身份/trace、坏真实库 fail-closed 与 engine 映射 |
 | [tests/integration/run-all.sh](tests/integration/run-all.sh) | P1–P3 一条命令全跑：cargo test、engine selftest、bootstrap selftest（缺 node 则 exit 2）、P1/P2、P3；缺镜像 sysroot 时 P3 不运行，打印 `HAPSIM-P1-P3-SKIPPED` 并以 exit 2 结束（显式 `HAPSIM_ALLOW_P3_SKIP=1` 时 exit 0；两种情况都不打印 OK，见下） |
 | [arkts/bootstrap/](arkts/bootstrap/) | `bootstrap.js`/`selftest.js` 与 `hapsim-bootstrap.abc`：ES module 导出 `main(args)`；SamgrHost + 53 个注册项（2 个手写 SA + 51 个空壳） |
 | [spikes/p0/](spikes/p0/) | P0/P0.5 演示：执行 `.abc`；`hap_host` 按 `@bundle:` 记录执行 HAP 的 `ets/modules.abc` |
@@ -92,7 +92,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 187 个：167 单元 + 20 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 189 个：169 单元 + 20 CLI 黑盒契约）+ `p1.sh` |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
 | OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并按 `main_module`/`main_function` 调用 `Bootstrap.main(args)` | 已实现（依赖本地镜像 sysroot）；入口缺失 `bootstrap-entry-missing`，`main` 未捕获异常 `bootstrap-failed`，缺 `HasPendingException` 降级 `bootstrap-unverified` | `selftest.sh`（fake VM：入口名/argv 逐元素、entry-missing、throw、成功事件）+ `p3.sh` |
@@ -106,7 +106,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 | HAP 预检（P4-A）：`zip` crate（central directory + DEFLATE），取 `module.json`/`config.json`，`hap_meta::validate_metadata` 已接线；同时提取 `app.versionName`/`versionCode` 与 abilities 列表（不改变既有文本/JSON 字段） | 已实现；预检本身不安装、不写 data root、不 exec、不校验签名 | `cargo test`（`hapsim-hap` 单测）+ `p4.sh`（32 个 fixture：两种压缩、FA/stage、缺条目、坏元数据、zip-slip/绝对路径/符号链接、空名/NUL/反斜杠/盘符、EOCD 少报条目、cd_size 缩短隐藏条目、前置字节（相对 cd_offset）、条目数超限、实际遍历超 4 MiB 而 cd_size 谎报、超大/zip-bomb/声明总量超限、非 ZIP、加密、bundle 不一致，以及 P4-B 的 installable-v1/v2、version-missing/version-invalid） |
 | HAP 安装（P4-B 第 1 轮）：真实 `run --hap` 在实例锁内预检 → 安装 → 写 launcher.conf → exec；`<data-root>/data/bundles/<bundle>/<version>/` 含解压树 + `bundle.json`（0600）+ `base.hap`（0600）；同版本重装幂等、不同版本共存；失败时回滚，正常成功与本机可复现的失败都不留 `.tmp-*`/`.old-*`；若新版本已激活但删除上一版本树失败，返回 `install-atomic`、错误文本给出残留 `.old-*` 路径，新版本保持 active 且不打印 `HAPSIM-BUNDLE-INSTALLED`；锁被占用时 `install-locked` | 已实现；P4-B 第 2 轮的 bootstrap 入口已接线（见上行）；AppRunner、签名校验仍未实现 | `cargo test`（`hapsim-install` 单测：树/权限/manifest/SHA-256/幂等/共存/失败原子性）+ `p4.sh`（安装树/0600/0700/bundle.json 字段/base.hap 摘要/engine 标记、--json 单文档、幂等、共存、install-locked、版本拒绝零写、0555 失败后旧版本完好；root 跳过打印 `HAPSIM-P4B-ATOMIC-SKIPPED reason=root`） |
 | AbilityRuntime / ArkUI / 首帧 / dump-views / 输入 | 未实现（P5–P8）；只有 P0.6 的离屏绘制 spike 证据 | `spikes/p06/` |
-| native `libsamgr_proxy` / `libipc_single` 同 SONAME shim | **P5-A spike 已实现**（2026-12-23）：两库同换、launch 前置注入、入口拦截与日志；只拦截不实现（`GetSystemAbilityManager` 返回 NULL，其余未列出的导出不提供） | `tests/integration/p5.sh`（真实镜像：P3 bootstrap 在 shim 下通过、`LD_BIND_NOW=1` 无缺符号、PreConnect 命中 GetInstance/GetSystemAbilityManager、off 不注入、防自递归） |
+| native `libsamgr_proxy` / `libipc_single` 同 SONAME shim | **P5-B 语义已实现**（2026-12-23）：纯 buffer 的 MessageParcel 方法透明转发真实库；remote object/fd/Ashmem 用本地世代句柄表（不伪造内核对象）；`IPCObjectStub` 分发返回受控负 errno；BrokerRegistration 转发真实注册表并记本地索引；身份 token 稳定可复现；`GetSystemAbilityManager` 仍返回 NULL 并打日志（无线程安全的类型安全代理，留 P5-C）；未列出的导出不提供 | `tests/integration/p5.sh`（A/B/A2–A4/C/D/E1–E2 保持绿，新增 G/H1–H3/I/J：真实镜像下的 parcel/句柄/fd/分发/身份、trace 三态、坏真实库状态文件、engine→`reason=symbols`/exit 3） |
 | CLI 并发拒绝 | 已实现：写 conf 前用非阻塞 `flock` 探测并持有 `.lock` 整个写路径（不看 `control.sock`）；`--fresh` 的删除在 engine 持锁后执行，`p1.sh` 用外部 `flock` 验证不会删除活实例的数据 | 见下 |
 | `--desktop-notifications`、`--deny-permissions` 等其余列出的选项 | 未接受（unknown option → exit 2） | — |
 
@@ -756,37 +756,69 @@ fallback** 真正生效（launch 用它作基底再前置 shim）；调用方已
 只前置、不重排（非 UTF-8 分量按原字节保留）。其余 env 条目与顺序策略
 仍开放（见 DESIGN §18.2 第 3 项）。
 
-### P5-A native shim spike（2026-12-23）
+### P5-A/P5-B native shim（2026-12-23）
 
 代码在 [native/shims/](native/shims/)：两个同 SONAME shim
 （`libsamgr_proxy.z.so` / `libipc_single.z.so`）、符号面清单
-（`surface/*.syms`，由镜像闭包的 `nm -D` 求出）、生成的通用 trap、以及
-一个加载 `libruntime.z.so` 并调用 `BundleMgrHelper::PreConnect` 的探针。
+（`surface/*.syms`，由镜像闭包的 `nm -D` 求出）、可移植语义核心
+（`semantics.c/h`，libc+pthread，可宿主机单测）、生成的通用 trap，以及
+三个镜像探针（`p5_probe`、`resolve_probe`、`p5b_probe`）。
 
 - **注入**由 launch 完成，engine 只读环境并打印生效顺序；shim 目录按 pack
   层 + engine ABI 解析，只进入这一次 spawn 的 envp。
-- **拦截**：`SystemAbilityManagerClient::GetInstance`、
-  `GetSystemAbilityManager`、`IPCSkeleton` 的 identity/pid/token 入口等
-  返回受控值；其余 85 个 ipc 导出是通用 trap（记录后返回 0）。两库必须
-  **同换**：只换一个时闭包会缺符号。
+- **三类入口**（完整表见 `surface/*_coverage.md`）：ipc 104 个导出中
+  42 个是手写语义（`forward` 透明转发真实库 / `local` 本地语义 / 受控
+  结果），其余 62 个是通用 trap（记录 HIT 后返回 0）；samgr 8 个导出中
+  7 个手写（`GetSystemAbilityManager` 是受控 NULL + 日志）。
+- **P5-B 语义**：
+  - MessageParcel 的纯 buffer 方法（ctor/dtor/Append/Read|WriteRawData/
+    raw size/interface token）转发给真实库（`libutils.z.so` 的 Parcel 仍是
+    真实现）；转发找不到真实符号时**不返回假 0**，而是写
+    `<instance>/hapsim-shim-status` 的 `HAPSIM-SHIM-REAL-FAIL` 行，engine
+    在 READY 之前把它映射为 `reason=symbols` / exit 3。
+  - `Write/ReadRemoteObject`、`Write/ReadFileDescriptor`、
+    `Write/ReadAshmem`、`ContainFileDescriptors` 用本地表：对象是
+    `RefBase*` 引用的句柄（put 时 retain，parcel 析构释放）、fd 用
+    `F_DUPFD_CLOEXEC` 复制、Ashmem 与 remote 句柄按 kind 区分；句柄带
+    世代号，伪造/过期/越界 id 返回负 errno 并记日志，不伪造 binder/内核对象。
+  - `IPCObjectStub::{SendRequest,OnRemoteRequest,ProcessProto}` 按注册的
+    stub 指针分发：坏 parcel `-EINVAL(-22)`、未知对象 `-ENOENT(-2)`、
+    无 handler `-ENOSYS(-38)`；handler 的返回值原样返回（不吞成 0）。
+  - BrokerRegistration 的 `Get/Register/Unregister/NewInstance` 转发真实
+    注册表（保证行为正确），同时记录本地 name→delegator 索引与计数
+    （`HAPSIM-SHIM-BROKER-REGISTER name=... index=N result=1 count=N`）。
+  - 身份：pid/uid 取真实值；token 是固定规则
+    `0x48415053_00000000 | uid`（高 32 位 "HAPS" 标记），可复现、非随机。
+  - SA 注册表/分发在 shim 内（目前只有测试探针通过导出的
+    `hapsim_sa_register` 注册；生产侧的 SA 由 P5-C AbilityHost 提供）。
+- **`--trace-sa[=SPEC]`**（DESIGN §7.5.3）：`off`（默认）/`all`/`saId=N`/
+  文件路径。命中的分发写一行 `HAPSIM-SA-TRACE saId=... saName=...
+  command=... result=... layer=shim-native` 到 stderr 与实例日志；给文件
+  路径时另追加 TSV（0600）。当前只在 shim 层可观测：没有真实 wire，
+  “到达的 SA 请求”指经过 shim 分发入口的调用。
 - **防自递归**：shim 要真实实现时按 `LD_LIBRARY_PATH` 跳过 shim 目录与
   自己的文件，用绝对路径 `dlopen(..., RTLD_LAZY | RTLD_LOCAL)`；可用
   `resolve_probe` 验证 `same_handle=0 same_symbol=0`。
 - **实例隔离**：shim 日志写到 `<instance>/hapsim-shim.log`（0600，
   `HAPSIM_SHIM_LOG` 指向它），同时镜像到 stderr；每行
-  `HAPSIM-SHIM-HIT soname=... symbol=... caller=engine via=entry|stub|forward count=N`。
+  `HAPSIM-SHIM-HIT ... via=entry|stub|forward count=N`，以及
+  `HAPSIM-SHIM-DISPATCH`/`HAPSIM-SHIM-FAIL`/`HAPSIM-SHIM-BROKER-*`。
 - **开关**：`HAPSIM_SHIM_MODE=off`（默认 `prepend`；其他值 exit 2）。
+  off 模式不注入、不写状态/日志，输出与 P5 之前逐字节一致。
 - **跑法**：`tests/integration/p5.sh`（需要 `.work/sysroot` 与
   `.work/sysroot-p06`；后者缺失时会尝试用 `tools/image` 从镜像重建，
-  失败则 exit 2，不假绿）。
+  失败则 exit 2，不假绿）。它有意独立于 `run-all.sh`（后者只跑
+  P1–P3），因为 P5 需要 P0.6 闭包。
 
-限制（spike，不是 P5-B）：MessageParcel/IPC wire 语义、SA 分发、
-`BundleMgrHelper` 的真实连接都没有实现；`GetSystemAbilityManager`
-返回 NULL，framework 走“服务不可用”分支。未列在 `surface/*.syms` 里的
-真实导出（samgr 175 个、ipc 597 个）**不提供**——将来闭包引用到它们会
-在加载期缺符号。全局 `LD_LIBRARY_PATH` 会影响 engine 进程内每一次
-`dlopen`，只是同 SONAME 的两个库命中 shim；shim 与真实库的 ABI 只是
-“调用不崩”的近似，不是 wire/ABI 兼容实现。
+限制（诚实边界）：没有真实 IPC wire、没有 binder 线程/事务、没有
+DBinder、没有 `OnRemoteDump`；死亡/刷新 recipient 只是 trap；
+`GetSystemAbilityManager` 仍返回 NULL（类型安全的本地代理需要真实
+C++ vtable/RefBase 对象，留 P5-C）；`BrokerRegistration::Register` 的
+真实 `std::function` 只转发不复制；句柄表是进程内表，不跨进程。
+未列在 `surface/*.syms` 里的真实导出（samgr 175 个、ipc 597 个）
+**不提供**——将来闭包引用到它们会在加载期缺符号。全局
+`LD_LIBRARY_PATH` 会影响 engine 进程内每一次 `dlopen`，只是同 SONAME
+的两个库命中 shim；ABI 只是“调用不崩”的近似，不是 wire 兼容实现。
 
 ## 一句话架构
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the P5-A same-SONAME shims and the two OHOS probes.
+# Build the P5-A/P5-B same-SONAME shims and the three OHOS probes.
 #
 # Requires the HarmonyOS SDK clang and the image loader (the probes are OHOS
 # musl binaries).  The host (HAPSIM_NO_RUNTIME) engine never loads these: it
