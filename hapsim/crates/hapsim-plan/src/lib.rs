@@ -201,6 +201,11 @@ pub struct Options {
     /// Present for a real `run --hap`; the installer runs under the instance
     /// lock before launcher.conf is written.
     pub install: Option<InstallRequest>,
+    /// P5-B SA trace spec: `off` (default), `all`, or `saId=N`.  Only the
+    /// shim layer can observe requests today (DESIGN §7.5.3).
+    pub trace_sa: Option<String>,
+    /// Optional TSV destination for the SA trace.
+    pub trace_sa_file: Option<PathBuf>,
 }
 
 impl Options {
@@ -253,6 +258,11 @@ impl Options {
             data_root,
             want: self.want.clone(),
             install: self.install.clone(),
+            trace_sa: match self.trace_sa.as_deref() {
+                None | Some("") | Some("off") => "off".to_string(),
+                Some(value) => value.to_string(),
+            },
+            trace_sa_file: self.trace_sa_file.clone(),
         })
     }
 }
@@ -278,6 +288,10 @@ pub struct Plan {
     pub want: Vec<WantParam>,
     /// P4-B install step, executed by `hapsim-run` under the instance lock.
     pub install: Option<InstallRequest>,
+    /// `off` (default), `all`, or `saId=N`; the shim emits HAPSIM-SA-TRACE.
+    pub trace_sa: String,
+    /// Optional TSV file for the SA trace.
+    pub trace_sa_file: Option<PathBuf>,
 }
 
 impl Plan {
@@ -560,6 +574,8 @@ mod tests {
             data_root: root.to_path_buf(),
             want: Vec::new(),
             install: None,
+            trace_sa: None,
+            trace_sa_file: None,
         }
     }
 

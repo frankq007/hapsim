@@ -38,7 +38,27 @@ long hapsim_shim_unhandled_ipc(long id, const char *symbol);
 void *hapsim_shim_resolve_real(const char *soname);
 void *hapsim_shim_real_open(const char *soname, char *path, size_t path_size);
 
-/* dlsym on the resolved real library; used by the single forward probe. */
+/* dlsym on the resolved real library; used by the forwarded entries. */
 void *hapsim_shim_real_symbol(const char *soname, const char *symbol);
+
+/* Log one line to stderr and the per-instance 0600 log (same channel as
+ * HAPSIM-SHIM-HIT).  Used as the semantics core's logger. */
+void hapsim_shim_log_line(const char *line);
+
+/* Take/drop one strong reference on `refs` (the RefBase* held by an sptr) via
+ * the real libutils.  Returns 0 on success, -1 when the symbol is missing;
+ * the handle table refuses to store a reference it cannot retain. */
+int hapsim_shim_ref_inc(void *refs, const void *owner);
+int hapsim_shim_ref_dec(void *refs, const void *owner);
+
+/* 1 when both RefBase symbols resolved; the semantics core refuses to store a
+ * reference when this is 0 (fail-closed rather than a lifetime bug). */
+int hapsim_shim_ref_available(void);
+
+/* Record a fatal forward failure: a forwarded entry could not reach the real
+ * implementation.  Writes a machine-readable status line to
+ * $HAPSIM_SHIM_STATUS (launcher-provided, per instance) and logs the reason.
+ * Control flow is unchanged; the caller still returns its controlled error. */
+void hapsim_shim_fatal(const char *soname, const char *symbol, const char *detail);
 
 #endif

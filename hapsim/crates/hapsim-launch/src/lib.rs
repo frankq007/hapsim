@@ -106,6 +106,10 @@ pub fn expand_library_search_path(host: &Path) -> OsString {
 pub const SHIM_MODE_ENV: &str = "HAPSIM_SHIM_MODE";
 pub const SHIM_DIR_ENV: &str = "HAPSIM_SHIM_DIR";
 pub const SHIM_LOG_ENV: &str = "HAPSIM_SHIM_LOG";
+/// Per-instance file the shim writes only when a forwarded entry cannot reach
+/// the real library.  The engine maps it to `symbols`/exit 3 (DESIGN §7.3.2
+/// acceptance 3), so a broken pack is never a legitimate zero result.
+pub const SHIM_STATUS_ENV: &str = "HAPSIM_SHIM_STATUS";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShimMode {
@@ -141,6 +145,7 @@ impl ShimMode {
 pub struct ShimPlan {
     pub dir: PathBuf,
     pub log: PathBuf,
+    pub status: PathBuf,
 }
 
 /// `$H/lib64/hapsim/shims/<arch>/` (DESIGN §6.2, §7.3.2).  `<arch>` is the
@@ -193,6 +198,7 @@ pub fn plan_shim(
     Some(ShimPlan {
         dir,
         log: instance_dir.join("hapsim-shim.log"),
+        status: instance_dir.join("hapsim-shim-status"),
     })
 }
 
@@ -622,7 +628,10 @@ pub fn render(plan: &Plan, paths: &LaunchPaths) -> String {
         line(&mut out, "timeout_ms", &timeout.to_string());
     }
     line(&mut out, "jdwp", "off");
-    line(&mut out, "trace_sa", "off");
+    line(&mut out, "trace_sa", &plan.trace_sa);
+    if let Some(trace_file) = &plan.trace_sa_file {
+        line(&mut out, "trace_sa_file", &trace_file.display().to_string());
+    }
     out
 }
 
@@ -722,6 +731,8 @@ mod tests {
             data_root: root.to_path_buf(),
             want: Vec::new(),
             install: None,
+            trace_sa: None,
+            trace_sa_file: None,
         }
         .plan()
         .unwrap()
@@ -1061,6 +1072,7 @@ mod tests {
         let plan = plan_shim(ShimMode::Prepend, &host, &engine, &instance).unwrap();
         assert_eq!(plan.dir, dir);
         assert_eq!(plan.log, instance.join("hapsim-shim.log"));
+        assert_eq!(plan.status, instance.join("hapsim-shim-status"));
         assert!(plan_shim(ShimMode::Off, &host, &engine, &instance).is_none());
         std::fs::remove_dir_all(&root).ok();
     }

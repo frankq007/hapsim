@@ -175,6 +175,9 @@ RUN OPTIONS
   --headless/--window   sets const.hapsim.headless (no presenter yet: inert)
   --system-bars         fake status/navigation bars
   --timeout SEC         overall timeout (engine is killed, exit 124)
+  --trace-sa[=SPEC]     record SA requests that reach shim dispatch.  SPEC is
+                        off (default), all, saId=N, or a TSV file path; today
+                        only the shim layer is observable (no samgr wire)
   --renderer auto|software   (gpu rejected: exit 2; auto resolves to software)
   --audio auto|null          (host rejected: exit 2)
   --verify-signature         rejected (exit 2): HAP signatures are never verified
@@ -681,6 +684,8 @@ struct ParsedRun {
     dry_run: bool,
     json: bool,
     want: Vec<hapsim_plan::WantParam>,
+    trace_sa: Option<String>,
+    trace_sa_file: Option<PathBuf>,
 }
 
 fn split_want(args: &[String]) -> (&[String], Vec<String>) {
@@ -719,6 +724,60 @@ fn parse_seconds(value: &str, flag: &str) -> Result<u64> {
     Ok((secs * 1000.0).round() as u64)
 }
 
+/// A token that selects what to trace, as opposed to a file path.  This is the
+/// only form `--trace-sa` consumes from the next argv slot; a bare bundle name
+/// therefore cannot be eaten by accident.
+fn is_trace_spec(value: &str) -> bool {
+    value == "off"
+        || value == "all"
+        || value
+            .strip_prefix("saId=")
+            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// `--trace-sa[=SPEC]` (DESIGN §7.5.3).
+///
+/// SPEC is `off`, `all`, `saId=N`, or a file path.  A path means "trace all
+/// and append TSV to the file".  With no value the next token is consumed only
+/// if it looks like a spec, so `--trace-sa <bundle>` works.
+fn parse_trace_sa(
+    parsed: &mut ParsedRun,
+    head: &[String],
+    i: &mut usize,
+    inline: Option<&str>,
+) -> Result<()> {
+    let value: Option<String> = match inline {
+        Some(value) if !value.is_empty() => Some(value.to_string()),
+        Some(_) => None,
+        None => match head.get(*i + 1) {
+            Some(next) if is_trace_spec(next) => {
+                *i += 1;
+                Some(next.clone())
+            }
+            _ => None,
+        },
+    };
+    match value.as_deref() {
+        None | Some("all") => {
+            parsed.trace_sa = Some("all".into());
+            parsed.trace_sa_file = None;
+        }
+        Some("off") => {
+            parsed.trace_sa = Some("off".into());
+            parsed.trace_sa_file = None;
+        }
+        Some(spec) if spec.starts_with("saId=") => {
+            parsed.trace_sa = Some(spec.to_string());
+            parsed.trace_sa_file = None;
+        }
+        Some(path) => {
+            parsed.trace_sa = Some("all".into());
+            parsed.trace_sa_file = Some(PathBuf::from(path));
+        }
+    }
+    Ok(())
+}
+
 fn parse_run(args: &[String]) -> Result<ParsedRun> {
     let (head, want_tokens) = split_want(args);
     let mut parsed = ParsedRun {
@@ -743,6 +802,8 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
         dry_run: false,
         json: false,
         want: Vec::new(),
+        trace_sa: None,
+        trace_sa_file: None,
     };
 
     let mut i = 0;
@@ -790,6 +851,7 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
                 let secs = take_value(head, &mut i, "--timeout", inline)?;
                 parsed.timeout_ms = Some(parse_seconds(&secs, "--timeout")?);
             }
+            "--trace-sa" => parse_trace_sa(&mut parsed, head, &mut i, inline)?,
             "--config-only" => parsed.config_only = true,
             "--dry-run" => parsed.dry_run = true,
             "--json" => parsed.json = true,
@@ -930,6 +992,8 @@ fn run_cmd(args: &[String]) -> Result<u8> {
         data_root,
         want: parsed.want,
         install,
+        trace_sa: parsed.trace_sa,
+        trace_sa_file: parsed.trace_sa_file,
     };
     let plan = options.plan()?;
     let paths = LaunchPaths::resolve(parsed.host, parsed.sysroot, parsed.engine)?;
@@ -1193,6 +1257,43 @@ mod tests {
             assert!(matches!(err, Error::Usage(_)), "{value}: {err}");
             assert_eq!(err.exit_code(), 2);
         }
+    }
+
+    #[test]
+    fn trace_sa_spec_is_parsed_without_eating_the_bundle() {
+        let args: Vec<String> = ["com.example.app", "--trace-sa", "saId=401"]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+        let parsed = parse_run(&args).unwrap();
+        assert_eq!(parsed.bundle, "com.example.app");
+        assert_eq!(parsed.trace_sa.as_deref(), Some("saId=401"));
+        assert!(parsed.trace_sa_file.is_none());
+
+        // Without a spec token the next argv slot is the bundle, not a value.
+        let args: Vec<String> = ["--trace-sa", "com.example.app"]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+        let parsed = parse_run(&args).unwrap();
+        assert_eq!(parsed.bundle, "com.example.app");
+        assert_eq!(parsed.trace_sa.as_deref(), Some("all"));
+
+        // A non-spec value is a TSV destination and implies tracing all.
+        let args: Vec<String> = ["com.example.app", "--trace-sa=/tmp/t.tsv"]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+        let parsed = parse_run(&args).unwrap();
+        assert_eq!(parsed.trace_sa.as_deref(), Some("all"));
+        assert_eq!(parsed.trace_sa_file, Some(PathBuf::from("/tmp/t.tsv")));
+    }
+
+    #[test]
+    fn trace_sa_is_off_by_default() {
+        let args: Vec<String> = ["com.example.app"].iter().map(|a| a.to_string()).collect();
+        let parsed = parse_run(&args).unwrap();
+        assert!(parsed.trace_sa.is_none());
     }
 
     #[test]

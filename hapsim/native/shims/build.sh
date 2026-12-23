@@ -33,6 +33,7 @@ fi
 
 mkdir -p "$out"
 common="$here/shim_common.c"
+semantics="$here/semantics.c"
 
 "$clang" -O2 -Wall -Wextra -Werror -fPIC -shared -I"$here" \
     -Wl,-soname,libsamgr_proxy.z.so \
@@ -40,11 +41,11 @@ common="$here/shim_common.c"
     -o "$out/libsamgr_proxy.z.so" \
     "$here/generated/samgr_proxy_stubs.S" "$common" "$here/samgr_proxy.c" -ldl
 
-"$clang" -O2 -Wall -Wextra -Werror -fPIC -shared -I"$here" \
+"$clang" -O2 -Wall -Wextra -Werror -fPIC -shared -I"$here" -pthread \
     -Wl,-soname,libipc_single.z.so \
     -Wl,--version-script="$here/surface/ipc_single.map" \
     -o "$out/libipc_single.z.so" \
-    "$here/generated/ipc_single_stubs.S" "$common" "$here/ipc_single.c" -ldl
+    "$here/generated/ipc_single_stubs.S" "$common" "$semantics" "$here/ipc_single.c" -ldl
 
 "$clang" -O2 -Wall -Wextra -Werror -I"$here" -Wl,--dynamic-linker="$loader" \
     -o "$out/p5_probe" "$here/probe/p5_probe.c" -ldl

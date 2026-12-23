@@ -846,11 +846,28 @@ fn run_engine(
             command.env(hapsim_launch::SHIM_MODE_ENV, "prepend");
             command.env(hapsim_launch::SHIM_DIR_ENV, &shim.dir);
             command.env(hapsim_launch::SHIM_LOG_ENV, &shim.log);
+            command.env(hapsim_launch::SHIM_STATUS_ENV, &shim.status);
         }
         None => {
             command.env_remove(hapsim_launch::SHIM_MODE_ENV);
             command.env_remove(hapsim_launch::SHIM_DIR_ENV);
             command.env_remove(hapsim_launch::SHIM_LOG_ENV);
+            command.env_remove(hapsim_launch::SHIM_STATUS_ENV);
+        }
+    }
+    // P5-B SA trace (DESIGN §7.5.3).  The shim reads this; today it records
+    // only requests that actually reach shim dispatch, because
+    // GetSystemAbilityManager stays NULL.  Off leaves the child env exactly as
+    // before (and removes a stale inherited value).
+    if plan.trace_sa == "off" {
+        command.env_remove("HAPSIM_TRACE_SA");
+        command.env_remove("HAPSIM_TRACE_SA_FILE");
+    } else {
+        command.env("HAPSIM_TRACE_SA", &plan.trace_sa);
+        if let Some(file) = &plan.trace_sa_file {
+            command.env("HAPSIM_TRACE_SA_FILE", file);
+        } else {
+            command.env_remove("HAPSIM_TRACE_SA_FILE");
         }
     }
     command.stdout(Stdio::piped());
@@ -1116,6 +1133,8 @@ mod tests {
             data_root: data_root(root),
             want: Vec::new(),
             install: None,
+            trace_sa: None,
+            trace_sa_file: None,
         }
         .plan()
         .unwrap()

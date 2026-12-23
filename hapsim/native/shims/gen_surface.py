@@ -58,19 +58,67 @@ def main():
         sys.exit("data symbols without a recorded size: %s" % missing_size)
 
     handler = "hapsim_shim_unhandled_" + tag.split("_")[0]
-    # Coverage labels distinguish "an entry exists" from "the entry logs".
-    # Every hand-written samgr entry calls hapsim_shim_hit; only three ipc
-    # entries do (GetInstance, GetContextObject, ResetCallingIdentity), and
-    # the forward logs too.  Keep this in sync with samgr_proxy.c/ipc_single.c.
-    if tag == "samgr_proxy":
-        logging_entries = set(semantic)
+
+    # P5-B coverage categories.  Keep these in sync with ipc_single.c /
+    # samgr_proxy.c: a symbol is listed exactly once.
+    #   forward: the shim body calls the real library (transparent).
+    #   local:   the shim body implements local semantics (handle table,
+    #            identity, dispatch, registry index).
+    #   stub:    generated trap (log + 0).
+    #   data:    a data object (VTT), zero-filled to its recorded size.
+    ipc_forward = {
+        "_ZN4OHOS20IPCPayloadStatistics13GetTotalCountEv",
+        "_ZN4OHOS18BrokerRegistration3GetEv",
+        "_ZN4OHOS18BrokerRegistration8RegisterERKNSt3__h12basic_stringIDsNS1_11char_traitsIDsEENS1_9allocatorIDsEEEERKNS1_8functionIFNS_4sptrINS_13IRemoteBrokerEEERKNSB_INS_13IRemoteObjectEEEEEEPKNS_19BrokerDelegatorBaseE",
+        "_ZN4OHOS18BrokerRegistration10UnregisterERKNSt3__h12basic_stringIDsNS1_11char_traitsIDsEENS1_9allocatorIDsEEEE",
+        "_ZN4OHOS18BrokerRegistration11NewInstanceERKNSt3__h12basic_stringIDsNS1_11char_traitsIDsEENS1_9allocatorIDsEEEERKNS_4sptrINS_13IRemoteObjectEEE",
+        "_ZN4OHOS13MessageParcelC1Ev",
+        "_ZN4OHOS13MessageParcelC1EPNS_9AllocatorE",
+        "_ZN4OHOS13MessageParcelD1Ev",
+        "_ZN4OHOS13MessageParcel6AppendERS0_",
+        "_ZN4OHOS13MessageParcel11ReadRawDataEm",
+        "_ZN4OHOS13MessageParcel12WriteRawDataEPKvm",
+        "_ZN4OHOS13MessageParcel18ReadInterfaceTokenEv",
+        "_ZN4OHOS13MessageParcel19WriteInterfaceTokenENSt3__h12basic_stringIDsNS1_11char_traitsIDsEENS1_9allocatorIDsEEEE",
+        "_ZNK4OHOS13MessageParcel14GetRawDataSizeEv",
+        "_ZNK4OHOS13MessageParcel18GetRawDataCapacityEv",
+    }
+    ipc_local = {
+        "_ZN4OHOS11IPCSkeleton11GetInstanceEv",
+        "_ZN4OHOS11IPCSkeleton13GetCallingPidEv",
+        "_ZN4OHOS11IPCSkeleton13GetCallingSidEv",
+        "_ZN4OHOS11IPCSkeleton13GetCallingUidEv",
+        "_ZN4OHOS11IPCSkeleton14GetSelfTokenIDEv",
+        "_ZN4OHOS11IPCSkeleton14IsLocalCallingEv",
+        "_ZN4OHOS11IPCSkeleton14JoinWorkThreadEv",
+        "_ZN4OHOS11IPCSkeleton16GetContextObjectEv",
+        "_ZN4OHOS11IPCSkeleton16GetLocalDeviceIDEv",
+        "_ZN4OHOS11IPCSkeleton17GetCallingRealPidEv",
+        "_ZN4OHOS11IPCSkeleton17GetCallingTokenIDEv",
+        "_ZN4OHOS11IPCSkeleton18GetCallingDeviceIDEv",
+        "_ZN4OHOS11IPCSkeleton18SetCallingIdentityERNSt3__h12basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEEb",
+        "_ZN4OHOS11IPCSkeleton19SetMaxWorkThreadNumEi",
+        "_ZN4OHOS11IPCSkeleton20ResetCallingIdentityEv",
+        "_ZN4OHOS11IPCSkeleton21GetCallingFullTokenIDEv",
+        "_ZN4OHOS18IPCProcessSkeleton21ConvertToSecureStringERKNSt3__h12basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEE",
+        "_ZN4OHOS13IPCObjectStub11SendRequestEjRNS_13MessageParcelES2_RNS_13MessageOptionE",
+        "_ZN4OHOS13IPCObjectStub15OnRemoteRequestEjRNS_13MessageParcelES2_RNS_13MessageOptionE",
+        "_ZN4OHOS13IPCObjectStub12ProcessProtoEjRNS_13MessageParcelES2_RNS_13MessageOptionE",
+        "_ZN4OHOS13MessageParcel16ReadRemoteObjectEv",
+        "_ZN4OHOS13MessageParcel17WriteRemoteObjectERKNS_4sptrINS_13IRemoteObjectEEE",
+        "_ZN4OHOS13MessageParcel18ReadFileDescriptorEv",
+        "_ZN4OHOS13MessageParcel19WriteFileDescriptorEi",
+        "_ZN4OHOS13MessageParcel10ReadAshmemEv",
+        "_ZN4OHOS13MessageParcel11WriteAshmemENS_4sptrINS_6AshmemEEE",
+        "_ZNK4OHOS13MessageParcel22ContainFileDescriptorsEv",
+    }
+    samgr_forward = {"_ZN4OHOS15ServiceRegistry11GetInstanceEv"}
+    samgr_local = set(semantic) - samgr_forward
+    if tag == "ipc_single":
+        forward, local = ipc_forward, ipc_local
     else:
-        logging_entries = {
-            "_ZN4OHOS11IPCSkeleton11GetInstanceEv",
-            "_ZN4OHOS11IPCSkeleton16GetContextObjectEv",
-            "_ZN4OHOS11IPCSkeleton20ResetCallingIdentityEv",
-        }
-    forward_symbol = "_ZN4OHOS20IPCPayloadStatistics13GetTotalCountEv"
+        forward, local = samgr_forward, samgr_local
+
     os.makedirs(GENERATED, exist_ok=True)
 
     asm_path = os.path.join(GENERATED, tag + "_stubs.S")
@@ -126,15 +174,21 @@ def main():
         out.write("Source: `surface/%s.syms` (symbols the extracted image closure\n" % tag)
         out.write("imports from the real library). Regenerate with `gen_surface.py %s`.\n\n" % tag)
         out.write("| symbol | coverage |\n|---|---|\n")
+        missing = (forward | local) - set(syms)
+        if missing:
+            sys.exit("coverage categories name symbols outside %s.syms: %s" % (tag, sorted(missing)))
+        overlap = forward & local
+        if overlap:
+            sys.exit("coverage categories overlap for %s: %s" % (tag, sorted(overlap)))
         for sym in syms:
             if sym not in semantic:
-                kind = "data-zero (VTT/object)" if sym in sizes else "stub (logs HIT + returns 0)"
-            elif sym == forward_symbol:
-                kind = "forward (real library; logs HIT)"
-            elif sym in logging_entries:
-                kind = "entry (logs HIT; hand-written controlled result)"
+                kind = "data-zero (VTT/object)" if sym in sizes else "stub (trap: logs HIT, returns 0)"
+            elif sym in forward:
+                kind = "forward (transparent; calls the real library, logs HIT)"
+            elif sym in local:
+                kind = "local (shim semantics; no wire/kernel object)"
             else:
-                kind = "entry (hand-written, silent controlled result)"
+                kind = "entry (hand-written controlled result)"
             out.write("| `%s` | %s |\n" % (sym, kind))
 
 

@@ -925,6 +925,28 @@ static void emit_bootstrap_success(const char *instance, const char *dir,
         printf("HAPSIM-BOOTSTRAP-OK instance=%s abc=%s\n", instance, abc);
 }
 
+/* P5-B: a forwarded shim entry that could not reach the real library writes a
+ * status file (HAPSIM_SHIM_STATUS, per instance).  It is a process-level fact,
+ * not a legitimate zero result, so the engine maps it to the existing
+ * `symbols` runtime-init failure and exit 3 (DESIGN §7.3.2 acceptance 3).
+ * Reading it is side-effect free and only happens when launch injected a shim
+ * (the variable is set with HAPSIM_SHIM_DIR). */
+static int shim_real_failure(char *line, size_t line_size)
+{
+    const char *path = getenv("HAPSIM_SHIM_STATUS");
+    if (path == NULL || path[0] == '\0')
+        return 0;
+    FILE *file = fopen(path, "re");
+    if (file == NULL)
+        return 0;
+    int failed = 0;
+    if (fgets(line, (int)line_size, file) != NULL &&
+        strncmp(line, "HAPSIM-SHIM-REAL-FAIL", 21) == 0)
+        failed = 1;
+    fclose(file);
+    return failed;
+}
+
 static void runtime_result_fields(HapsimRuntimeResult result, const char **reason,
                                   int *code)
 {
@@ -1142,7 +1164,17 @@ int main(int argc, char **argv)
     /* bootstrapOnly is a fact: only a result that actually entered the module
      * entry counts.  entry-missing and every pre-bootstrap failure stay false. */
     g_status.bootstrap_only = hapsim_runtime_started(result) ? 1 : 0;
-    if (code != 0) {
+    char shim_line[256] = "";
+    if (shim_real_failure(shim_line, sizeof shim_line)) {
+        /* The bootstrap's own result does not matter: a forwarding failure
+         * means the pack's real library is unusable, which is exactly the
+         * `symbols` (exit 3) condition, not a success. */
+        fprintf(stderr, "engine: shim forward failure: %s", shim_line);
+        if (shim_line[0] != '\0' && shim_line[strlen(shim_line) - 1] != '\n')
+            fputc('\n', stderr);
+        g_status.reason = "symbols";
+        status_fail("symbols", 3);
+    } else if (code != 0) {
         status_fail(reason, code);
     } else {
         /* Plan A success event: HAPSIM-BOOTSTRAP-OK + reason=ok.  A missing

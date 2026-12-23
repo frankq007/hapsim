@@ -262,3 +262,102 @@ void *hapsim_shim_real_symbol(const char *soname, const char *symbol)
     void *handle = hapsim_shim_real_open(soname, NULL, 0);
     return handle != NULL ? dlsym(handle, symbol) : NULL;
 }
+
+/* --- logging / refcount / fatal status ---------------------------------- */
+
+void hapsim_shim_log_line(const char *line)
+{
+    if (line != NULL && line[0] != '\0')
+        shim_write_line(line);
+}
+
+/* RefBase::IncStrongRef(const void*) / DecStrongRef(const void*).  `refs` is
+ * the RefBase* an sptr stores (already adjusted through virtual inheritance),
+ * so the member call is (refs, owner).  Cached: the resolver itself caches the
+ * real handle, and these are the only two symbols needed here. */
+static void (*g_inc_ref)(void *, const void *);
+static void (*g_dec_ref)(void *, const void *);
+static int g_ref_looked_up;
+
+static void shim_ref_lookup(void)
+{
+    if (g_ref_looked_up)
+        return;
+    g_ref_looked_up = 1;
+    g_inc_ref = (void (*)(void *, const void *))hapsim_shim_real_symbol(
+        "libutils.z.so", "_ZN4OHOS7RefBase12IncStrongRefEPKv");
+    g_dec_ref = (void (*)(void *, const void *))hapsim_shim_real_symbol(
+        "libutils.z.so", "_ZN4OHOS7RefBase12DecStrongRefEPKv");
+    if (g_inc_ref == NULL || g_dec_ref == NULL) {
+        shim_write_line("HAPSIM-SHIM-FAIL reason=refbase-symbol-missing "
+                        "soname=libutils.z.so\n");
+    }
+}
+
+int hapsim_shim_ref_available(void)
+{
+    shim_ref_lookup();
+    return g_inc_ref != NULL && g_dec_ref != NULL;
+}
+
+int hapsim_shim_ref_inc(void *refs, const void *owner)
+{
+    shim_ref_lookup();
+    if (g_inc_ref == NULL)
+        return -1;
+    g_inc_ref(refs, owner);
+    return 0;
+}
+
+int hapsim_shim_ref_dec(void *refs, const void *owner)
+{
+    shim_ref_lookup();
+    if (g_dec_ref == NULL)
+        return -1;
+    g_dec_ref(refs, owner);
+    return 0;
+}
+
+/* A forwarded entry that could not reach the real library is not a legitimate
+ * zero result.  Write one machine-readable status line for the engine to map
+ * to `symbols`/exit 3 (DESIGN §7.3.2 acceptance 3).  Only the first failure is
+ * recorded: it is a process-level property, and rewriting the file on every
+ * later call would just churn. */
+static int g_fatal_written;
+
+void hapsim_shim_fatal(const char *soname, const char *symbol, const char *detail)
+{
+    char line[512];
+    int n = snprintf(line, sizeof line,
+                     "HAPSIM-SHIM-FAIL soname=%s symbol=%s reason=real-unavailable detail=%s\n",
+                     soname != NULL ? soname : "?", symbol != NULL ? symbol : "?",
+                     detail != NULL ? detail : "-");
+    if (n > 0 && (size_t)n < sizeof line)
+        shim_write_line(line);
+
+    if (__atomic_exchange_n(&g_fatal_written, 1, __ATOMIC_RELAXED) != 0)
+        return;
+    const char *path = getenv("HAPSIM_SHIM_STATUS");
+    if (path == NULL || path[0] == '\0') {
+        shim_write_line("HAPSIM-SHIM-FAIL reason=status-path-unset\n");
+        return;
+    }
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK,
+                  0600);
+    if (fd < 0) {
+        shim_write_line("HAPSIM-SHIM-FAIL reason=status-open-failed\n");
+        return;
+    }
+    struct stat st;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+        char status[512];
+        int m = snprintf(status, sizeof status,
+                         "HAPSIM-SHIM-REAL-FAIL soname=%s symbol=%s reason=real-unavailable\n",
+                         soname != NULL ? soname : "?", symbol != NULL ? symbol : "?");
+        if (m > 0 && (size_t)m < sizeof status)
+            (void)!write(fd, status, (size_t)m);
+    } else {
+        shim_write_line("HAPSIM-SHIM-FAIL reason=status-not-regular\n");
+    }
+    close(fd);
+}
