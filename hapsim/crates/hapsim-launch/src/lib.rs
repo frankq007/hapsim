@@ -586,6 +586,14 @@ pub fn render(plan: &Plan, paths: &LaunchPaths) -> String {
             "arkui_page_abc",
             "${SYSROOT}/system/framework/hapsim-arkui.abc",
         );
+        /* Build-time LOCAL_EXPORT manifest written next to the abc by
+         * arkts/page/build.sh; the engine refuses to execute the page entry
+         * without it (fail-closed page-invalid). */
+        line(
+            &mut out,
+            "arkui_page_exports",
+            "${SYSROOT}/system/framework/hapsim-arkui.abc.exports",
+        );
         line(&mut out, "arkui_page_module", "com.hapsim.Bootstrap");
         line(&mut out, "arkui_page_entry", "arkuiRender");
     }
@@ -870,16 +878,24 @@ mod tests {
         // byte-for-byte the pre-P5-D0 output.
         let plan_off = plan(&root);
         let text_off = render(&plan_off, &paths);
-        for key in ["arkui_page_abc", "arkui_page_module", "arkui_page_entry"] {
+        for key in [
+            "arkui_page_abc",
+            "arkui_page_exports",
+            "arkui_page_module",
+            "arkui_page_entry",
+        ] {
             assert!(!text_off.contains(key), "default conf leaked {key}");
         }
 
-        // On: all three keys appear with the values the engine expects.
+        // On: all four keys appear with the values the engine expects.
         let mut plan_on = plan(&root);
         plan_on.with_arkui = true;
         let text_on = render(&plan_on, &paths);
         assert!(text_on
             .contains("arkui_page_abc = ${SYSROOT}/system/framework/hapsim-arkui.abc"));
+        assert!(text_on.contains(
+            "arkui_page_exports = ${SYSROOT}/system/framework/hapsim-arkui.abc.exports"
+        ));
         assert!(text_on.contains("arkui_page_module = com.hapsim.Bootstrap"));
         assert!(text_on.contains("arkui_page_entry = arkuiRender"));
     }

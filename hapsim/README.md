@@ -81,7 +81,7 @@ tools/                                  tools/
 | [tests/integration/p1.sh](tests/integration/p1.sh) | P1/P2 验收：config-only、dry-run、engine exec、实例/param、`--fresh`/`--timeout`、instances/path |
 | [tests/integration/p3.sh](tests/integration/p3.sh) | P3 验收：镜像 ArkVM 执行 bootstrap，逐个查询 53 个注册项，断言 2 个手写 SA 与 stub 划分（`window_manager` 同时断言 `id=9000` 和 `name`） |
 | [tests/integration/p5.sh](tests/integration/p5.sh) | P5-A/P5-B/P5-C 验收：A0 镜像 `_ZTV` 两组与本地 `_ZTV8LocalSAM` 各 40 槽对比（含 A/B 基线篡改与本地末尾两 virtual 对调的负例）、真实镜像下 shim 前置注入与顺序、P3 bootstrap、eager binding、PreConnect 拦截、framework 经镜像 vtable 调用本地代理（B2）、SA 注册/引用计数/注销/broker -38、off 回退、防自递归、parcel/句柄/fd/分发/注册表/身份/trace、坏真实库 fail-closed 与 engine 映射 |
-| [tests/integration/p5d0.sh](tests/integration/p5d0.sh) | P5-D0 验收（真实镜像 1.1 运行时）：`--with-arkui` 的开关开/关 conf 与输出、facade 安装、`HAPSIM-VIEW-TREE`（Column>Text/"hello"）、`HAPSIM-FRAME-SINK-CALL`、`PAGE-OK`、树先于 sink、`appStarted=false`；page-missing/invalid/entry-missing/failed 四种类型化失败（exit 2、失败不打印成功事件）；entry 预检的精确匹配（`Render`/`in`/`arkuiRend` 必须失败，64/128 长名与非 ASCII 名必须命中）；顶层 `ViewPU` 已占用的 abc → `facade-init`/`bootstrap-failed` exit 1 |
+| [tests/integration/p5d0.sh](tests/integration/p5d0.sh) | P5-D0 验收（真实镜像 1.1 运行时）：`--with-arkui` 的开关开/关 conf 与输出、构建期 `LOCAL_EXPORT` manifest 与 abc 导出逐行一致、facade 安装、`HAPSIM-VIEW-TREE`（Column>Text/"hello"）、`HAPSIM-FRAME-SINK-CALL`、`PAGE-OK`、树先于 sink、`appStarted=false`；page-missing/invalid/entry-missing/failed 四种类型化失败（exit 2、失败不打印成功事件）；manifest 为唯一导出真相源的反例（字符串表条目 `initialRender`/`hello`/`ViewPU` 必须 `page-entry-missing` 且无 PAGE-OK；manifest 缺失/不可解析分别 `page-invalid detail=manifest-missing`/`manifest-parse`；manifest 与 abc 不匹配——去掉 `arkuiRender` 行、换成另一个 abc 的 manifest、manifest 声称 abc 没有的名字——都 `page-entry-missing`）；64/128 长名与非 ASCII 名经同一 build.sh 生成的 manifest 必须命中；顶层 `ViewPU` 已占用的 abc → `facade-init`/`bootstrap-failed` exit 1 |
 | [tests/integration/run-all.sh](tests/integration/run-all.sh) | P1–P3 一条命令全跑：cargo test、engine selftest、bootstrap selftest（缺 node 则 exit 2）、P1/P2、P3、P5-D0；缺镜像 sysroot 时 P3 不运行，打印 `HAPSIM-P1-P3-SKIPPED` 并以 exit 2 结束（显式 `HAPSIM_ALLOW_P3_SKIP=1` 时 exit 0；两种情况都不打印 OK，见下）；另跑 P5 软门：按 p5.sh 的真实前置（loader、p06 闭包或镜像包、OHOS_SRC 头文件目录）判定，可跑则执行 p5.sh，否则 stderr 打印 `HAPSIM-P5-SKIPPED reason=…` 且默认 exit 2（`HAPSIM_ALLOW_P5_SKIP=1` 才 exit 0，均不打印 OK） |
 | [arkts/bootstrap/](arkts/bootstrap/) | `bootstrap.js`/`selftest.js` 与 `hapsim-bootstrap.abc`：ES module 导出 `main(args)`；SamgrHost + 53 个注册项（2 个手写 SA + 51 个空壳） |
 | [spikes/p0/](spikes/p0/) | P0/P0.5 演示：执行 `.abc`；`hap_host` 按 `@bundle:` 记录执行 HAP 的 `ets/modules.abc` |
@@ -971,14 +971,18 @@ engine 在 bootstrap 前把镜像 `/system/etc/etsstdlib.abc` 交给同一 JSNAp
 ### P5-D0 页面执行开关：`--with-arkui`（2026-12-23）
 
 `hapsim run --with-arkui` 是 P5-D0 决策门的实验开关，**默认关闭**。它也
-只写 conf（`arkui_page_abc` / `arkui_page_module` / `arkui_page_entry`），
-engine 只读 conf。关闭时 conf 不含这三个键，bootstrap/engine 不打任何
-`ARKUI` 行，输出逐字节不变；`appStarted=false` 不变。
+只写 conf（`arkui_page_abc` / `arkui_page_exports` / `arkui_page_module` /
+`arkui_page_entry`），engine 只读 conf。关闭时 conf 不含这四个键，
+bootstrap/engine 不打任何 `ARKUI` 行，输出逐字节不变；`appStarted=false`
+不变。
 
 打开后，engine 执行 `arkts/page/build.sh` 合成的 app abc
 （`hapsim-arkui.abc`：bootstrap 与 hello 页在同一 record，导出 `main` 与
-`arkuiRender`），bootstrap 装 `ViewPU`/`Column`/`Text` facade，随后调用
-页面入口，产出：
+`arkuiRender`）。同一 build.sh 对 abc 跑 `ark_disasm`，把 module record 的
+`LOCAL_EXPORT` 导出名写成 **构建期 manifest** `hapsim-arkui.abc.exports`
+（与 abc 同目录、原子写，一行一个 export_name，允许 `#` 注释/空行），
+构建时即要求 manifest 非空且含 `main`/`arkuiRender`。bootstrap 装
+`ViewPU`/`Column`/`Text` facade，随后调用页面入口，产出：
 
 ```text
 HAPSIM-ARKUI-FACADE-OK globals=ViewPU,Column,Text sink=log scope=simulated appStarted=false
@@ -990,9 +994,15 @@ HAPSIM-ARKUI-PAGE-OK module=com.hapsim.Bootstrap entry=arkuiRender appStarted=fa
 失败全部类型化（`arkui-page-missing` / `arkui-page-invalid` /
 `arkui-page-entry-missing` / `arkui-page-failed`，exit 2；facade 安装失败
 `bootstrap-failed`，exit 1），失败不打印成功事件。页面 entry 在 launcher
-按 panda 字符串表长度标签精确匹配（标签+字节+NUL）：`Render`/`in`/
-`arkuiRend` 是 `arkuiRender`/`initialRender` 的子串，裸子串会假阳性
-`PAGE-OK`，精确匹配才拒绝。
+按 **manifest 整行精确匹配**（去 CR/首尾空白，UTF-8 原样）判定：
+manifest 路径为空/不可读 → `reason=page-invalid detail=manifest-missing`，
+manifest 无可解析行 → `detail=manifest-parse`（两者都 exit 2 且绝不执行）；
+entry 不在 manifest → `page-entry-missing`。manifest 是唯一导出真相源，
+abc 的 panda 字符串表只作交叉核对（manifest 声称有、abc 里没有，同样
+`page-entry-missing`）。不再按字符串表推断导出：`initialRender`/`hello`/
+`ViewPU` 都是 abc 字符串表里的完整条目（方法/全局名与 `Text("hello")`
+字面量），但不是导出；旧实现会让运行时 `GetExportObjectFromOhmUrl`
+回退执行首个导出并打印假 `PAGE-OK`，现在一律拒绝。
 
 限制（诚实边界）：这是**仿真 facade**，不是 ArkUI——只实现 hello 页需要
 的三个全局，无状态/布局/属性/重渲染；帧 sink 是日志 sink，无像素、无

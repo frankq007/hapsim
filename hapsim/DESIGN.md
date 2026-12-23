@@ -3368,9 +3368,13 @@ com.hapsim.fixture/
       facade；不加载镜像 `etsstdlib.abc`，不需要 static VM。首帧定义仍为
       「软件渲染 + 假窗口 + 非 etsstdlib 页面执行」。
     - **开关**：CLI `--with-arkui`（conf 键 `arkui_page_abc` /
-      `arkui_page_module` / `arkui_page_entry`），默认关闭。关闭时 conf 不含
-      这三个键，bootstrap/engine 不打任何 `ARKUI` 行，输出逐字节不变；
-      `appStarted=false` 不变。
+      `arkui_page_exports` / `arkui_page_module` / `arkui_page_entry`），
+      默认关闭。关闭时 conf 不含这四个键，bootstrap/engine 不打任何
+      `ARKUI` 行，输出逐字节不变；`appStarted=false` 不变。
+     `arkui_page_exports` 指向构建期 manifest（`<page abc>.exports`，
+     由 `arkts/page/build.sh` 对 abc 跑 `ark_disasm` 解析 module record 的
+      `LOCAL_EXPORT` 行生成，原子写；构建时要求非空且含 `main`、
+      `arkuiRender`）。
     - **硬发现（D0 新增）**：1.1 `EcmaVM` 一个进程只执行一个 abc——第二次
       `ExecuteModuleBufferSecure`（以及 `Execute`/`ExecuteModuleBuffer`/
       `ExecuteModuleFromBuffer`/`ExecuteSecureWithOhmUrl`）对任何 buffer 都
@@ -3383,7 +3387,8 @@ com.hapsim.fixture/
     - **装饰器**：es2abc 拒编 `@Component`（`Decorators are not valid
       here`）；D0 用手写等价形式（`ViewPU` 子类 +
       `observeComponentCreation2` + `Column`/`Text`），生成与校验见
-      `arkts/page/`（`build.sh` 用 `ark_disasm` 断言两个导出）。
+      `arkts/page/`（`build.sh` 用 `ark_disasm` 生成 `LOCAL_EXPORT`
+      manifest 并断言 `main`/`arkuiRender` 在内，缺一即构建失败）。
     - **facade 最小集**：hello 页实际只加载 `ViewPU`/`Column`/`Text`；ams
       真实 HAP 的 `tryldglobalbyname` 清点为 68 个去重名字 / 1690 次调用
       （完整清单与复现命令见 `spikes/p5d/ams-globals.txt`），逐项「实现/
@@ -3398,11 +3403,23 @@ com.hapsim.fixture/
       `arkui-page-entry-missing` / `arkui-page-failed`（exit 2），facade
       安装失败为 `bootstrap-failed`（exit 1），sink 失败为 `sink-call` →
       `arkui-page-failed`；全部 `appStarted=false`，失败不打印成功事件。
-      entry 预检在 launcher 做：按 panda 字符串表**长度标签精确匹配**
-      （ULEB128 标签 + 精确字节 + NUL），因为镜像
-      `GetExportObjectFromOhmUrl` 对未知名字会回退到首个导出。裸子串或只
-      右锚定会假阳性（`Render`/`in`/`arkuiRend` 都是
-      `arkuiRender`/`initialRender` 的子串），按长度标签精确匹配才不会误报。
+      entry 预检在 launcher 做，**构建期 `LOCAL_EXPORT` manifest 是唯一
+      导出真相源**（顺序固定）：
+      1. manifest 路径为空/不可读 → `reason=page-invalid
+         detail=manifest-missing`；manifest 无可解析行 →
+         `detail=manifest-parse`；两者 exit 2，绝不执行；
+      2. entry 不在 manifest（整行精确匹配，去 CR/首尾空白，UTF-8 原样）
+         → `page-entry-missing`；
+      3. 交叉核对：entry 还必须是 abc panda 字符串表的完整条目（ULEB128
+         长度标签 + 精确字节 + NUL），否则同样 `page-entry-missing`——
+         挡住 manifest 与 abc 不匹配。
+      manifest 由 `arkts/page/build.sh` 用 `ark_disasm` 从 module record 的
+      `LOCAL_EXPORT` 行生成，与 abc 同目录安装。**不再有「读字符串表猜
+      导出」的路径**：字符串表只能证明「名字是表条目」，不能证明「是
+      导出」——`initialRender`/`hello`/`ViewPU` 都是合法表条目但不是导出，
+      旧实现会让镜像 `GetExportObjectFromOhmUrl` 对未知名字回退执行首个
+      导出并打印完整假 `PAGE-OK`。上一批「按长度标签精确匹配才不会误报」
+      的措辞随之作废。
     - **量级/边界**：D0 完成；P5-D1（CPU Skia + 自有帧 sink）约 1–2 周，
       不需要 static VM、不需要真实 WMS/RS。像素、窗口、`UIContent` 首帧
       仍属 D1–D3，本项不做。

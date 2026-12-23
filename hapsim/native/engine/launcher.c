@@ -1274,6 +1274,100 @@ static int file_has_export_name(const char *path, const char *name)
     free(want);
     return found;
 }
+
+/* Outcome of reading the build-time LOCAL_EXPORT export manifest.  The
+ * manifest (arkts/page/build.sh writes <abc>.exports next to the abc) is the
+ * only source of truth for "is this name an export": the panda string table
+ * also contains every string literal and every property/method name, so a
+ * string-table hit (initialRender, hello, ViewPU) does not prove an export.
+ * The string table is kept only as a cross-check that the manifest and the
+ * abc actually belong together. */
+enum {
+    MANIFEST_OK = 0,
+    MANIFEST_UNREADABLE = -1,
+    MANIFEST_PARSE = -2
+};
+
+static int manifest_space_byte(unsigned char c)
+{
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' ||
+           c == '\v';
+}
+
+/* Look `name` up in the manifest: one export_name per line, '#' comments and
+ * blank lines ignored, CR and leading/trailing ASCII whitespace stripped, the
+ * rest compared as raw UTF-8 bytes (no normalization).  Returns MANIFEST_OK
+ * with *found set, MANIFEST_UNREADABLE when the path cannot be opened/read as
+ * a regular file, or MANIFEST_PARSE when the file has no valid line (empty,
+ * comments only, too large).  Fail-closed: the caller must never execute on a
+ * manifest that did not answer. */
+static int manifest_lookup(const char *path, const char *name, int *found)
+{
+    *found = 0;
+    if (path == NULL || path[0] == '\0')
+        return MANIFEST_UNREADABLE;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return MANIFEST_UNREADABLE;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return MANIFEST_UNREADABLE;
+    }
+    const off_t cap = 1024 * 1024;
+    if (st.st_size < 0 || st.st_size > cap) {
+        close(fd);
+        return MANIFEST_PARSE;
+    }
+    size_t size = (size_t)st.st_size;
+    char *buf = malloc(size + 1);
+    if (buf == NULL) {
+        close(fd);
+        return MANIFEST_PARSE;
+    }
+    size_t off = 0;
+    while (off < size) {
+        ssize_t n = read(fd, buf + off, size - off);
+        if (n < 0) {
+            free(buf);
+            close(fd);
+            return MANIFEST_PARSE;
+        }
+        if (n == 0)
+            break;
+        off += (size_t)n;
+    }
+    close(fd);
+    buf[off] = '\0';
+    size_t name_len = strlen(name);
+    int valid_lines = 0;
+    size_t i = 0;
+    while (i < off) {
+        size_t j = i;
+        while (j < off && buf[j] != '\n')
+            j++;
+        size_t start = i;
+        size_t end = j;
+        while (start < end && manifest_space_byte((unsigned char)buf[start]))
+            start++;
+        while (end > start && manifest_space_byte((unsigned char)buf[end - 1]))
+            end--;
+        if (end > start && buf[start] != '#') {
+            valid_lines++;
+            if (end - start == name_len &&
+                memcmp(buf + start, name, name_len) == 0) {
+                *found = 1;
+                free(buf);
+                return MANIFEST_OK;
+            }
+        }
+        i = j < off ? j + 1 : off;
+    }
+    free(buf);
+    if (valid_lines == 0)
+        return MANIFEST_PARSE;
+    return MANIFEST_OK;
+}
 #endif /* HAPSIM_NO_RUNTIME */
 
 int main(int argc, char **argv)
@@ -1375,6 +1469,10 @@ int main(int argc, char **argv)
     if (v[0] != '\0')
         fprintf(stderr, "engine: arkui_page_abc %s\n", v);
     free(v);
+    v = conf_join(&conf, "arkui_page_exports", "");
+    if (v[0] != '\0')
+        fprintf(stderr, "engine: arkui_page_exports %s\n", v);
+    free(v);
     v = conf_join(&conf, "instance_root", "");
     fprintf(stderr, "engine: instance_root %s\n", v);
     free(v);
@@ -1430,6 +1528,7 @@ int main(int argc, char **argv)
     char *ark_lib = conf_join(&conf, "ark_lib", "");
     char *etsstdlib_abc = conf_join(&conf, "etsstdlib_abc", "");
     char *arkui_page_abc = conf_join(&conf, "arkui_page_abc", "");
+    char *arkui_page_exports = conf_join(&conf, "arkui_page_exports", "");
     char *arkui_page_module = conf_join(&conf, "arkui_page_module", "");
     char *arkui_page_entry = conf_join(&conf, "arkui_page_entry", "");
     int arkui_on = arkui_page_abc[0] != '\0';
@@ -1463,12 +1562,41 @@ int main(int argc, char **argv)
                    arkui_page_abc);
             status_fail("arkui-page-invalid", 2);
         }
-        /* The runtime falls back to the first export for an unknown name, so
-         * prove the entry is a whole string-table name before executing it
-         * (a substring check would accept "Render" inside "arkuiRender"). */
-        if (!file_has_export_name(arkui_page_abc, arkui_page_entry)) {
-            fprintf(stderr, "engine: arkui_page_entry '%s' not found in %s\n",
-                    arkui_page_entry, arkui_page_abc);
+        /* The manifest written by arkts/page/build.sh is the only export
+         * truth: the abc string table also holds string literals and
+         * property/method names, so initialRender/hello/ViewPU all look like
+         * "names in the file" even though none is an export.  The runtime
+         * falls back to the first export for an unknown entry, so a guess
+         * here would print a false PAGE-OK.  Fail closed, in this order:
+         *   manifest missing/parse error -> page-invalid (never execute)
+         *   entry not listed             -> page-entry-missing
+         *   manifest says yes, abc says no (manifest/abc mismatch)
+         *                                -> page-entry-missing
+         * then execute as before. */
+        int manifest_found = 0;
+        int manifest_rc =
+            manifest_lookup(arkui_page_exports, arkui_page_entry, &manifest_found);
+        if (manifest_rc == MANIFEST_UNREADABLE) {
+            fprintf(stderr, "engine: arkui_page_exports not readable: %s\n",
+                    arkui_page_exports);
+            printf("HAPSIM-ARKUI-FAIL reason=page-invalid"
+                   " detail=manifest-missing appStarted=false\n");
+            status_fail("arkui-page-invalid", 2);
+        }
+        if (manifest_rc == MANIFEST_PARSE) {
+            fprintf(stderr,
+                    "engine: arkui_page_exports has no usable export line: %s\n",
+                    arkui_page_exports);
+            printf("HAPSIM-ARKUI-FAIL reason=page-invalid"
+                   " detail=manifest-parse appStarted=false\n");
+            status_fail("arkui-page-invalid", 2);
+        }
+        if (!manifest_found ||
+            !file_has_export_name(arkui_page_abc, arkui_page_entry)) {
+            fprintf(stderr,
+                    "engine: arkui_page_entry '%s' is not an export of %s"
+                    " (manifest %s)\n",
+                    arkui_page_entry, arkui_page_abc, arkui_page_exports);
             printf("HAPSIM-ARKUI-FAIL reason=page-entry-missing module=%s"
                    " entry=%s appStarted=false\n",
                    arkui_page_module, arkui_page_entry);
@@ -1547,6 +1675,7 @@ int main(int argc, char **argv)
     free(ark_lib);
     free(etsstdlib_abc);
     free(arkui_page_abc);
+    free(arkui_page_exports);
     free(arkui_page_module);
     free(arkui_page_entry);
     param_free(&params);

@@ -288,8 +288,9 @@ SyntaxError: Decorators are not valid here. [hello.js:1:1]
 D0 的可行路线 = **等价手写**：`hello.js` 是编译器本应生成的形式
 （`ViewPU` 子类 + `observeComponentCreation2` + `Column`/`Text` 构建器），
 由同一 es2abc 编译；生成/校验步骤见 `arkts/page/README.md` 与
-`arkts/page/build.sh`（后者用 `ark_disasm` 断言 `main`/`arkuiRender` 两个
-导出都在，缺一即构建失败）。
+`arkts/page/build.sh`（后者用 `ark_disasm` 生成 `<abc>.exports`
+`LOCAL_EXPORT` manifest，并断言 `main`/`arkuiRender` 都在其中，缺一即构建
+失败）。
 
 ### 8.4 页面需要的 facade 最小集
 
@@ -308,18 +309,30 @@ D0 的可行路线 = **等价手写**：`hello.js` 是编译器本应生成的�
 |---|---|---|---|
 | 开关打开但 page abc 缺失 | `HAPSIM-ARKUI-FAIL reason=page-missing` | `arkui-page-missing` | 2 |
 | page abc 非 panda | `... reason=page-invalid` | `arkui-page-invalid` | 2 |
-| 配置的 page entry 不在 abc 里 | `... reason=page-entry-missing` | `arkui-page-entry-missing` | 2 |
+| 构建期 export manifest 缺失/不可读 | `... reason=page-invalid detail=manifest-missing` | `arkui-page-invalid` | 2 |
+| export manifest 无可解析行 | `... reason=page-invalid detail=manifest-parse` | `arkui-page-invalid` | 2 |
+| 配置的 page entry 不在 manifest / 与 abc 不匹配 | `... reason=page-entry-missing` | `arkui-page-entry-missing` | 2 |
 | page entry 抛异常 | `... reason=page-failed` | `arkui-page-failed` | 2 |
 | facade 安装失败（已存在同名全局/无 `print`） | `... reason=facade-init detail=already-present\|no-print`（bootstrap 未完成） | `bootstrap-failed` | 1 |
 | sink 缺失/抛异常 | `... reason=sink-call detail=missing\|throw` → page-failed | `arkui-page-failed` | 2 |
 
 全部 `appStarted=false`，且失败路径不打印 `HAPSIM-ARKUI-PAGE-OK`/
-`HAPSIM-BOOTSTRAP-OK`。entry 预检在 launcher 里按 panda 字符串表**长度标签
-精确匹配**（ULEB128 标签 + 精确字节 + NUL），不是子串：真实镜像的
-`GetExportObjectFromOhmUrl` 对**不存在**的导出名会回退到默认/首个导出，
-而 `Render`/`in`/`arkuiRend` 都是 `arkuiRender`/`initialRender` 的子串，
-裸子串（或只做右锚定）会把这些名字放过去并打印假 `PAGE-OK`；按长度标签
-精确匹配才不会误报。
+`HAPSIM-BOOTSTRAP-OK`。entry 预检的**唯一导出真相源是构建期
+`LOCAL_EXPORT` manifest**（`arkts/page/build.sh` 对 abc 跑 `ark_disasm`，
+把 module record 的 `LOCAL_EXPORT` 行写成 `<abc>.exports`，一行一个
+`export_name`，原子写、与 abc 同目录安装；构建时要求非空且含 `main`、
+`arkuiRender`）。launcher 先查 manifest（缺失/不可读 → `manifest-missing`，
+无可解析行 → `manifest-parse`，都 page-invalid 且绝不执行），再按整行
+精确匹配 entry（去 CR/首尾空白，UTF-8 原样）判 `page-entry-missing`；最后
+用 abc 字符串表交叉核对（完整条目：ULEB128 标签 + 精确字节 + NUL），挡住
+manifest 与 abc 不匹配。
+
+**为什么不能只看字符串表**：字符串表条目只证明「这个名字在表里」，不能
+证明「它是导出」——`initialRender`、`hello`（`Text("hello")` 字面量）与
+`ViewPU` 都是合法表条目。真实镜像的 `GetExportObjectFromOhmUrl` 对**不
+存在**的导出名会回退到默认/首个导出，旧的长度标签精确匹配会放行这三个
+名字并打印完整假 `PAGE-OK`（已复现）。manifest 是唯一的导出声明，字符串
+表只作交叉核对，不再有任何「读字符串表猜导出」的路径。
 
 ### 8.6 到 D1 的量级
 
