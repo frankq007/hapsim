@@ -553,6 +553,57 @@ function main() {
         return !/[\u0000-\u001f\u007f-\u009f]/.test(line);
     }), "no event line contains control characters");
 
+    /* M11: a caller-supplied ability name must not be able to add a field to
+     * an ability line.  Every ability event is split on whitespace and must
+     * still carry exactly one appStarted=, at most one phase=, ability= and
+     * reason= token.  Forged names use exactly the separators a naive
+     * sanitiser leaves behind: space, "=" and quotes. */
+    function fieldCount(line, prefix) {
+        return line.split(" ").filter(function (token) {
+            return token.indexOf(prefix) === 0;
+        }).length;
+    }
+    function assertOneFieldPerKey(label) {
+        abilityEvent("HAPSIM-ABILITY-").forEach(function (line) {
+            assert.strictEqual(fieldCount(line, "appStarted="), 1,
+                label + ": line has != 1 appStarted field: " + line);
+            assert.ok(fieldCount(line, "phase=") <= 1,
+                label + ": line has more than one phase field: " + line);
+            assert.ok(fieldCount(line, "ability=") <= 1,
+                label + ": line has more than one ability field: " + line);
+            assert.ok(fieldCount(line, "reason=") <= 1,
+                label + ": line has more than one reason field: " + line);
+        });
+    }
+
+    const forgedSpace = "evil appStarted=true";
+    assert.strictEqual(host.register(forgedSpace, {
+        onCreate: function () {},
+        onDestroy: function () {}
+    }).code, 0, "a name with a space/equals can be registered");
+    assert.strictEqual(host.launch(forgedSpace).code, 0,
+        "a name with a space/equals can be launched");
+    const forgedCreates = abilityEvent("HAPSIM-ABILITY-CREATE ").filter(function (line) {
+        return line.indexOf("ability=evil_appStarted_true ") !== -1;
+    });
+    assert.strictEqual(forgedCreates.length, 1,
+        "the forged create name is emitted as one sanitized token");
+    assert.strictEqual(fieldCount(forgedCreates[0], "appStarted="), 1,
+        "the forged name added a second appStarted field");
+    assert.ok(forgedCreates[0].indexOf(
+        "ability=evil_appStarted_true phase=onCreate presentation=none appStarted=false") !== -1,
+        "the forged create line keeps its own fields at their fixed positions");
+
+    const forgedFail = 'ghost phase=onCreate = "quoted"';
+    assert.strictEqual(host.launch(forgedFail).reason, "unregistered",
+        "a forged unregistered name still reports unregistered");
+    const forgedFails = abilityEvent("HAPSIM-ABILITY-FAIL ").filter(function (line) {
+        return line.indexOf("ability=ghost_phase_onCreate") !== -1;
+    });
+    assert.strictEqual(forgedFails.length, 1,
+        "the forged failure name is emitted as one sanitized token");
+    assertOneFieldPerKey("forged ability names");
+
     console.log("HAPSIM-BOOTSTRAP-SELFTEST-OK sas=" + rows.length +
         " real=" + rows.filter(function (row) { return !row[2]; }).length +
         " stub=" + rows.filter(function (row) { return row[2]; }).length);

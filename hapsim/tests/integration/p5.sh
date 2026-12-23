@@ -210,6 +210,29 @@ code=$?
 set -e
 [ "$code" -eq 0 ] || { tail -30 "$tmp/a.err"; fail "engine exited $code with shims injected"; }
 grep -q 'HAPSIM-BOOTSTRAP-OK instance=p5' "$tmp/a.out" || fail "bootstrap did not succeed under shims"
+# Every AbilityHost line must keep one field per key: split on whitespace, it
+# has exactly one appStarted= and at most one ability=/phase=/reason=.  The
+# forged-name cases live in arkts/bootstrap/selftest.js; this pins the same
+# line shape on the real image path so a sanitiser regression cannot pass here.
+grep -q '^HAPSIM-ABILITY-CREATE ' "$tmp/a.out" || fail "bootstrap emitted no ability create line"
+if ! awk '
+    /^HAPSIM-ABILITY-(HOST|CREATE|DESTROY|FAIL) / {
+        app = 0; phase = 0; ability = 0; reason = 0
+        for (i = 1; i <= NF; i++) {
+            if ($i ~ /^appStarted=/) app++
+            if ($i ~ /^phase=/) phase++
+            if ($i ~ /^ability=/) ability++
+            if ($i ~ /^reason=/) reason++
+        }
+        if (app != 1 || phase > 1 || ability > 1 || reason > 1) {
+            printf "bad ability line: %s\n", $0
+            bad = 1
+        }
+    }
+    END { exit bad }
+' "$tmp/a.out"; then
+    fail "an AbilityHost line has a forged or duplicated field"
+fi
 line=$(grep -m 1 '^HAPSIM-LDPATH ' "$tmp/a.err") || fail "engine printed no HAPSIM-LDPATH line"
 shim_field=$(printf '%s\n' "$line" | sed -n 's/.* shim="\([^"]*\)".*/\1/p')
 first_field=$(printf '%s\n' "$line" | sed -n 's/.* first="\([^"]*\)".*/\1/p')
@@ -305,8 +328,11 @@ grep -q 'P5C-PROBE-IMPL manager=shim' "$tmp/b2.err" || fail "GetSystemAbilityMan
 grep -q 'P5C-PROBE-MANAGER nonnull=1' "$tmp/b2.err" \
     || fail "GetSystemAbilityManager returned NULL on the framework path"
 # The two Gets must be the same object and move the refcount by exactly one
-# each: that proves the sptr Inc/Dec in the image's inline code landed on the
-# local stub's real RefBase (vptr[-0x20]) and not on unmapped memory.
+# each.  This proves the shim side: the sret-written sptr and the local stub's
+# real RefBase (vptr[-0x20]) are one object across calls.  The image's own
+# inline sptr Inc/Dec is exercised in B (BundleMgrHelper::PreConnect), not
+# here; B2 covers the shim-side sret/sptr construction and the four (now five)
+# vtable slots it calls.
 grep -q 'P5C-PROBE-GET saId=401 first=0x[0-9a-f]* second=0x[0-9a-f]* same=1 refs=1->2->3' "$tmp/b2.err" \
     || fail "GetSystemAbility(401) did not return one retained object"
 grep -q 'P5C-PROBE-RELEASE refs=1 baseline=1' "$tmp/b2.err" \
@@ -315,6 +341,12 @@ grep -q 'P5C-PROBE-MISS saId=999999 nonnull=0' "$tmp/b2.err" \
     || fail "GetSystemAbility(unregistered) returned an object"
 grep -q 'P5C-PROBE-CHECK saId=401 nonnull=1 same=1' "$tmp/b2.err" \
     || fail "CheckSystemAbility(401) disagreed with GetSystemAbility"
+# The 2-arg overload's bool& is an out-parameter: true on a hit, cleared false
+# on a miss, and the returned object must be the same one Get hands out.
+grep -q 'P5C-PROBE-CHECK-EXIST saId=401 nonnull=1 isExist=1 same=1' "$tmp/b2.err" \
+    || fail "CheckSystemAbility(401, isExist) did not report isExist=true for a registered SA"
+grep -q 'P5C-PROBE-CHECK-EXIST-MISS saId=999999 nonnull=0 isExist=0' "$tmp/b2.err" \
+    || fail "CheckSystemAbility(unregistered, isExist) did not clear isExist"
 grep -q 'P5C-PROBE-LIST all_zero=1' "$tmp/b2.err" \
     || fail "ListSystemAbilities did not return an empty vector"
 grep -q 'P5C-PROBE-REGISTER saId=402 rc=0' "$tmp/b2.err" \

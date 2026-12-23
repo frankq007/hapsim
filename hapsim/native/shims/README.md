@@ -189,6 +189,7 @@ not match the image.
 | `SystemAbilityManagerClient::GetInstance` | proxy factory (local) | returns the singleton client |
 | `SystemAbilityManagerClient::GetSystemAbilityManager` | proxy factory (local) | writes a local manager sptr into sret; `result=local`; NULL + `reason=local-factory-missing` if the local factory is absent |
 | `ISystemAbilityManager::GetSystemAbility` / `CheckSystemAbility` (+ remote variants) | local proxy | registered id -> the id's local stub as a real sptr (one ref per call); unregistered/invalid -> NULL |
+| `ISystemAbilityManager::CheckSystemAbility(int32_t, bool&)` | local proxy | same object as the one-arg overload; writes `isExist = (stub != NULL)` only when the caller's pointer is non-NULL (the image contract: true means the SA exists), so a hit reports 1 and a miss clears it to 0 |
 | `ISystemAbilityManager::RemoveSystemAbility` | local proxy | unregisters the id (0) or returns `-ENOENT`; count drops |
 | `ISystemAbilityManager::ListSystemAbilities` | local proxy | zeroed 24-byte POD (valid empty libc++ vector) |
 | other 39 `ISystemAbilityManager` virtuals | controlled error | log `HAPSIM-SHIM-SA-UNIMPL method=... rc=-38` |
@@ -211,6 +212,23 @@ strong reference, so the same id always returns the same object and its
 refcount baseline is 1. **The stub is not a full `IRemoteObject`**: its
 virtual slots are not the image's; the broker guard stops the realistic wrap
 path, but nothing generically prevents a caller from invoking those slots.
+
+`LocalSAM::AsObject()` returns NULL. The manager is a local object with no
+wire identity, so handing framework code a non-null `IRemoteObject` sptr
+would let it retain/release or dispatch through an object that cannot back
+either. The vtable slot still exists (the image's `IRemoteBroker` shape
+requires it), but callers that need an `IRemoteObject` must treat the manager
+as unavailable instead of unwrapping it.
+
+**P5-D prerequisite (slot-order evidence).** The 43-slot order above is
+hand-read from `_ZTVN4OHOS25SystemAbilityManagerProxyE`, and the probes
+exercise only five of those slots (List +0x18, Get +0x20, Check +0x28,
+Remove +0x30, Check(id,bool&) +0x60) plus the manager's sret/RefBase shape.
+Before P5-D builds on more of the interface, the full order should be
+reproduced slot by slot from the image's construction vtables
+(`_ZTCN4OHOS25SystemAbilityManagerProxyE...ISystemAbilityManagerE` /
+`_ZTV...` segments) and compared against the hand-written table, rather than
+continuing to trust a manual read.
 
 ## Injection and observability
 
@@ -345,7 +363,7 @@ P5-B/P5-C scenarios in `p5.sh`:
 | scenario | what it proves |
 |---|---|
 | B | `BundleMgrHelper::PreConnect` reaches `GetSystemAbility(401)`, gets the local stub, and the broker guard rejects it with the typed `-38` line |
-| B2 | `p5c_probe` (31 checks): manager non-NULL through the image's sret/vtable ABI, Get/Check return one retained stub (`refs=1->2->3`, release back to 1), unregistered/negative ids NULL, List is an empty vector, 402 register/duplicate `-17`/dispatch `-22` and `-38`/Remove/count, manager permanent ref |
+| B2 | `p5c_probe` (37 checks): manager non-NULL through the image's sret/vtable ABI, Get/Check return one retained stub (`refs=1->2->3`, release back to 1), `CheckSystemAbility(id,bool&)` reports `isExist=1` on a hit and clears it to 0 on a miss, unregistered/negative ids NULL, List is an empty vector, 402 register/duplicate `-17`/dispatch `-22` and `-38`/Remove/count, manager permanent ref |
 | G | parcel/token forwarding, object/Ashmem/fd round-trips, `Append` carrying the local handle tables (source destroyed first), forged ids rejected, fake-SA dispatch errors and a non-zero handler result, stable identity, broker singleton, `CheckInputSysAbilityId` boundaries |
 | H1/H2/H3 | trace to a TSV file (a pre-existing 0644 file is tightened to 0600 under umask 000), `saId=` filtering, and default-off |
 | I/I2/I4 | with no real library on the path the shim writes `HAPSIM-SHIM-REAL-FAIL` (0600 even from a pre-existing 0644 file); a directory/unwritable destination logs `status-open-failed` and hard-exits 3; with `RLIMIT_FSIZE=0` and `SIGXFSZ` ignored, open succeeds, write fails, the file stays empty and the process still hard-exits 3 |

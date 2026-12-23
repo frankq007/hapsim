@@ -8,17 +8,18 @@
  * the shim-first LD_LIBRARY_PATH.  It dlopens ability_lib (libruntime) with
  * RTLD_GLOBAL, resolves the image's own
  * SystemAbilityManagerClient::GetSystemAbilityManager through the shim, then
- * calls GetSystemAbility/CheckSystemAbility through the *image* vtable layout
- * (offsets 0x20/0x28 from the vptr, derived from
- * _ZTVN4OHOS25SystemAbilityManagerProxyE).  That is exactly what framework
- * code compiled against the image does, so a working call here is evidence the
- * vtable is ABI-correct, not just a C helper working.
+ * calls GetSystemAbility/CheckSystemAbility/CheckSystemAbility(id,bool&)
+ * through the *image* vtable layout (offsets 0x18/0x20/0x28/0x30/0x60 from
+ * the vptr, derived from _ZTVN4OHOS25SystemAbilityManagerProxyE).  That is
+ * exactly what framework code compiled against the image does, so a working
+ * call here is evidence the vtable is ABI-correct, not just a C helper working.
  *
  * Output is line-oriented on stderr.  Exit: 0 all checks passed, 1 failed
  * check, 2 missing symbol / bad usage, 3 ability_lib missing.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,12 +39,17 @@
 #define VT_GET 0x20
 #define VT_CHECK 0x28
 #define VT_REMOVE 0x30
+/* CheckSystemAbility(int32_t, bool&) follows AddOnDemandSystemAbilityInfo in
+ * the image's order: List,Get,Check,Remove,Subscribe,UnSubscribe,Get(device),
+ * Check(device),AddOnDemandInfo,Check(id,bool&). */
+#define VT_CHECK_EXIST 0x60
 
 #define PARCEL_STORAGE 512
 
 typedef void (*fn_get_mgr)(void *sret, void *self);
 typedef void *(*fn_get_instance)(void);
 typedef void (*fn_ability)(void *sret, void *self, int32_t id);
+typedef void (*fn_ability_exist)(void *sret, void *self, int32_t id, bool *is_exist);
 typedef int (*fn_remove)(void *self, int32_t id);
 typedef void (*fn_list)(void *sret, void *self, unsigned int flags);
 typedef void (*fn_ctor)(void *);
@@ -226,10 +232,12 @@ int main(int argc, char **argv)
         goto done;
     fn_ability get = *(fn_ability *)((char *)vptr + VT_GET);
     fn_ability check_ability = *(fn_ability *)((char *)vptr + VT_CHECK);
+    fn_ability_exist check_exist = *(fn_ability_exist *)((char *)vptr + VT_CHECK_EXIST);
     fn_remove remove_ability = *(fn_remove *)((char *)vptr + VT_REMOVE);
     fn_list list = *(fn_list *)((char *)vptr + VT_LIST);
     check(get != NULL, "vtable+0x20 (GetSystemAbility) is null");
     check(check_ability != NULL, "vtable+0x28 (CheckSystemAbility) is null");
+    check(check_exist != NULL, "vtable+0x60 (CheckSystemAbility(id,isExist)) is null");
     check(remove_ability != NULL, "vtable+0x30 (RemoveSystemAbility) is null");
     check(list != NULL, "vtable+0x18 (ListSystemAbilities) is null");
 
@@ -292,6 +300,31 @@ int main(int argc, char **argv)
     check(*(void **)chk != NULL, "CheckSystemAbility(401) returned NULL");
     check(*(void **)chk == stub1, "CheckSystemAbility and GetSystemAbility disagree");
     release(chk);
+
+    /* --- CheckSystemAbility(id, bool&): isExist mirrors the result ------- */
+    /* Poison the out-parameter first: a "always true" or "always false"
+     * implementation must show up as a failure on one of the two calls. */
+    bool exists401 = false;
+    unsigned char chk_exist[8];
+    memset(chk_exist, 0, sizeof chk_exist);
+    check_exist(chk_exist, manager, 401, &exists401);
+    void *exist401 = *(void **)chk_exist;
+    say("P5C-PROBE-CHECK-EXIST saId=401 nonnull=%d isExist=%d same=%d\n",
+        exist401 != NULL, exists401 ? 1 : 0, exist401 == stub1);
+    check(exist401 != NULL, "CheckSystemAbility(401, isExist) returned NULL");
+    check(exist401 == stub1, "CheckSystemAbility(401, isExist) disagreed with GetSystemAbility");
+    check(exists401, "CheckSystemAbility(401, isExist) did not set isExist=true");
+    release(chk_exist);
+
+    bool exists_miss = true; /* must be overwritten to false */
+    unsigned char chk_exist_miss[8];
+    memset(chk_exist_miss, 0xaa, sizeof chk_exist_miss);
+    check_exist(chk_exist_miss, manager, 999999, &exists_miss);
+    void *exist_miss = *(void **)chk_exist_miss;
+    say("P5C-PROBE-CHECK-EXIST-MISS saId=999999 nonnull=%d isExist=%d\n",
+        exist_miss != NULL, exists_miss ? 1 : 0);
+    check(exist_miss == NULL, "CheckSystemAbility(unregistered, isExist) returned an object");
+    check(!exists_miss, "CheckSystemAbility(unregistered, isExist) did not clear isExist");
 
     /* --- ListSystemAbilities: a zeroed 24-byte libc++ vector ------------- */
     unsigned char vec[24];

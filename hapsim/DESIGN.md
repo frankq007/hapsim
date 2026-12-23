@@ -1403,6 +1403,24 @@ hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
   最后），sptr 返回走一指针 sret，vector 返回用 24 字节 POD 清零，
   其余引用参数一律不透明指针。**源码头文件的顺序与镜像不一致**，所以
   不能用 `ISystemAbilityManager` 生成 vtable。
+  - `CheckSystemAbility(int32_t, bool& isExist)`（镜像 vtable +0x60）与
+    一参版本返回同一 stub，并按镜像契约（`if_system_ability_manager.h:154`，
+    true 表示成功）只在调用者指针非空时写
+    `isExist = (stub != NULL)`：命中 1、未命中清 0。`p5c_probe` 的
+    `CHECK-EXIST saId=401 nonnull=1 isExist=1 same=1` 与
+    `CHECK-EXIST-MISS saId=999999 nonnull=0 isExist=0` 锁住这条契约
+    （改回恒 false 或恒 true 都会变红）。
+  - `LocalSAM::AsObject()` 返回 NULL：本地 manager 没有 wire 身份，不能被
+    framework 当作 `IRemoteObject` 包装/保留/分发；虚表槽仍然存在以保持
+    镜像的 `IRemoteBroker` 形状，但需要 `IRemoteObject` 的调用者必须按
+    “不可用”处理而不是解包它。
+  - **P5-D 前置项**：43 槽顺序目前是**手读**
+    `_ZTVN4OHOS25SystemAbilityManagerProxyE` 的结果，探针只实际走过 5 个
+    槽（List +0x18、Get +0x20、Check +0x28、Remove +0x30、
+    Check(id,bool&) +0x60）。P5-D 依赖更多槽之前，应改用镜像导出的
+    construction vtable（`_ZTCN4OHOS25SystemAbilityManagerProxyE` 的
+    `...ISystemAbilityManagerE` 段与 `_ZTV...`）逐槽复现完整顺序并与手写表
+    比对，而不是继续信任手读表。
 - **本地 stub 与引用计数**：每个注册 id 一个 `LocalStub`，派生
   `virtual Parcelable, virtual RefBase`——这正是 `IRemoteObject` 的两个
   虚基形状，镜像内联 `sptr` 代码用 `vptr[-0x20]` 求 `RefBase*`（管理器是
@@ -1447,13 +1465,15 @@ hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
   ability=...`。bootstrap 自检创建/销毁一个合成 ability
   （`HAPSIM-ABILITY-SELFTEST-OK`），typed 失败路径由 Node selftest 驱动。
   `appStarted` **仍为 false**，这是既定口径，P5-C 不改。
-- **测试**：`p5.sh` 新增 B2（`p5c_probe`，31 checks：管理器非空、
-  Get/Check 同一对象、refs 1→2→3 与释放回 1、未注册/负数 id NULL、
+- **测试**：`p5.sh` 新增 B2（`p5c_probe`，37 checks：管理器非空、
+  Get/Check 同一对象、refs 1→2→3 与释放回 1、`CheckSystemAbility(id,bool&)`
+  命中 `isExist=1`/未命中清 0（+0x60 槽）、未注册/负数 id NULL、
   List 空 vector、402 注册/重复 -17/分发 -22/-38/Remove/计数、manager
   永久引用）；B 追加“PreConnect 到达 401 stub + broker -38”断言。宿主
   `native/shims/tests/run.sh` 增至 198 checks（新增 unregister 与
   dispatch-by-id）；bootstrap selftest 断言 AbilityHost 事件与
-  `appStarted=false`/失败原因不泄漏回调错误文本。
+  `appStarted=false`/失败原因不泄漏回调错误文本，并断言带空格/等号/引号的
+  伪造 ability 名不能向事件行注入第二份 `appStarted=`/`phase=` 字段。
 - **仍未实现（诚实边界）**：真实 IPC wire/DBinder/OnRemoteDump/死亡与
   刷新 recipient；stub 只有 RefBase/身份形状，**不是**完整
   `IRemoteObject`（对 stub 的虚调用是错的；broker guard 挡住了现实路径，

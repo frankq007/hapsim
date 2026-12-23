@@ -109,7 +109,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 | HAP 预检（P4-A）：`zip` crate（central directory + DEFLATE），取 `module.json`/`config.json`，`hap_meta::validate_metadata` 已接线；同时提取 `app.versionName`/`versionCode` 与 abilities 列表（不改变既有文本/JSON 字段） | 已实现；预检本身不安装、不写 data root、不 exec、不校验签名 | `cargo test`（`hapsim-hap` 单测）+ `p4.sh`（32 个 fixture：两种压缩、FA/stage、缺条目、坏元数据、zip-slip/绝对路径/符号链接、空名/NUL/反斜杠/盘符、EOCD 少报条目、cd_size 缩短隐藏条目、前置字节（相对 cd_offset）、条目数超限、实际遍历超 4 MiB 而 cd_size 谎报、超大/zip-bomb/声明总量超限、非 ZIP、加密、bundle 不一致，以及 P4-B 的 installable-v1/v2、version-missing/version-invalid） |
 | HAP 安装（P4-B 第 1 轮）：真实 `run --hap` 在实例锁内预检 → 安装 → 写 launcher.conf → exec；`<data-root>/data/bundles/<bundle>/<version>/` 含解压树 + `bundle.json`（0600）+ `base.hap`（0600）；同版本重装幂等、不同版本共存；失败时回滚，正常成功与本机可复现的失败都不留 `.tmp-*`/`.old-*`；若新版本已激活但删除上一版本树失败，返回 `install-atomic`、错误文本给出残留 `.old-*` 路径，新版本保持 active 且不打印 `HAPSIM-BUNDLE-INSTALLED`；锁被占用时 `install-locked` | 已实现；P4-B 第 2 轮的 bootstrap 入口已接线（见上行）；AppRunner、签名校验仍未实现 | `cargo test`（`hapsim-install` 单测：树/权限/manifest/SHA-256/幂等/共存/失败原子性）+ `p4.sh`（安装树/0600/0700/bundle.json 字段/base.hap 摘要/engine 标记、--json 单文档、幂等、共存、install-locked、版本拒绝零写、0555 失败后旧版本完好；root 跳过打印 `HAPSIM-P4B-ATOMIC-SKIPPED reason=root`） |
 | AbilityRuntime / ArkUI / 首帧 / dump-views / 输入 | 未实现（P5–P8）；只有 P0.6 的离屏绘制 spike 证据 | `spikes/p06/` |
-| native `libsamgr_proxy` / `libipc_single` 同 SONAME shim | **P5-B 语义 + P5-C framework 路径已实现**（2026-12-23）：纯 buffer 的 MessageParcel 方法透明转发真实库（Append 同时合并本地句柄表）；remote object/fd/Ashmem 用本地世代句柄表（不伪造内核对象）；`IPCObjectStub` 分发返回受控负 errno；BrokerRegistration 转发真实注册表、仅成功时记本地索引且 Unregister 删除；身份 token 稳定可复现；`CheckInputSysAbilityId` 按真实范围；**P5-C**：`GetSystemAbilityManager` 返回本地 ISystemAbilityManager sptr（43 个镜像顺序虚函数），默认注册 180/401 本地 stub，Get/Check 返回真实 sptr、未注册 NULL、注销生效，broker 对本地 stub 返回类型化 -38；stub 仍非完整 IRemoteObject；未列出的导出不提供 | `tests/integration/p5.sh`（A/B/A2–A4/C/D/E1–E2 保持绿，G/H1–H3/I/I2/I4/J/J2–J7 覆盖 P5-B，新增 **B2**：`p5c_probe` 经镜像 vtable 走本地代理/注册/引用计数/注销/broker -38；B 追加 PreConnect 到达 401 stub；宿主 `native/shims/tests/run.sh` 198 checks） |
+| native `libsamgr_proxy` / `libipc_single` 同 SONAME shim | **P5-B 语义 + P5-C framework 路径已实现**（2026-12-23）：纯 buffer 的 MessageParcel 方法透明转发真实库（Append 同时合并本地句柄表）；remote object/fd/Ashmem 用本地世代句柄表（不伪造内核对象）；`IPCObjectStub` 分发返回受控负 errno；BrokerRegistration 转发真实注册表、仅成功时记本地索引且 Unregister 删除；身份 token 稳定可复现；`CheckInputSysAbilityId` 按真实范围；**P5-C**：`GetSystemAbilityManager` 返回本地 ISystemAbilityManager sptr（43 个镜像顺序虚函数），默认注册 180/401 本地 stub，Get/Check 返回真实 sptr、未注册 NULL、注销生效，broker 对本地 stub 返回类型化 -38；stub 仍非完整 IRemoteObject；未列出的导出不提供 | `tests/integration/p5.sh`（A/B/A2–A4/C/D/E1–E2 保持绿，G/H1–H3/I/I2/I4/J/J2–J7 覆盖 P5-B，新增 **B2**：`p5c_probe` 经镜像 vtable 走本地代理/注册/引用计数/注销/broker -38，含 `CheckSystemAbility(id,bool&)` 的 `isExist=1/0`；B 追加 PreConnect 到达 401 stub；宿主 `native/shims/tests/run.sh` 198 checks） |
 | CLI 并发拒绝 | 已实现：写 conf 前用非阻塞 `flock` 探测并持有 `.lock` 整个写路径（不看 `control.sock`）；`--fresh` 的删除在 engine 持锁后执行，`p1.sh` 用外部 `flock` 验证不会删除活实例的数据 | 见下 |
 | `--desktop-notifications`、`--deny-permissions` 等其余列出的选项 | 未接受（unknown option → exit 2） | — |
 
@@ -869,7 +869,8 @@ fallback** 真正生效（launch 用它作基底再前置 shim）；调用方已
   失败则 exit 2，不假绿）。它有意独立于 `run-all.sh`（后者只跑
   P1–P3），因为 P5 需要 P0.6 闭包。宿主语义测试
   `native/shims/tests/run.sh` 现为 198 checks（含 P5-C 的注销/按 id
-  分发）；镜像侧新增 B2（`p5c_probe`，31 checks）。
+  分发）；镜像侧新增 B2（`p5c_probe`，37 checks，含
+  `CheckSystemAbility(id,bool&)` 的 `isExist=1/0`）。
 
 限制（诚实边界）：没有真实 IPC wire、没有 binder 线程/事务、没有
 DBinder、没有 `OnRemoteDump`；死亡/刷新 recipient 只是 trap；本地 stub

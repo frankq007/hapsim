@@ -192,6 +192,9 @@ public:
     virtual int32_t OnUserStateChanged(int32_t user, int32_t state);
     virtual int32_t SetSamgrIpcPrior(bool enable);
 
+    /* The manager is local: there is no wire IRemoteObject behind it.  Return
+     * NULL so framework callers take their unavailable branch instead of
+     * retaining/dispatching an object that cannot back those slots. */
     OHOS::sptr<OHOS::IRemoteObject> AsObject() override { return nullptr; }
 };
 
@@ -275,7 +278,11 @@ OHOS::sptr<OHOS::IRemoteObject> ability_for(int32_t id, const char *via, const c
     LocalStub *stub = registered != nullptr ? ensure_stub_locked(static_cast<uint32_t>(id)) : nullptr;
     pthread_mutex_unlock(&g_mu);
     if (stub == nullptr) {
-        logf("HAPSIM-SHIM-SA-%s via=%s saId=%d result=miss\n", verb, via, id);
+        /* A registered id with a full stub table never produced an object, and
+         * is not the same thing as an unknown id; keep the failure visible in
+         * the log without changing the FAIL line ensure_stub_locked emitted. */
+        logf("HAPSIM-SHIM-SA-%s via=%s saId=%d result=%s\n", verb, via, id,
+             registered != nullptr ? "table-full" : "miss");
         return nullptr;
     }
     logf("HAPSIM-SHIM-SA-%s via=%s saId=%d result=stub object=%p\n", verb, via, id,
@@ -334,9 +341,15 @@ OHOS::sptr<OHOS::IRemoteObject> LocalSAM::CheckSystemAbilityRemote(int32_t id, c
 int32_t LocalSAM::AddOnDemandSystemAbilityInfo(int32_t, const void *) { return unimplemented("AddOnDemandSystemAbilityInfo"); }
 OHOS::sptr<OHOS::IRemoteObject> LocalSAM::CheckSystemAbilityExist(int32_t id, void *exist)
 {
+    OHOS::sptr<OHOS::IRemoteObject> ability =
+        ability_for(id, "CheckSystemAbility(exist)", "CHECK");
+    /* The image's contract (if_system_ability_manager.h:154) makes isExist an
+     * out-parameter: true means the SA exists.  Derive it from the very lookup
+     * that produced the return value, so the two can never disagree, and write
+     * it only when the caller passed a non-null pointer. */
     if (exist != nullptr)
-        *static_cast<unsigned char *>(exist) = 0;
-    return ability_for(id, "CheckSystemAbility(exist)", "CHECK");
+        *static_cast<bool *>(exist) = ability != nullptr;
+    return ability;
 }
 int32_t LocalSAM::AddSystemAbility(int32_t, const void *, const void *) { return unimplemented("AddSystemAbility"); }
 int32_t LocalSAM::AddSystemProcess(const void *, const void *) { return unimplemented("AddSystemProcess"); }

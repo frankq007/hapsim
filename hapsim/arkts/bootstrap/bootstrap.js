@@ -122,9 +122,18 @@ export function main(args) {
     var registry = {};
 
     /* Caller-supplied ids/names/method names reach log and event lines, so strip
-     * C0/C1 control characters (including CR/LF) and U+2028/U+2029, then cap the
-     * result so a huge name cannot flood a line.  A capped token ends in "...". */
+     * C0/C1 control characters (including CR/LF) and U+2028/U+2029, replace every
+     * other character outside the safe set with "_", then cap the result so a
+     * huge name cannot flood a line.  A capped token ends in "...".
+     *
+     * The replacement is deliberately not reversible: a token is for logging and
+     * events only, and characters such as whitespace, "=", quotes and "#" are
+     * exactly what a forged name would use to add a field to the line
+     * ("evil appStarted=true" must not become a second appStarted field).  Real
+     * registry names (`bundle_manager`, `com.hapsim.bootstrap.SelfCheck`) are
+     * entirely inside the safe set and come through unchanged. */
     var TOKEN_MAX = 64;
+    var TOKEN_UNSAFE = /[^A-Za-z0-9._:@/+\-]/g;
     /* Longest prefix no longer than `max` UTF-16 code units, without splitting
      * a surrogate pair.  This mirrors crates/hapsim-run/src/lib.rs str_prefix:
      * cutting after a high surrogate would emit a lone half (ill-formed UTF-8
@@ -142,7 +151,8 @@ export function main(args) {
     }
     function sanitizeToken(value) {
         var text = String(value === undefined || value === null ? "" : value)
-            .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "");
+            .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "")
+            .replace(TOKEN_UNSAFE, "_");
         if (text.length > TOKEN_MAX) {
             text = tokenPrefix(text, TOKEN_MAX) + "...";
         }
