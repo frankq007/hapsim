@@ -184,6 +184,60 @@ static HapsimRuntimeResult run_etsstdlib(void *vm, ExecBuffer exec,
     return HAPSIM_RUNTIME_OK;
 }
 
+/* P5-D0 page execution (default off; only reached when the ON path supplies a
+ * page entry).
+ *
+ * The page is an additional export of the same module record the bootstrap
+ * was resolved from, not a second abc: this 1.1 JSNApi VM executes exactly one
+ * abc, and a second ExecuteModuleBufferSecure fails for any buffer (proven in
+ * spikes/p5d/README.md §8).  So the app abc is a merged record exporting both
+ * `main` and the page entry; launcher.conf's arkui_page_abc points at it and
+ * the engine executed it as the classpath abc.
+ *
+ * The bootstrap's main() already installed the ArkUI facade globals on this
+ * VM.  Resolving and calling the page entry here builds the node tree through
+ * the facade and calls the host frame sink.  Every failure prints one
+ * HAPSIM-ARKUI-FAIL line with a distinct reason and returns a distinct result
+ * code; the caller never reports these as success. */
+static HapsimRuntimeResult run_page_entry(void *vm, GetExportFn get_export,
+                                          IsFunctionFn is_function, CallFn call,
+                                          HasPendingFn pending,
+                                          PrintExceptionFn print_ex,
+                                          GetAndClearFn clear_ex,
+                                          const hstr *url_string,
+                                          const char *module, const char *entry)
+{
+    if (pending == NULL) {
+        /* Fail closed: without the pending-exception query a clean call is not
+         * proof the page rendered. */
+        printf("HAPSIM-ARKUI-FAIL reason=page-unverified"
+               " detail=pending-symbol-missing appStarted=false\n");
+        return HAPSIM_RUNTIME_ARKUI_PAGE_FAILED;
+    }
+    hstr entry_name;
+    hstr_init(&entry_name, entry);
+    uintptr_t fn = get_export(vm, url_string, &entry_name);
+    if (fn == 0 || !is_function((void *)fn, vm)) {
+        printf("HAPSIM-ARKUI-FAIL reason=page-entry-missing module=%s entry=%s"
+               " appStarted=false\n",
+               module, entry);
+        return HAPSIM_RUNTIME_ARKUI_ENTRY_MISSING;
+    }
+    call((void *)fn, vm, fn, NULL, 0, false);
+    if (pending(vm)) {
+        if (print_ex)
+            print_ex(vm);
+        if (clear_ex)
+            clear_ex(vm);
+        printf("HAPSIM-ARKUI-FAIL reason=page-failed entry=%s appStarted=false\n",
+               entry);
+        return HAPSIM_RUNTIME_ARKUI_PAGE_FAILED;
+    }
+    printf("HAPSIM-ARKUI-PAGE-OK module=%s entry=%s appStarted=false\n", module,
+           entry);
+    return HAPSIM_RUNTIME_OK;
+}
+
 /* Optional symbols keep the bootstrap running, but their absence narrows what
  * the engine can observe.  HasPendingException is the important one: it is the
  * only way to learn whether an uncaught JS exception is pending.  Without it
@@ -198,8 +252,12 @@ static void warn_missing_bootstrap_symbol(const char *symbol,
 
 int hapsim_runtime_started(HapsimRuntimeResult result)
 {
+    /* The page-execution results mean the bootstrap did start; only the
+     * optional page that follows it failed. */
     return result == HAPSIM_RUNTIME_OK || result == HAPSIM_RUNTIME_UNVERIFIED ||
-           result == HAPSIM_RUNTIME_BOOTSTRAP_FAILED;
+           result == HAPSIM_RUNTIME_BOOTSTRAP_FAILED ||
+           result == HAPSIM_RUNTIME_ARKUI_ENTRY_MISSING ||
+           result == HAPSIM_RUNTIME_ARKUI_PAGE_FAILED;
 }
 
 HapsimRuntimeResult hapsim_runtime_start(const HapsimRuntimeConfig *config)
@@ -389,6 +447,20 @@ HapsimRuntimeResult hapsim_runtime_start(const HapsimRuntimeConfig *config)
         /* A clean call is not proof of success when the pending exception
          * query is missing.  Report an explicit degradation, never ok. */
         result = HAPSIM_RUNTIME_UNVERIFIED;
+    }
+
+    /* P5-D0: only a verified bootstrap may run the page entry.  It is an
+     * export of the same record (the VM executes one abc), and the facade
+     * globals were installed by main() above. */
+    if (result == HAPSIM_RUNTIME_OK && config->arkui_page_entry != NULL &&
+        config->arkui_page_entry[0] != '\0') {
+        const char *page_module = config->arkui_page_module != NULL &&
+                                          config->arkui_page_module[0] != '\0'
+                                      ? config->arkui_page_module
+                                      : config->main_module;
+        result = run_page_entry(vm, get_export, is_function, call, pending,
+                                print_ex, clear_ex, &url_string, page_module,
+                                config->arkui_page_entry);
     }
 
     free(ohm_url);

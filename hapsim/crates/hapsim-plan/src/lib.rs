@@ -211,6 +211,11 @@ pub struct Options {
     /// before the bootstrap.  Off by default; the image file is ArkTS static
     /// 1.2 and the 1.1 runtime rejects it (see DESIGN §18.1 P5-D notes).
     pub with_etsstdlib: bool,
+    /// Experimental P5-D0 switch.  When true, launcher.conf gets
+    /// `arkui_page_abc`/`arkui_page_module`/`arkui_page_entry` and the engine
+    /// executes the minimal page abc after the bootstrap on the same 1.1
+    /// runtime.  Off by default; the default conf is byte-identical.
+    pub with_arkui: bool,
 }
 
 impl Options {
@@ -269,6 +274,7 @@ impl Options {
             },
             trace_sa_file: self.trace_sa_file.clone(),
             with_etsstdlib: self.with_etsstdlib,
+            with_arkui: self.with_arkui,
         })
     }
 }
@@ -300,6 +306,9 @@ pub struct Plan {
     pub trace_sa_file: Option<PathBuf>,
     /// Experimental P5-D switch: emit `etsstdlib_abc` in launcher.conf.
     pub with_etsstdlib: bool,
+    /// Experimental P5-D0 switch: emit the `arkui_page_*` keys so the engine
+    /// executes the minimal page abc after the bootstrap.
+    pub with_arkui: bool,
 }
 
 impl Plan {
@@ -585,6 +594,7 @@ mod tests {
             trace_sa: None,
             trace_sa_file: None,
             with_etsstdlib: false,
+            with_arkui: false,
         }
     }
 

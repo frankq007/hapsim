@@ -299,6 +299,9 @@ else
     exit 2
 fi
 
+echo "== P5-D0 page execution (1.1 runtime facade)"
+"$root/tests/integration/p5d0.sh" | tail -1
+
 echo "== P5 soft-gate drill"
 p5_drill
 

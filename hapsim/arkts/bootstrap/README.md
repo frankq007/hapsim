@@ -33,3 +33,17 @@ HAPSIM-BOOTSTRAP-DONE
 The registry lives in ArkTS for now.  Native framework calls go through
 `libsamgr_proxy.z.so` / `libipc_single.z.so`; same-SONAME shims that forward
 into this registry are P5.
+
+## P5-D0 ArkUI page facade (default off)
+
+When the engine passes `--hapsim-arkui` in `main(args)` (it does so only when
+launcher.conf carries `arkui_page_abc`, i.e. `hapsim run --with-arkui`), the
+bootstrap installs a small declarative facade: globals `ViewPU`, `Column`,
+`Text`, a host frame sink `__hapsim_frameSink`, and the API
+`__hapsim_arkui` (`flush()`).  The page entry `arkuiRender` (see
+`arkts/page/`) is called by the engine afterwards from the same abc, and
+builds a node tree that `flush()` emits as `HAPSIM-VIEW-TREE` and passes to the
+sink (`HAPSIM-FRAME-SINK-CALL`).  It is a simulator, not ArkUI; when the token
+is absent no global is installed and no line is printed, so the default output
+is byte-for-byte unchanged.  Deviations and the exact global minimum are in
+`arkts/page/README.md`.

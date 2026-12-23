@@ -31,6 +31,19 @@ export function main(args) {
         throw new Error("Bootstrap.main expects a string[] argument");
     }
 
+    /* P5-D0 page-execution switch.  The engine appends this exact token to the
+     * Bootstrap argv only when launcher.conf carries an `arkui_page_abc` key
+     * (i.e. the user passed --with-arkui).  With the switch off nothing below
+     * runs: no globals are installed and no line is printed, so the default
+     * output stays byte-for-byte identical. */
+    var ARKUI_TOKEN = "--hapsim-arkui";
+    var arkuiRequested = false;
+    for (var ai = 0; ai < args.length; ai++) {
+        if (args[ai] === ARKUI_TOKEN) {
+            arkuiRequested = true;
+        }
+    }
+
     /*
      * Ids verified against the bundled OpenHarmony source:
      *   foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/
@@ -518,6 +531,193 @@ export function main(args) {
         throw new Error("AbilityHost left an ability created after destroy");
     }
     print("HAPSIM-ABILITY-SELFTEST-OK created=1 destroyed=1 appStarted=false");
+
+    /*
+     * P5-D0 ArkUI page facade (default off; installed only when the engine
+     * passes --hapsim-arkui).
+     *
+     * This is a small declarative-node facade, not ArkUI: it implements the
+     * globals a decorator-compiled page actually loads (ViewPU, and the
+     * Column/Text component builders) and records a node tree.  The page abc
+     * is executed by the engine on the same 1.1 ArkTS runtime after this
+     * bootstrap returns, so these globals must already be present.
+     *
+     * The real ams page abc also loads ViewStackProcessor, Flex, Image,
+     * Button, If, ForEach, Row, ListItem and the state classes; those are the
+     * P5-D1+ surface (see arkts/page/README.md and spikes/p5d/README.md
+     * §8).  A page that needs them fails closed at execution, not silently.
+     *
+     * Typed failure paths (all appStarted=false, never reported as success):
+     *   HAPSIM-ARKUI-FAIL reason=facade-init detail=already-present
+     *       a real ArkUI global is already installed; refuse to shadow it
+     *   HAPSIM-ARKUI-FAIL reason=facade-init detail=no-print
+     *   HAPSIM-ARKUI-FAIL reason=unbalanced-pop|pop-mismatch|open-tree
+     *   HAPSIM-ARKUI-FAIL reason=empty-tree
+     *   HAPSIM-ARKUI-FAIL reason=sink-call detail=missing|throw
+     */
+    var ArkUI = (function () {
+        var rootNode = null;
+        var stack = null;
+        var frameCount = 0;
+        var installed = false;
+
+        function arkuiFail(reason, detail) {
+            emitArkuiFail(reason, detail);
+            var err = new Error("arkui: " + reason);
+            err.hapsimReason = reason;
+            throw err;
+        }
+        function emitArkuiFail(reason, detail) {
+            print("HAPSIM-ARKUI-FAIL reason=" + sanitizeToken(reason) +
+                (detail ? " detail=" + sanitizeToken(detail) : "") +
+                " appStarted=false");
+        }
+
+        function pushNode(type, text) {
+            if (stack === null || stack.length === 0) {
+                arkuiFail("open-tree", type);
+            }
+            var node = { type: type, children: [] };
+            if (text !== undefined) {
+                node.text = text;
+            }
+            stack[stack.length - 1].children.push(node);
+            stack.push(node);
+        }
+        function popNode(type) {
+            if (stack === null || stack.length <= 1) {
+                arkuiFail("unbalanced-pop", type);
+            }
+            var top = stack[stack.length - 1];
+            if (top.type !== type) {
+                arkuiFail("pop-mismatch", type + "!=" + top.type);
+            }
+            stack.pop();
+        }
+
+        function collect(node, out) {
+            out.push(node);
+            for (var i = 0; i < node.children.length; i++) {
+                collect(node.children[i], out);
+            }
+        }
+
+        /* Default host sink: the D0 evidence is the call itself, not pixels.
+         * D1 replaces this with the software frame sink; the tree contract
+         * above does not change. */
+        function defaultSink(frame) {
+            print("HAPSIM-FRAME-SINK-CALL frame=" + frame.frame +
+                " nodes=" + frame.n +
+                " types=" + frame.types +
+                " sink=log appStarted=false");
+            return { code: 0 };
+        }
+
+        function flush() {
+            if (rootNode === null || stack === null) {
+                arkuiFail("empty-tree", "no-build");
+            }
+            if (stack.length !== 1) {
+                arkuiFail("open-tree", "depth=" + (stack.length - 1));
+            }
+            var nodes = [];
+            for (var i = 0; i < rootNode.children.length; i++) {
+                collect(rootNode.children[i], nodes);
+            }
+            if (nodes.length === 0) {
+                arkuiFail("empty-tree", "n=0");
+            }
+            var types = [];
+            var texts = [];
+            for (var k = 0; k < nodes.length; k++) {
+                types.push(sanitizeToken(nodes[k].type));
+                if (nodes[k].text !== undefined) {
+                    texts.push("\"" + sanitizeToken(nodes[k].text) + "\"");
+                }
+            }
+            var typePath = types.join(">");
+            var textField = texts.length === 0 ? "text=-" : "text=" + texts.join(",");
+            print("HAPSIM-VIEW-TREE n=" + nodes.length + " types=" + typePath +
+                " " + textField + " appStarted=false");
+            frameCount += 1;
+            var sink = globalThis.__hapsim_frameSink;
+            if (typeof sink !== "function") {
+                arkuiFail("sink-call", "missing");
+            }
+            try {
+                sink({ frame: frameCount, n: nodes.length, types: typePath });
+            } catch (err2) {
+                arkuiFail("sink-call", "throw");
+            }
+            return { code: 0, n: nodes.length, frame: frameCount };
+        }
+
+        var api = {
+            flush: flush,
+            /* Test hook; not used by a page. */
+            frameCount: function () { return frameCount; }
+        };
+
+        var ViewPU = function (parent, localStorage, elmtId) {
+            this.parent_ = parent === undefined ? null : parent;
+            this.localStorage_ = localStorage;
+            this.elmtId_ = elmtId === undefined ? -1 : elmtId;
+            this.isInitialRender_ = true;
+        };
+        ViewPU.prototype.observeComponentCreation2 = function (callback) {
+            /* The real ArkUI frontend calls the update function once with
+             * isInitialRender=true and then on state changes.  D0 is a single
+             * build, so exactly once. */
+            callback(this.elmtId_, this.isInitialRender_);
+        };
+        ViewPU.prototype.aboutToBeDeleted = function () {};
+
+        var Column = {
+            create: function () { pushNode("Column", undefined); },
+            pop: function () { popNode("Column"); }
+        };
+        var Text = {
+            create: function (value) {
+                pushNode("Text", String(value === undefined || value === null ? "" : value));
+            },
+            pop: function () { popNode("Text"); }
+        };
+
+        return {
+            install: function () {
+                if (installed) {
+                    return { code: 0 };
+                }
+                if (globalThis.ViewPU !== undefined || globalThis.Column !== undefined ||
+                    globalThis.Text !== undefined) {
+                    arkuiFail("facade-init", "already-present");
+                }
+                if (typeof print !== "function") {
+                    arkuiFail("facade-init", "no-print");
+                }
+                rootNode = { type: "root", children: [] };
+                stack = [rootNode];
+                globalThis.ViewPU = ViewPU;
+                globalThis.Column = Column;
+                globalThis.Text = Text;
+                globalThis.__hapsim_frameSink = defaultSink;
+                globalThis.__hapsim_arkui = api;
+                installed = true;
+                print("HAPSIM-ARKUI-FACADE-OK globals=ViewPU,Column,Text sink=log" +
+                    " scope=simulated appStarted=false");
+                return { code: 0 };
+            },
+            /* Not an API: the Node selftest drives the failure paths. */
+            emitFail: emitArkuiFail,
+            ViewPU: ViewPU
+        };
+    })();
+
+    /* Installing the facade is the only side effect of the switch; when the
+     * token is absent no global is added and no line is printed. */
+    if (arkuiRequested) {
+        ArkUI.install();
+    }
 
     /*
      * Selftest.  Every entry is checked against its declared flag, so no path

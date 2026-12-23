@@ -224,3 +224,104 @@ HAPSIM_DLOPEN_SAMPLER=$PWD/spikes/p5d/out/libsampler.so \
 > 备注：`run-dlopen-now.sh` 与 `run-window-probe.sh` 都显式设置
 > `HAPSIM_SHIM_MODE=prepend` / `HAPSIM_SHIM_DIR`，复刻 launch 的注入契约；
 > 手工跑 shim 时也必须这样，否则会触发 B7。
+
+## 8. P5-D0 结论：页面执行路线（2026-12-23）
+
+owner 已按 §6 的「有条件 GO」裁到 D0→D3；本节只记录 D0（页面执行路线决策
+门）的结果。**D0 只证明页面执行路线成立/不成立，不做 D1 像素。**
+
+### 8.1 结论：1.1 facade 路线**成立（有条件）**
+
+最小 hello 页面已在**镜像 1.1 运行时**上跑通：
+
+```text
+HAPSIM-ARKUI-FACADE-OK globals=ViewPU,Column,Text sink=log scope=simulated appStarted=false
+HAPSIM-VIEW-TREE n=2 types=Column>Text text="hello" appStarted=false
+HAPSIM-FRAME-SINK-CALL frame=1 nodes=2 types=Column>Text sink=log appStarted=false
+HAPSIM-ARKUI-PAGE-OK module=com.hapsim.Bootstrap entry=arkuiRender appStarted=false
+rc=0（appStarted=false bootstrapOnly=true）
+```
+
+`appStarted` 仍 false；默认路径（开关关闭）输出逐字节不变（开关打开前
+bootstrap/engine 不打任何 ARKUI 行）。验收：`tests/integration/p5d0.sh`。
+
+### 8.2 硬发现：1.1 VM 一个进程只执行一个 abc
+
+这是 D0 最重要的新事实，直接决定页面 abc 的形态：
+
+- 同一 `EcmaVM` 上第二次 `ExecuteModuleBufferSecure` 对**任何** buffer 都
+  失败（`ok=false` + pending exception），包括只有一个 `print()` 的脚本；
+  与两个 buffer 的 record 名、是否先调用 `main` 无关。
+- `Execute`、`ExecuteModuleBuffer`、`ExecuteModuleFromBuffer`、
+  `ExecuteSecureWithOhmUrl`、`ExecuteSecure`，以及先
+  `SetModuleName`/`SetModuleInfo`/`SetExecuteBufferMode`，都改变不了这个
+  结果（`spikes/p5d` 的临时 harness，未入库）。
+- 镜像里的真实应用同样是一个 `ets/modules.abc` 承载所有模块；es2abc
+  `--merge-abc` 只把**一个**输入文件编成一条 record（import 依赖仍是
+  external module request，不会合并）。
+
+因此「bootstrap 之后执行另一个人页面 abc」在 1.1 上不可行。D0 采用与真实
+应用一致的形态：**页面与 bootstrap 合进同一个 app abc/record**
+（`arkts/page/build.sh` 合成 `hapsim-arkui.abc`，record
+`com.hapsim.Bootstrap` 同时导出 `main` 与 `arkuiRender`），只执行一次。
+
+顺带发现：facade 全局由 `Bootstrap.main` 在运行时装，晚于模块实例化，所以
+页面类不能是 top-level `class extends ViewPU`（会在实例化时
+`ReferenceError`）；D0 在 `arkuiRender()` 内部创建类。这是与真实 ArkUI
+（etsstdlib 在 app abc 实例化前就装好全局）的语义偏差之一，已列在
+`arkts/page/README.md`。
+
+### 8.3 装饰器：es2abc 直接拒编
+
+```text
+$ es2abc --module --merge-abc --record-name com/hapsim/Hello hello.js
+SyntaxError: Decorators are not valid here. [hello.js:1:1]
+```
+
+D0 的可行路线 = **等价手写**：`hello.js` 是编译器本应生成的形式
+（`ViewPU` 子类 + `observeComponentCreation2` + `Column`/`Text` 构建器），
+由同一 es2abc 编译；生成/校验步骤见 `arkts/page/README.md` 与
+`arkts/page/build.sh`（后者用 `ark_disasm` 断言 `main`/`arkuiRender` 两个
+导出都在，缺一即构建失败）。
+
+### 8.4 页面需要的 facade 最小集
+
+本页 abc 实际 `tryldglobalbyname` 只有 3 个：**`ViewPU`、`Column`、`Text`**
+（`ark_disasm` 可复现）。facade 只装这三个 + 宿主 sink。真实 ams HAP 的
+全局清单（98 个名字，含 `ViewStackProcessor`、`Flex`、`Image`、`Button`、
+`If`/`ForEach`、状态类 `ObservedProperty*PU` 等）与逐项「D0 实现/延后」在
+`arkts/page/README.md`；D0 不假装覆盖它们——缺哪个就在执行时报
+`ReferenceError` → 类型化 `arkui-page-failed`。
+
+### 8.5 类型化失败（都不会被当成成功）
+
+| 场景 | 事件 | engine reason | exit |
+|---|---|---|---|
+| 开关打开但 page abc 缺失 | `HAPSIM-ARKUI-FAIL reason=page-missing` | `arkui-page-missing` | 2 |
+| page abc 非 panda | `... reason=page-invalid` | `arkui-page-invalid` | 2 |
+| 配置的 page entry 不在 abc 里 | `... reason=page-entry-missing` | `arkui-page-entry-missing` | 2 |
+| page entry 抛异常 | `... reason=page-failed` | `arkui-page-failed` | 2 |
+| facade 安装失败（已存在同名全局/无 `print`） | `... reason=facade-init detail=already-present\|no-print`（bootstrap 未完成） | `bootstrap-failed` | 1 |
+| sink 缺失/抛异常 | `... reason=sink-call detail=missing\|throw` → page-failed | `arkui-page-failed` | 2 |
+
+全部 `appStarted=false`，且失败路径不打印 `HAPSIM-ARKUI-PAGE-OK`/
+`HAPSIM-BOOTSTRAP-OK`。entry 预检在 launcher 里做，因为真实镜像的
+`GetExportObjectFromOhmUrl` 对**不存在**的导出名会回退到默认/首个导出；
+不预检就会把错误 entry 误报成 `PAGE-OK`。
+
+### 8.6 到 D1 的量级
+
+- 页面执行面（本 D0）：**small–medium**，已完成。
+- P5-D1（CPU Skia + 自有帧 sink，PNG/RGBA）：**medium（约 1–2 周）**。
+  节点树契约已定（`HAPSIM-VIEW-TREE`），D1 只需把同一棵树栅格化；
+  真实 RS 仍不作为 WSL2 验收路径。
+- 仍**不**推翻 1.1 JSNApi 假设；不需要 static VM。若未来要求执行镜像
+  `etsstdlib.abc`，才回到 B1 的 large 评估。
+
+### 8.7 仍缺 / 留给 D1+
+
+- facade 只有 hello 页最小集；控件/状态/布局是 D1–D3。
+- 帧 sink 是日志 sink，无像素、无 surface。
+- 一个 abc/record 的合并是 D0 的务实形态；真实一个 app abc 多条 record
+  需要镜像构建链的 filesinfo/npm-entry-list 路径（本仓没有 ethers 构建
+  系统），D0 不引入。

@@ -81,7 +81,8 @@ tools/                                  tools/
 | [tests/integration/p1.sh](tests/integration/p1.sh) | P1/P2 验收：config-only、dry-run、engine exec、实例/param、`--fresh`/`--timeout`、instances/path |
 | [tests/integration/p3.sh](tests/integration/p3.sh) | P3 验收：镜像 ArkVM 执行 bootstrap，逐个查询 53 个注册项，断言 2 个手写 SA 与 stub 划分（`window_manager` 同时断言 `id=9000` 和 `name`） |
 | [tests/integration/p5.sh](tests/integration/p5.sh) | P5-A/P5-B/P5-C 验收：A0 镜像 `_ZTV` 两组与本地 `_ZTV8LocalSAM` 各 40 槽对比（含 A/B 基线篡改与本地末尾两 virtual 对调的负例）、真实镜像下 shim 前置注入与顺序、P3 bootstrap、eager binding、PreConnect 拦截、framework 经镜像 vtable 调用本地代理（B2）、SA 注册/引用计数/注销/broker -38、off 回退、防自递归、parcel/句柄/fd/分发/注册表/身份/trace、坏真实库 fail-closed 与 engine 映射 |
-| [tests/integration/run-all.sh](tests/integration/run-all.sh) | P1–P3 一条命令全跑：cargo test、engine selftest、bootstrap selftest（缺 node 则 exit 2）、P1/P2、P3；缺镜像 sysroot 时 P3 不运行，打印 `HAPSIM-P1-P3-SKIPPED` 并以 exit 2 结束（显式 `HAPSIM_ALLOW_P3_SKIP=1` 时 exit 0；两种情况都不打印 OK，见下）；另跑 P5 软门：按 p5.sh 的真实前置（loader、p06 闭包或镜像包、OHOS_SRC 头文件目录）判定，可跑则执行 p5.sh，否则 stderr 打印 `HAPSIM-P5-SKIPPED reason=…` 且默认 exit 2（`HAPSIM_ALLOW_P5_SKIP=1` 才 exit 0，均不打印 OK） |
+| [tests/integration/p5d0.sh](tests/integration/p5d0.sh) | P5-D0 验收（真实镜像 1.1 运行时）：`--with-arkui` 的开关开/关 conf 与输出、facade 安装、`HAPSIM-VIEW-TREE`（Column>Text/"hello"）、`HAPSIM-FRAME-SINK-CALL`、`PAGE-OK`、树先于 sink、`appStarted=false`，以及 page-missing/invalid/entry-missing/failed 四种类型化失败（exit 2、失败不打印成功事件） |
+| [tests/integration/run-all.sh](tests/integration/run-all.sh) | P1–P3 一条命令全跑：cargo test、engine selftest、bootstrap selftest（缺 node 则 exit 2）、P1/P2、P3、P5-D0；缺镜像 sysroot 时 P3 不运行，打印 `HAPSIM-P1-P3-SKIPPED` 并以 exit 2 结束（显式 `HAPSIM_ALLOW_P3_SKIP=1` 时 exit 0；两种情况都不打印 OK，见下）；另跑 P5 软门：按 p5.sh 的真实前置（loader、p06 闭包或镜像包、OHOS_SRC 头文件目录）判定，可跑则执行 p5.sh，否则 stderr 打印 `HAPSIM-P5-SKIPPED reason=…` 且默认 exit 2（`HAPSIM_ALLOW_P5_SKIP=1` 才 exit 0，均不打印 OK） |
 | [arkts/bootstrap/](arkts/bootstrap/) | `bootstrap.js`/`selftest.js` 与 `hapsim-bootstrap.abc`：ES module 导出 `main(args)`；SamgrHost + 53 个注册项（2 个手写 SA + 51 个空壳） |
 | [spikes/p0/](spikes/p0/) | P0/P0.5 演示：执行 `.abc`；`hap_host` 按 `@bundle:` 记录执行 HAP 的 `ets/modules.abc` |
 | [spikes/p0/runtime-manifest.json](spikes/p0/runtime-manifest.json) | 固定运行时：image/loader/ArkVM/etsstdlib 的版本与 SHA-256；`env.sh` 校验已提取库，`verify-runtime.sh` 校验三张镜像 |
@@ -103,7 +104,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 191 个：171 单元 + 20 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 192 个：172 单元 + 20 CLI 黑盒契约）+ `p1.sh` |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
 | OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并按 `main_module`/`main_function` 调用 `Bootstrap.main(args)` | 已实现（依赖本地镜像 sysroot）；入口缺失 `bootstrap-entry-missing`，`main` 未捕获异常 `bootstrap-failed`，缺 `HasPendingException` 降级 `bootstrap-unverified` | `selftest.sh`（fake VM：入口名/argv 逐元素、entry-missing、throw、成功事件）+ `p3.sh` |
@@ -960,6 +961,37 @@ engine 在 bootstrap 前把镜像 `/system/etc/etsstdlib.abc` 交给同一 JSNAp
 `libwms.z.so` 不在镜像、`render_service` 需要 composer/GPU。卡点、证据
 与分期见 [spikes/p5d/README.md](spikes/p5d/README.md) 与 DESIGN §18.1
 第 22 项；`appStarted` 口径不变。
+
+### P5-D0 页面执行开关：`--with-arkui`（2026-12-23）
+
+`hapsim run --with-arkui` 是 P5-D0 决策门的实验开关，**默认关闭**。它也
+只写 conf（`arkui_page_abc` / `arkui_page_module` / `arkui_page_entry`），
+engine 只读 conf。关闭时 conf 不含这三个键，bootstrap/engine 不打任何
+`ARKUI` 行，输出逐字节不变；`appStarted=false` 不变。
+
+打开后，engine 执行 `arkts/page/build.sh` 合成的 app abc
+（`hapsim-arkui.abc`：bootstrap 与 hello 页在同一 record，导出 `main` 与
+`arkuiRender`），bootstrap 装 `ViewPU`/`Column`/`Text` facade，随后调用
+页面入口，产出：
+
+```text
+HAPSIM-ARKUI-FACADE-OK globals=ViewPU,Column,Text sink=log scope=simulated appStarted=false
+HAPSIM-VIEW-TREE n=2 types=Column>Text text="hello" appStarted=false
+HAPSIM-FRAME-SINK-CALL frame=1 nodes=2 types=Column>Text sink=log appStarted=false
+HAPSIM-ARKUI-PAGE-OK module=com.hapsim.Bootstrap entry=arkuiRender appStarted=false
+```
+
+失败全部类型化（`arkui-page-missing` / `arkui-page-invalid` /
+`arkui-page-entry-missing` / `arkui-page-failed`，exit 2；facade 安装失败
+`bootstrap-failed`，exit 1），失败不打印成功事件。
+
+限制（诚实边界）：这是**仿真 facade**，不是 ArkUI——只实现 hello 页需要
+的三个全局，无状态/布局/属性/重渲染；帧 sink 是日志 sink，无像素、无
+surface；页面类在 `arkuiRender()` 内创建、bootstrap 与页面共用一条
+record，原因（1.1 VM 一个进程只执行一个 abc；facade 晚于模块实例化）与
+逐项偏差见 [arkts/page/README.md](arkts/page/README.md) 与
+[spikes/p5d/README.md](spikes/p5d/README.md) §8。像素/窗口/首帧仍是
+D1–D3；`appStarted` 口径不变。验收：`tests/integration/p5d0.sh`。
 
 ## 一句话架构
 

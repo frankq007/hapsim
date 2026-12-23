@@ -1179,6 +1179,7 @@ mod tests {
             trace_sa: None,
             trace_sa_file: None,
             with_etsstdlib: false,
+            with_arkui: false,
         }
         .plan()
         .unwrap()

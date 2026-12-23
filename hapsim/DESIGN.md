@@ -3362,6 +3362,44 @@ com.hapsim.fixture/
       RS”，本镜像/本机 **no-go**（两处实现缺失 + 一处换引擎级工作）。
       卡点量级、证据命令与分期详见 `spikes/p5d/README.md`。
 
+23. **P5-D0 页面执行路线决策门**（owner 已按 spike「有条件 GO」裁到
+    D0→D3，`spikes/p5d/README.md` §8；2026-12-23 实现）：
+    - **裁决路线**：保留 1.1 JSNApi，页面走 bootstrap 提供的 ArkUI
+      facade；不加载镜像 `etsstdlib.abc`，不需要 static VM。首帧定义仍为
+      「软件渲染 + 假窗口 + 非 etsstdlib 页面执行」。
+    - **开关**：CLI `--with-arkui`（conf 键 `arkui_page_abc` /
+      `arkui_page_module` / `arkui_page_entry`），默认关闭。关闭时 conf 不含
+      这三个键，bootstrap/engine 不打任何 `ARKUI` 行，输出逐字节不变；
+      `appStarted=false` 不变。
+    - **硬发现（D0 新增）**：1.1 `EcmaVM` 一个进程只执行一个 abc——第二次
+      `ExecuteModuleBufferSecure`（以及 `Execute`/`ExecuteModuleBuffer`/
+      `ExecuteModuleFromBuffer`/`ExecuteSecureWithOhmUrl`）对任何 buffer 都
+      失败。因此页面不能是 bootstrap 之后另跑的 page abc；D0 按真实应用
+      形态把 bootstrap + 页面合进同一 record（`hapsim-arkui.abc`，导出
+      `main` + `arkuiRender`），只执行一次。facade 全局在 `main` 运行时装，
+      晚于模块实例化，故页面类在 `arkuiRender()` 内创建（偏差已记录）。
+    - **装饰器**：es2abc 拒编 `@Component`（`Decorators are not valid
+      here`）；D0 用手写等价形式（`ViewPU` 子类 +
+      `observeComponentCreation2` + `Column`/`Text`），生成与校验见
+      `arkts/page/`（`build.sh` 用 `ark_disasm` 断言两个导出）。
+    - **facade 最小集**：hello 页实际只加载 `ViewPU`/`Column`/`Text`；ams
+      真实 HAP 的 98 个全局逐项「实现/延后」见 `arkts/page/README.md`。
+      缺的全局在页面执行时报 `ReferenceError` → `arkui-page-failed`，不静默。
+    - **证据**：`HAPSIM-ARKUI-FACADE-OK` → `HAPSIM-VIEW-TREE n=2
+      types=Column>Text text="hello"` → `HAPSIM-FRAME-SINK-CALL` →
+      `HAPSIM-ARKUI-PAGE-OK`，`appStarted=false`。验收
+      `tests/integration/p5d0.sh`；宿主语义测试在
+      `arkts/bootstrap/selftest.js`。
+    - **类型化失败**：`arkui-page-missing` / `arkui-page-invalid` /
+      `arkui-page-entry-missing` / `arkui-page-failed`（exit 2），facade
+      安装失败为 `bootstrap-failed`（exit 1），sink 失败为 `sink-call` →
+      `arkui-page-failed`；全部 `appStarted=false`，失败不打印成功事件。
+      entry 预检在 launcher 做，因为镜像 `GetExportObjectFromOhmUrl` 对未知
+      名字会回退到首个导出。
+    - **量级/边界**：D0 完成；P5-D1（CPU Skia + 自有帧 sink）约 1–2 周，
+      不需要 static VM、不需要真实 WMS/RS。像素、窗口、`UIContent` 首帧
+      仍属 D1–D3，本项不做。
+
 ### 18.2 仍未决
 
 1. **51 个占位 SA id 与真实 id 对齐**：实现某个 SA 时改用
@@ -3381,13 +3419,7 @@ com.hapsim.fixture/
    appStarted=false）或 C（appStarted=true），只需改
    `emit_bootstrap_success()` 一处并同步文档/测试；在此之前
    `appStarted=true` 仍只属于 P5 AppRunner。
-6. **P5-D 路线二选一（spike 后新增）**：
-   (a) **保留 JSNApi 1.1**：页面走 bootstrap 提供的 ArkUI/`ViewPU`
-   facade，窗口拦截 `libwm` 客户端或本地 4606 SA，首帧写软件帧 sink；
-   不需要执行镜像 `etsstdlib.abc`，也不需要真实 WMS/RS。
-   (b) **换 static VM**：移植/集成镜像的 ArkTS 1.2 运行时并使用
-   `etsstdlib.abc`，再争取真实 WMS/RS；本镜像缺 `libwms.z.so`，本机
-   （WSL2）缺 composer/GPU 设备，且 ABI/对象模型与 1.1 不同。
-   (a) 是 medium-large 的增量工程，(b) 是换引擎 + 补两个缺失服务；
-   owner 需在 P5-D1 动工前裁决（spike 报告 §6 的 P5-D0 决策门）。
-   其它 spike 结论与证据见 `spikes/p5d/README.md`。
+6. ~~**P5-D 路线二选一（spike 后新增）**~~ **已裁决**：owner 选 (a) 保留
+   JSNApi 1.1 + bootstrap ArkUI facade，按 P5-D0→D3 推进（见 §18.1 第 23
+   项）。P5-D0 已实现；static VM（b）不采用。窗口/真实 RS 仍是 D2/D1 的
+   独立卡点，证据见 `spikes/p5d/README.md`。

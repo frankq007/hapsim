@@ -181,6 +181,10 @@ RUN OPTIONS
   --with-etsstdlib      experimental P5-D spike: hand the image etsstdlib.abc
                         to JSNApi before bootstrap.  Default off; the image
                         file is ArkTS static 1.2 and the 1.1 runtime rejects it
+  --with-arkui          experimental P5-D0 switch: after the bootstrap, run the
+                        minimal hello page abc on the same 1.1 ArkTS runtime
+                        (arkts/page/build.sh).  Default off; appStarted stays
+                        false and the page is a simulated facade, not ArkUI
   --renderer auto|software   (gpu rejected: exit 2; auto resolves to software)
   --audio auto|null          (host rejected: exit 2)
   --verify-signature         rejected (exit 2): HAP signatures are never verified
@@ -690,6 +694,7 @@ struct ParsedRun {
     trace_sa: Option<String>,
     trace_sa_file: Option<PathBuf>,
     with_etsstdlib: bool,
+    with_arkui: bool,
 }
 
 fn split_want(args: &[String]) -> (&[String], Vec<String>) {
@@ -831,6 +836,7 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
         trace_sa: None,
         trace_sa_file: None,
         with_etsstdlib: false,
+        with_arkui: false,
     };
 
     let mut i = 0;
@@ -880,6 +886,7 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
             }
             "--trace-sa" => parse_trace_sa(&mut parsed, head, &mut i, inline)?,
             "--with-etsstdlib" => parsed.with_etsstdlib = true,
+            "--with-arkui" => parsed.with_arkui = true,
             "--config-only" => parsed.config_only = true,
             "--dry-run" => parsed.dry_run = true,
             "--json" => parsed.json = true,
@@ -1024,6 +1031,7 @@ fn run_cmd(args: &[String]) -> Result<u8> {
         trace_sa: parsed.trace_sa,
         trace_sa_file: parsed.trace_sa_file,
         with_etsstdlib: parsed.with_etsstdlib,
+        with_arkui: parsed.with_arkui,
     };
     let plan = options.plan()?;
     let paths = LaunchPaths::resolve(parsed.host, parsed.sysroot, parsed.engine)?;

@@ -130,11 +130,11 @@ const FALLBACK_REAL_IDS = [
     131072, 16777215
 ];
 
-function loadBootstrap() {
+function loadBootstrap(args, seed) {
     /* bootstrap.js is an ES module exporting main(args).  vm.runInContext
      * evaluates a script, so strip the one `export` keyword and call main with
-     * an empty argv in the same context; the module body's behaviour and the
-     * exposed table are unchanged. */
+     * the requested argv in the same context; the module body's behaviour and
+     * the exposed table are unchanged. */
     const source = fs
         .readFileSync(BOOTSTRAP, "utf8")
         .replace(/^export\s+function\s+main\s*\(/m, "function main(");
@@ -144,9 +144,20 @@ function loadBootstrap() {
             printed.push(String(line));
         }
     };
+    if (seed) {
+        Object.keys(seed).forEach(function (key) {
+            context[key] = seed[key];
+        });
+    }
     vm.createContext(context);
-    vm.runInContext(source + "\nmain([]);", context, { filename: BOOTSTRAP });
-    return { printed: printed, context: context };
+    const argv = JSON.stringify(args || []);
+    let threw = null;
+    try {
+        vm.runInContext(source + "\nmain(" + argv + ");", context, { filename: BOOTSTRAP });
+    } catch (err) {
+        threw = err;
+    }
+    return { printed: printed, context: context, threw: threw };
 }
 
 function realIdsFromHeader(file) {
@@ -603,6 +614,158 @@ function main() {
     assert.strictEqual(forgedFails.length, 1,
         "the forged failure name is emitted as one sanitized token");
     assertOneFieldPerKey("forged ability names");
+
+    /* --- P5-D0 ArkUI page facade -------------------------------------- */
+    /* Default off: no ArkUI line, no ArkUI global.  This is the switch
+     * leakage check — if the facade installs without --hapsim-arkui, the
+     * default process would gain globals and output lines it must not. */
+    const off = loadBootstrap([]);
+    assert.strictEqual(off.threw, null, "off path main must not throw");
+    assert.ok(off.printed.every(function (line) {
+        return line.indexOf("HAPSIM-ARKUI") === -1;
+    }), "off path must not emit an ArkUI line");
+    assert.strictEqual(off.context.ViewPU, undefined,
+        "off path must not install ViewPU");
+    assert.strictEqual(off.context.Column, undefined,
+        "off path must not install Column");
+    assert.strictEqual(off.context.Text, undefined,
+        "off path must not install Text");
+    assert.strictEqual(off.context.__hapsim_arkui, undefined,
+        "off path must not install the ArkUI API");
+    assert.strictEqual(off.context.__hapsim_frameSink, undefined,
+        "off path must not install a frame sink");
+
+    function arkuiLines(loaded, prefix) {
+        return loaded.printed.filter(function (line) {
+            return line.indexOf(prefix) === 0;
+        });
+    }
+    function arkuiReason(err) {
+        return err && err.hapsimReason ? err.hapsimReason : null;
+    }
+    /* Page tree exactly as arkts/page/hello.js builds it. */
+    function buildPage(ctx) {
+        ctx.Column.create();
+        ctx.Text.create("hello");
+        ctx.Text.pop();
+        ctx.Column.pop();
+    }
+
+    const on = loadBootstrap(["--hapsim-arkui"]);
+    assert.strictEqual(on.threw, null, "on path main must not throw");
+    const facadeOk = arkuiLines(on, "HAPSIM-ARKUI-FACADE-OK ");
+    assert.strictEqual(facadeOk.length, 1, "one facade install event");
+    assert.ok(facadeOk[0].indexOf(
+        "globals=ViewPU,Column,Text sink=log scope=simulated appStarted=false") !== -1,
+        "facade event names the globals and stays appStarted=false");
+    assert.strictEqual(typeof on.context.ViewPU, "function", "ViewPU installed");
+    assert.strictEqual(typeof on.context.Column.create, "function", "Column.create installed");
+    assert.strictEqual(typeof on.context.Text.create, "function", "Text.create installed");
+    assert.strictEqual(typeof on.context.__hapsim_frameSink, "function",
+        "default frame sink installed");
+    assert.strictEqual(typeof on.context.__hapsim_arkui.flush, "function",
+        "flush is exposed on the ArkUI API");
+
+    buildPage(on.context);
+    const flushed = on.context.__hapsim_arkui.flush();
+    assert.strictEqual(flushed.code, 0, "flush succeeded");
+    assert.strictEqual(flushed.n, 2, "two nodes were recorded");
+    const tree = arkuiLines(on, "HAPSIM-VIEW-TREE ");
+    assert.strictEqual(tree.length, 1, "exactly one node-tree event");
+    assert.ok(tree[0].indexOf('n=2 types=Column>Text text="hello"') !== -1,
+        "node tree carries count, types and text: " + tree[0]);
+    assert.ok(tree[0].indexOf("appStarted=false") !== -1,
+        "node-tree event stays appStarted=false");
+    /* Mutation red: if the facade stops building a tree (or flush stops
+     * emitting it), n/types/text above fail; if the sink stops being called,
+     * this assertion fails. */
+    const sinkCalls = arkuiLines(on, "HAPSIM-FRAME-SINK-CALL ");
+    assert.strictEqual(sinkCalls.length, 1, "exactly one frame-sink call");
+    assert.ok(sinkCalls[0].indexOf(
+        "frame=1 nodes=2 types=Column>Text sink=log appStarted=false") !== -1,
+        "frame-sink call carries the frame, node count and types: " + sinkCalls[0]);
+    assert.strictEqual(on.context.__hapsim_arkui.frameCount(), 1,
+        "the facade counted one frame");
+    assert.ok(on.printed.every(function (line) {
+        return line.indexOf("appStarted=true") === -1;
+    }), "no ArkUI event claims appStarted=true");
+
+    /* An empty build is not a frame. */
+    const empty = loadBootstrap(["--hapsim-arkui"]);
+    assert.strictEqual(arkuiReason((function () {
+        try {
+            return empty.context.__hapsim_arkui.flush();
+        } catch (err) {
+            return err;
+        }
+    })()), "empty-tree", "flush without a build is empty-tree");
+    assert.ok(arkuiLines(empty, "HAPSIM-ARKUI-FAIL ").some(function (line) {
+        return line.indexOf("reason=empty-tree ") !== -1;
+    }), "empty-tree failure event emitted");
+
+    /* Unbalanced builders are typed failures, not silent partial trees. */
+    const badPop = loadBootstrap(["--hapsim-arkui"]);
+    let popReason = null;
+    try {
+        badPop.context.Column.pop();
+    } catch (err) {
+        popReason = arkuiReason(err);
+    }
+    assert.strictEqual(popReason, "unbalanced-pop", "pop on an empty stack is unbalanced-pop");
+
+    const mismatch = loadBootstrap(["--hapsim-arkui"]);
+    let mismatchReason = null;
+    try {
+        mismatch.context.Column.create();
+        mismatch.context.Text.pop();
+    } catch (err) {
+        mismatchReason = arkuiReason(err);
+    }
+    assert.strictEqual(mismatchReason, "pop-mismatch", "typed pop mismatch is reported");
+
+    /* Sink failure: the page built a tree but the host sink is gone.  This
+     * must fail closed (no PAGE-OK, no success), and the exception text must
+     * not leak into an event line. */
+    const noSink = loadBootstrap(["--hapsim-arkui"]);
+    noSink.context.__hapsim_frameSink = undefined;
+    buildPage(noSink.context);
+    let noSinkReason = null;
+    try {
+        noSink.context.__hapsim_arkui.flush();
+    } catch (err) {
+        noSinkReason = arkuiReason(err);
+    }
+    assert.strictEqual(noSinkReason, "sink-call", "a missing sink is sink-call");
+    assert.ok(arkuiLines(noSink, "HAPSIM-ARKUI-FAIL ").some(function (line) {
+        return line.indexOf("reason=sink-call detail=missing ") !== -1;
+    }), "missing sink failure event emitted");
+
+    const throwSink = loadBootstrap(["--hapsim-arkui"]);
+    throwSink.context.__hapsim_frameSink = function () {
+        throw new Error("sink-boom");
+    };
+    buildPage(throwSink.context);
+    let throwSinkReason = null;
+    try {
+        throwSink.context.__hapsim_arkui.flush();
+    } catch (err) {
+        throwSinkReason = arkuiReason(err);
+    }
+    assert.strictEqual(throwSinkReason, "sink-call", "a throwing sink is sink-call");
+    assert.ok(throwSink.printed.every(function (line) {
+        return line.indexOf("sink-boom") === -1;
+    }), "sink exception text was not copied into an event line");
+
+    /* Facade init failure: refuse to shadow an existing ArkUI global. */
+    const clash = loadBootstrap(["--hapsim-arkui"], { ViewPU: function () {} });
+    assert.ok(clash.threw, "install with a pre-existing ViewPU must throw");
+    assert.strictEqual(arkuiReason(clash.threw), "facade-init",
+        "the install failure is facade-init");
+    assert.ok(arkuiLines(clash, "HAPSIM-ARKUI-FAIL ").some(function (line) {
+        return line.indexOf("reason=facade-init detail=already-present ") !== -1;
+    }), "facade-init failure event emitted");
+    assert.strictEqual(clash.context.Column, undefined,
+        "facade-init failure must not install the other globals");
 
     console.log("HAPSIM-BOOTSTRAP-SELFTEST-OK sas=" + rows.length +
         " real=" + rows.filter(function (row) { return !row[2]; }).length +

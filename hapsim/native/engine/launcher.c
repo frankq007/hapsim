@@ -877,12 +877,16 @@ static void parse_args(int argc, char **argv, Options *opt)
  * ability). */
 static const char **build_bootstrap_argv(const Options *opt, const char *bundle,
                                          const char *instance, const char *module,
-                                         int *out_argc)
+                                         int arkui, int *out_argc)
 {
     size_t n = 6 + 3 * opt->want_len;
     if (opt->ability != NULL)
         n += 2;
     if (opt->headless)
+        n += 1;
+    /* P5-D0: only present when the conf carries an arkui page, so the default
+     * argv (and every selftest trace) is unchanged. */
+    if (arkui)
         n += 1;
     const char **list = malloc(n * sizeof(*list));
     if (list == NULL)
@@ -899,6 +903,8 @@ static const char **build_bootstrap_argv(const Options *opt, const char *bundle,
     }
     if (opt->headless)
         list[i++] = "--headless";
+    if (arkui)
+        list[i++] = "--hapsim-arkui";
     list[i++] = "--";
     for (size_t k = 0; k < opt->want_len; k++) {
         list[i++] = opt->want[k].flag;
@@ -1035,11 +1041,89 @@ static void runtime_result_fields(HapsimRuntimeResult result, const char **reaso
         *reason = "etsstdlib-unloadable";
         *code = 2;
         break;
+    case HAPSIM_RUNTIME_ARKUI_ENTRY_MISSING:
+        *reason = "arkui-page-entry-missing";
+        *code = 2;
+        break;
+    case HAPSIM_RUNTIME_ARKUI_PAGE_FAILED:
+        *reason = "arkui-page-failed";
+        *code = 2;
+        break;
     default:
         *reason = "internal-error";
         *code = 2;
         break;
     }
+}
+
+/* Preflight for the P5-D0 page abc: only the 5-byte panda magic.  Anything
+ * else is rejected before the runtime sees it, so a bad page cannot reach
+ * libpandafile (which aborts on some bad files). */
+static int has_panda_magic(const char *path)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    unsigned char magic[5];
+    ssize_t n = read(fd, magic, sizeof magic);
+    close(fd);
+    return n == (ssize_t)sizeof magic && memcmp(magic, "PANDA", 5) == 0;
+}
+
+/* True when `token` occurs verbatim in the abc.  Panda keeps export names in
+ * the string table, so this proves the configured page entry exists in the
+ * artifact.  It is needed because GetExportObjectFromOhmUrl falls back to the
+ * default/first export on a missing name, which would otherwise turn a bogus
+ * arkui_page_entry into a false PAGE-OK.  The read is capped so a hostile
+ * file cannot make the preflight read unbounded memory. */
+static int file_contains_token(const char *path, const char *token)
+{
+    size_t token_len = strlen(token);
+    if (token_len == 0)
+        return 0;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return 0;
+    }
+    const off_t cap = 64 * 1024 * 1024;
+    if (st.st_size <= 0 || st.st_size > cap) {
+        close(fd);
+        return 0;
+    }
+    size_t size = (size_t)st.st_size;
+    unsigned char *buf = malloc(size);
+    if (buf == NULL) {
+        close(fd);
+        return 0;
+    }
+    size_t off = 0;
+    int ok = 1;
+    while (off < size) {
+        ssize_t n = read(fd, buf + off, size - off);
+        if (n < 0) {
+            ok = 0;
+            break;
+        }
+        if (n == 0)
+            break;
+        off += (size_t)n;
+    }
+    close(fd);
+    int found = 0;
+    if (ok) {
+        for (size_t i = 0; i + token_len <= off; i++) {
+            if (memcmp(buf + i, token, token_len) == 0) {
+                found = 1;
+                break;
+            }
+        }
+    }
+    free(buf);
+    return found;
 }
 #endif /* HAPSIM_NO_RUNTIME */
 
@@ -1138,6 +1222,10 @@ int main(int argc, char **argv)
     if (v[0] != '\0')
         fprintf(stderr, "engine: etsstdlib_abc %s\n", v);
     free(v);
+    v = conf_join(&conf, "arkui_page_abc", "");
+    if (v[0] != '\0')
+        fprintf(stderr, "engine: arkui_page_abc %s\n", v);
+    free(v);
     v = conf_join(&conf, "instance_root", "");
     fprintf(stderr, "engine: instance_root %s\n", v);
     free(v);
@@ -1192,24 +1280,70 @@ int main(int argc, char **argv)
     char *abc_path = conf_join(&conf, "classpath_abc", "");
     char *ark_lib = conf_join(&conf, "ark_lib", "");
     char *etsstdlib_abc = conf_join(&conf, "etsstdlib_abc", "");
+    char *arkui_page_abc = conf_join(&conf, "arkui_page_abc", "");
+    char *arkui_page_module = conf_join(&conf, "arkui_page_module", "");
+    char *arkui_page_entry = conf_join(&conf, "arkui_page_entry", "");
+    int arkui_on = arkui_page_abc[0] != '\0';
+    if (arkui_on && (arkui_page_module[0] == '\0' || arkui_page_entry[0] == '\0')) {
+        hapsim_die_reason("config-error",
+                          "arkui_page_abc requires arkui_page_module and "
+                          "arkui_page_entry");
+    }
 #ifndef HAPSIM_NO_RUNTIME
     g_status.runtime = "arkvm";
-    if (access(abc_path, R_OK) != 0) {
-        fprintf(stderr, "engine: classpath_abc not found: %s\n", abc_path);
+    /* P5-D0: the page lives in the same abc as the bootstrap (the 1.1 VM
+     * executes exactly one abc), so the ON path executes arkui_page_abc and
+     * treats it as the effective classpath.  Preflight it separately so a
+     * missing or non-panda page abc gets its own reason instead of the
+     * generic abc-missing/abc-invalid. */
+    const char *effective_abc = arkui_on ? arkui_page_abc : abc_path;
+    if (arkui_on) {
+        if (access(arkui_page_abc, R_OK) != 0) {
+            fprintf(stderr, "engine: arkui_page_abc not found: %s\n",
+                    arkui_page_abc);
+            printf("HAPSIM-ARKUI-FAIL reason=page-missing path=%s"
+                   " appStarted=false\n",
+                   arkui_page_abc);
+            status_fail("arkui-page-missing", 2);
+        }
+        if (!has_panda_magic(arkui_page_abc)) {
+            fprintf(stderr, "engine: arkui_page_abc is not a panda abc: %s\n",
+                    arkui_page_abc);
+            printf("HAPSIM-ARKUI-FAIL reason=page-invalid path=%s"
+                   " appStarted=false\n",
+                   arkui_page_abc);
+            status_fail("arkui-page-invalid", 2);
+        }
+        /* The runtime falls back to the first export for an unknown name, so
+         * prove the entry is really in the artifact before executing it. */
+        if (!file_contains_token(arkui_page_abc, arkui_page_entry)) {
+            fprintf(stderr, "engine: arkui_page_entry '%s' not found in %s\n",
+                    arkui_page_entry, arkui_page_abc);
+            printf("HAPSIM-ARKUI-FAIL reason=page-entry-missing module=%s"
+                   " entry=%s appStarted=false\n",
+                   arkui_page_module, arkui_page_entry);
+            status_fail("arkui-page-entry-missing", 2);
+        }
+    }
+    if (access(effective_abc, R_OK) != 0) {
+        fprintf(stderr, "engine: classpath_abc not found: %s\n", effective_abc);
         status_fail("abc-missing", 2);
     }
     int bootstrap_argc = 0;
     const char **bootstrap_argv = build_bootstrap_argv(
-        &opt, bundle_name, instance, module_name, &bootstrap_argc);
+        &opt, bundle_name, instance, module_name, arkui_on, &bootstrap_argc);
     HapsimRuntimeConfig config = {
         .ark_lib = ark_lib,
-        .classpath_abc = abc_path,
+        .classpath_abc = effective_abc,
         .main_module = conf_first(&conf, "main_module"),
         .main_function = conf_first(&conf, "main_function"),
         .argv = bootstrap_argv,
         .argc = bootstrap_argc,
         .instance_dir = instance_dir,
         .etsstdlib_abc = etsstdlib_abc,
+        .arkui_page_abc = arkui_page_abc,
+        .arkui_page_module = arkui_page_module,
+        .arkui_page_entry = arkui_page_entry,
     };
     HapsimRuntimeResult result = hapsim_runtime_start(&config);
     free(bootstrap_argv);
@@ -1245,7 +1379,7 @@ int main(int argc, char **argv)
         /* Plan A success event: HAPSIM-BOOTSTRAP-OK + reason=ok.  A missing
          * pending symbol degrades to reason=bootstrap-unverified and no
          * BOOTSTRAP-OK; exit 0 only means the process ended normally. */
-        emit_bootstrap_success(instance, instance_dir, params.len, abc_path,
+        emit_bootstrap_success(instance, instance_dir, params.len, effective_abc,
                                strcmp(reason, "ok") == 0);
     }
 #else
@@ -1262,6 +1396,9 @@ int main(int argc, char **argv)
     free(abc_path);
     free(ark_lib);
     free(etsstdlib_abc);
+    free(arkui_page_abc);
+    free(arkui_page_module);
+    free(arkui_page_entry);
     param_free(&params);
     conf_free(&conf);
     return 0;

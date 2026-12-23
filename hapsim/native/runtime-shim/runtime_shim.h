@@ -28,6 +28,17 @@ typedef struct {
      * static 1.2 and this 1.1 runtime rejects it; see DESIGN §18.1 P5-D
      * spike notes and docs/RUNTIME-FROM-IMAGE.md §4.5. */
     const char *etsstdlib_abc;
+    /* Experimental, default NULL/empty (P5-D0 page execution).  The 1.1 VM
+     * executes one abc, so the page is an extra export of the same record:
+     * when arkui_page_entry is set, the bootstrap runs first (it installs the
+     * ArkUI facade because launcher appended --hapsim-arkui to argv), then
+     * that export is resolved and called on this VM.  arkui_page_abc is the
+     * page-bearing abc the launcher preflights and executes as the effective
+     * classpath; it is carried here for the diagnostics.  The image
+     * etsstdlib.abc is never involved; see DESIGN §18.1 item 23. */
+    const char *arkui_page_abc;
+    const char *arkui_page_module;
+    const char *arkui_page_entry;
 } HapsimRuntimeConfig;
 
 typedef enum {
@@ -59,7 +70,15 @@ typedef enum {
      * wrong magic, or a panda file version this runtime rejects).  Only
      * reachable when HapsimRuntimeConfig.etsstdlib_abc is set; the default
      * path never reads or loads it.  bootstrapOnly stays false. */
-    HAPSIM_RUNTIME_ETSSTDLIB
+    HAPSIM_RUNTIME_ETSSTDLIB,
+    /* P5-D0 page-execution failures.  Only reachable when
+     * HapsimRuntimeConfig.arkui_page_entry is set.  The bootstrap already ran,
+     * so bootstrapOnly stays true, but the run is a failure: appStarted is
+     * false and no success event is emitted.  A missing or non-panda page abc
+     * is rejected by the launcher before this shim runs, so the distinct
+     * page-missing/page-invalid reasons never reach here. */
+    HAPSIM_RUNTIME_ARKUI_ENTRY_MISSING,
+    HAPSIM_RUNTIME_ARKUI_PAGE_FAILED
 } HapsimRuntimeResult;
 
 /* Returns a HapsimRuntimeResult.  Diagnostics go to stderr; stdout is the
