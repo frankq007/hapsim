@@ -369,8 +369,67 @@ fn absurd_timeout_is_rejected_instead_of_disabling_the_watchdog() {
 }
 
 #[test]
-fn contradictory_event_status_warns_once_without_fd3() {
-    // No fd 3 line at all: the status comes from the HAPSIM-ENGINE- event
+fn with_wm_without_frame_out_is_a_usage_error_before_the_run() {
+    let root = temp_dir("wm-usage");
+    let engine = script(&root, "engine-marker", "true");
+    let result = run(&root, &engine, &["--with-wm"]);
+    assert_eq!(result.code, 2, "stderr:\n{}", result.stderr);
+    assert!(
+        result.stderr.contains("--frame-out"),
+        "the error does not name the missing flag: {}",
+        result.stderr
+    );
+    assert!(
+        !result.stderr.contains("HAPSIM-RUN exit"),
+        "the run started despite an invalid switch:\n{}",
+        result.stderr
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn with_wm_writes_wm_on_only_when_switched_on() {
+    let root = temp_dir("wm-conf");
+    let engine = script(&root, "engine-marker", "true");
+    let data_root = root.join("data");
+    let conf = data_root.join("run/it/launcher.conf");
+
+    // D1 conf: --frame-out without --with-wm carries no wm_on key.
+    let d1_run = run(
+        &root,
+        &engine,
+        &["--with-arkui", "--frame-out", "out.rgba", "--config-only"],
+    );
+    assert_eq!(d1_run.code, 0, "stderr:\n{}", d1_run.stderr);
+    let d1 = std::fs::read_to_string(&conf).unwrap();
+    assert!(d1.contains("frame_out"), "conf:\n{d1}");
+    assert!(!d1.contains("wm_on"), "D1 conf leaked wm_on:\n{d1}");
+
+    // On: the same run plus --with-wm differs by exactly the one key.
+    let wm_run = run(
+        &root,
+        &engine,
+        &[
+            "--with-arkui",
+            "--frame-out",
+            "out.rgba",
+            "--with-wm",
+            "--config-only",
+        ],
+    );
+    assert_eq!(wm_run.code, 0, "stderr:\n{}", wm_run.stderr);
+    let wm = std::fs::read_to_string(&conf).unwrap();
+    assert!(wm.contains("wm_on         = 1"), "conf:\n{wm}");
+    let expected = d1.replace(
+        "main_module   = com.hapsim.Bootstrap",
+        "wm_on         = 1\nmain_module   = com.hapsim.Bootstrap",
+    );
+    assert_eq!(wm, expected, "wm conf is not the D1 conf plus wm_on");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn contradictory_event_status_warns_once_without_fd3() {    // No fd 3 line at all: the status comes from the HAPSIM-ENGINE- event
     // fallback, which must normalize the contradiction AND warn exactly once,
     // just like the fd-3 path does.
     let root = temp_dir("contradiction-events");

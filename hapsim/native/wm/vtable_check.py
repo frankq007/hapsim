@@ -116,7 +116,9 @@ def vtable_entries(path):
 
     entries = []
     for index in range(symbol["size"] // 8):
-        reloc = relocs.get(index * 8)
+        # The symbol can share a COMDAT section with another vtable, so its
+        # section-relative offset is not necessarily zero.
+        reloc = relocs.get(symbol["value"] + index * 8)
         if reloc is None:
             entries.append(None)
             continue

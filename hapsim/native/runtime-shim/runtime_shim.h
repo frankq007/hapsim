@@ -48,6 +48,14 @@ typedef struct {
     int frame_w;
     int frame_h;
     int frame_force;
+    /* P5-D2 window path, default 0.  When wm_on is set the frame write is
+     * routed through the local libwm.z.so facade (Window::Create -> Show ->
+     * Destroy) instead of calling the D1 sink directly.  It requires frame_out
+     * to be set; the launcher rejects wm without a frame sink before the
+     * runtime starts.  instance_name names the instance in the WM events and
+     * window identity. */
+    int wm_on;
+    const char *instance_name;
 } HapsimRuntimeConfig;
 
 typedef enum {
@@ -95,7 +103,18 @@ typedef enum {
     HAPSIM_RUNTIME_FRAME_SINK_OPEN_FAILED,
     HAPSIM_RUNTIME_FRAME_SIZE_INVALID,
     HAPSIM_RUNTIME_FRAME_RASTER_FAILED,
-    HAPSIM_RUNTIME_FRAME_PNG_ENCODE_FAILED
+    HAPSIM_RUNTIME_FRAME_PNG_ENCODE_FAILED,
+    /* P5-D2 window-facade failures.  Only reachable when wm_on is set (which
+     * implies frame_out and a page entry, so bootstrapOnly stays true).  The
+     * local shim either could not be loaded/did not expose the facade
+     * (wm-create-failed), Window::Create returned null (wm-create-failed), the
+     * sink failed inside Show (wm-show-failed) or the surface handle is
+     * missing (surface-unavailable).  All are appStarted=false, exit 2, and
+     * print no PAGE-OK/FRAME-WRITE. */
+    HAPSIM_RUNTIME_WM_CREATE_FAILED,
+    HAPSIM_RUNTIME_WM_SHOW_FAILED,
+    HAPSIM_RUNTIME_WM_SURFACE_UNAVAILABLE,
+    HAPSIM_RUNTIME_WM_DESTROY_FAILED
 } HapsimRuntimeResult;
 
 /* Returns a HapsimRuntimeResult.  Diagnostics go to stderr; stdout is the

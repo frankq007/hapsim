@@ -1184,6 +1184,7 @@ mod tests {
             frame_size: None,
             frame_format: None,
             frame_force: false,
+            with_wm: false,
         }
         .plan()
         .unwrap()

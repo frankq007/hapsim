@@ -610,6 +610,12 @@ pub fn render(plan: &Plan, paths: &LaunchPaths) -> String {
         line(&mut out, "frame_format", plan.frame_format.as_str());
         line(&mut out, "frame_force", if plan.frame_force { "1" } else { "0" });
     }
+    /* P5-D2 window facade, off by default.  The plan already ties --with-wm to
+     * --frame-out; only the on state writes the key, so the default conf and
+     * the D1 conf are byte-for-byte unchanged. */
+    if plan.with_wm {
+        line(&mut out, "wm_on", "1");
+    }
     line(&mut out, "main_module", "com.hapsim.Bootstrap");
     line(&mut out, "main_function", "main");
     out.push('\n');
@@ -835,6 +841,7 @@ mod tests {
             frame_size: None,
             frame_format: None,
             frame_force: false,
+            with_wm: false,
         }
         .plan()
         .unwrap()
@@ -945,6 +952,36 @@ mod tests {
         assert!(text_on.contains("frame_size    = 64x48"));
         assert!(text_on.contains("frame_format  = png"));
         assert!(text_on.contains("frame_force   = 1"));
+    }
+
+    /// P5-D2: wm_on is written only when the window facade is on.  The default
+    /// and D1 conf therefore stay byte-for-byte identical.
+    #[test]
+    fn wm_key_is_written_only_with_wm_on() {
+        let root = std::env::temp_dir().join(format!("hapsim-launch-wm-{}", std::process::id()));
+        let paths = LaunchPaths {
+            host: PathBuf::from("/opt/hapsim/host"),
+            sysroot: PathBuf::from("/opt/hapsim/sysroot"),
+            api_version: "26".into(),
+            engine: None,
+        };
+
+        let mut plan_d1 = plan(&root);
+        plan_d1.with_arkui = true;
+        plan_d1.frame_out = Some(PathBuf::from("/data/run/p1-test/frame.rgba"));
+        let text_d1 = render(&plan_d1, &paths);
+        assert!(!text_d1.contains("wm_on"), "D1 conf leaked wm_on");
+
+        let mut plan_wm = plan_d1.clone();
+        plan_wm.with_wm = true;
+        let text_wm = render(&plan_wm, &paths);
+        assert!(text_wm.contains("wm_on         = 1"));
+        // The only difference is the one key.
+        let expected = text_d1.replace(
+            "main_module   = com.hapsim.Bootstrap",
+            "wm_on         = 1\nmain_module   = com.hapsim.Bootstrap",
+        );
+        assert_eq!(text_wm, expected);
     }
 
     #[test]

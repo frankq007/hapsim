@@ -1110,6 +1110,22 @@ static void runtime_result_fields(HapsimRuntimeResult result, const char **reaso
         *reason = "png-encode-failed";
         *code = 2;
         break;
+    case HAPSIM_RUNTIME_WM_CREATE_FAILED:
+        *reason = "wm-create-failed";
+        *code = 2;
+        break;
+    case HAPSIM_RUNTIME_WM_SHOW_FAILED:
+        *reason = "wm-show-failed";
+        *code = 2;
+        break;
+    case HAPSIM_RUNTIME_WM_SURFACE_UNAVAILABLE:
+        *reason = "surface-unavailable";
+        *code = 2;
+        break;
+    case HAPSIM_RUNTIME_WM_DESTROY_FAILED:
+        *reason = "wm-destroy-failed";
+        *code = 2;
+        break;
     default:
         *reason = "internal-error";
         *code = 2;
@@ -1628,6 +1644,25 @@ int main(int argc, char **argv)
                               "frame_format must be rgba, pam or png");
         frame_force = strcmp(frame_force_text, "1") == 0;
     }
+    /* P5-D2 window-facade switch.  Only the CLI writes this key and only as
+     * "1"; a tampered conf with any other value is a config error. */
+    char *wm_on_text = conf_join(&conf, "wm_on", "");
+    int wm_on = 0;
+    if (wm_on_text[0] != '\0') {
+        if (strcmp(wm_on_text, "1") == 0) {
+            wm_on = 1;
+        } else if (strcmp(wm_on_text, "0") != 0) {
+            hapsim_die_reason("config-error", "wm_on must be 0 or 1");
+        }
+    }
+    if (wm_on && !frame_on) {
+        /* The window path exists to drive the D1 frame sink through a local
+         * Window; without a sink there is nothing to show.  Fail closed and
+         * say why; never quietly run without a window. */
+        fprintf(stderr, "engine: wm_on requires frame_out\n");
+        printf("HAPSIM-WM-FAIL reason=wm-without-frame appStarted=false\n");
+        status_fail("wm-without-frame", 2);
+    }
 #ifndef HAPSIM_NO_RUNTIME
     g_status.runtime = "arkvm";
     /* P5-D0: the page lives in the same abc as the bootstrap (the 1.1 VM
@@ -1723,6 +1758,8 @@ int main(int argc, char **argv)
         .frame_w = frame_w,
         .frame_h = frame_h,
         .frame_force = frame_force,
+        .wm_on = wm_on,
+        .instance_name = instance,
     };
     HapsimRuntimeResult result = hapsim_runtime_start(&config);
     free(bootstrap_argv);
@@ -1786,6 +1823,7 @@ int main(int argc, char **argv)
     free(frame_size);
     free(frame_format);
     free(frame_force_text);
+    free(wm_on_text);
     param_free(&params);
     conf_free(&conf);
     return 0;

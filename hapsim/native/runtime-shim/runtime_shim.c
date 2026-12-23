@@ -25,6 +25,7 @@
 
 #include "../engine/event_sanitize.h"
 #include "../framesink/framesink.h"
+#include "../wm/wm_facade.h"
 
 typedef void *(*CreateJSVM)(const void *option);
 typedef bool (*ExecBuffer)(void *vm, const unsigned char *buf, int size,
@@ -270,6 +271,136 @@ static const char *frame_status_reason(HapsimFrameStatus st)
     }
 }
 
+/* P5-D2: route the frame write through the local libwm.z.so facade.
+ *
+ * The engine never calls Window directly (that is C++ ABI); it loads the
+ * same-SONAME shim from the P5-A LD_LIBRARY_PATH prefix and calls the four
+ * C entry points.  If the shim is absent the run fails closed as
+ * wm-create-failed: no fallback to the D1 writer, no fake success.  The sink
+ * callback is the engine's own hapsim_frame_sink_write, so there is still
+ * exactly one sink implementation. */
+typedef struct {
+    HapsimWm *(*create)(const HapsimWmConfig *, HapsimWmResult *);
+    HapsimWmStatus (*show)(HapsimWm *, const char *, HapsimWmResult *);
+    HapsimWmStatus (*destroy)(HapsimWm *, HapsimWmResult *);
+} WmApi;
+
+static struct {
+    int state; /* 0 unloaded, 1 ready, -1 failed */
+    void *handle;
+    WmApi api;
+    char error[128];
+} g_wm;
+
+static HapsimFrameStatus wm_sink_write(const HapsimFrameConfig *cfg,
+    const char *draw_list, char hash_hex[65], long *frame_out, char *detail,
+    size_t detail_cap)
+{
+    return hapsim_frame_sink_write(cfg, draw_list, hash_hex, frame_out, detail,
+        detail_cap);
+}
+
+static int wm_api_ready(void)
+{
+    if (g_wm.state != 0)
+        return g_wm.state > 0;
+    memset(&g_wm.api, 0, sizeof(g_wm.api));
+    g_wm.handle = dlopen("libwm.z.so", RTLD_NOW | RTLD_LOCAL);
+    if (g_wm.handle == NULL) {
+        snprintf(g_wm.error, sizeof(g_wm.error), "%s", dlerror());
+        g_wm.state = -1;
+        return 0;
+    }
+    g_wm.api.create = (HapsimWm *(*)(const HapsimWmConfig *, HapsimWmResult *))
+        dlsym(g_wm.handle, "hapsim_wm_create");
+    g_wm.api.show = (HapsimWmStatus (*)(HapsimWm *, const char *, HapsimWmResult *))
+        dlsym(g_wm.handle, "hapsim_wm_show");
+    g_wm.api.destroy = (HapsimWmStatus (*)(HapsimWm *, HapsimWmResult *))
+        dlsym(g_wm.handle, "hapsim_wm_destroy");
+    if (g_wm.api.create == NULL || g_wm.api.show == NULL ||
+        g_wm.api.destroy == NULL) {
+        snprintf(g_wm.error, sizeof(g_wm.error), "missing hapsim_wm_* symbol");
+        dlclose(g_wm.handle);
+        g_wm.handle = NULL;
+        g_wm.state = -1;
+        return 0;
+    }
+    g_wm.state = 1;
+    return 1;
+}
+
+static HapsimRuntimeResult wm_runtime_result(HapsimWmStatus status)
+{
+    switch (status) {
+    case HAPSIM_WM_OK:
+        return HAPSIM_RUNTIME_OK;
+    case HAPSIM_WM_CREATE_FAILED:
+        return HAPSIM_RUNTIME_WM_CREATE_FAILED;
+    case HAPSIM_WM_SHOW_FAILED:
+        return HAPSIM_RUNTIME_WM_SHOW_FAILED;
+    case HAPSIM_WM_SURFACE_UNAVAILABLE:
+        return HAPSIM_RUNTIME_WM_SURFACE_UNAVAILABLE;
+    case HAPSIM_WM_DESTROY_FAILED:
+    default:
+        return HAPSIM_RUNTIME_WM_DESTROY_FAILED;
+    }
+}
+
+static HapsimWm *wm_create_window(const HapsimRuntimeConfig *config,
+    const HapsimFrameConfig *frame, char *detail, size_t detail_cap)
+{
+    if (!wm_api_ready()) {
+        fprintf(stderr, "engine: local libwm.z.so unavailable: %s\n",
+            g_wm.error[0] != '\0' ? g_wm.error : "unknown");
+        printf("HAPSIM-WM-FAIL reason=wm-create-failed"
+               " detail=library-unavailable appStarted=false\n");
+        snprintf(detail, detail_cap, "library-unavailable");
+        return NULL;
+    }
+    const char *instance =
+        config->instance_name != NULL && config->instance_name[0] != '\0'
+            ? config->instance_name
+            : "?";
+    char window_name[192];
+    snprintf(window_name, sizeof(window_name), "hapsim-%s", instance);
+    HapsimWmConfig wc = {
+        .instance = instance,
+        .window_name = window_name,
+        .frame = frame,
+        .sink = wm_sink_write,
+    };
+    HapsimWmResult result = {{0}, 0, {0}};
+    HapsimWm *wm = g_wm.api.create(&wc, &result);
+    if (wm == NULL) {
+        snprintf(detail, detail_cap, "%s",
+            result.detail[0] != '\0' ? result.detail : "create-failed");
+    }
+    return wm;
+}
+
+static HapsimWmStatus wm_show_window(HapsimWm *wm, const char *draw_list,
+    char hash[65], long *frame, char *detail, size_t detail_cap)
+{
+    HapsimWmResult result = {{0}, 0, {0}};
+    HapsimWmStatus status = g_wm.api.show(wm, draw_list, &result);
+    if (status == HAPSIM_WM_OK) {
+        memcpy(hash, result.hash, sizeof(result.hash));
+        *frame = result.frame;
+    }
+    snprintf(detail, detail_cap, "%s", result.detail);
+    return status;
+}
+
+static HapsimWmStatus wm_destroy_window(HapsimWm *wm, char *detail,
+    size_t detail_cap)
+{
+    HapsimWmResult result = {{0}, 0, {0}};
+    HapsimWmStatus status = g_wm.api.destroy(wm, &result);
+    if (detail_cap > 0)
+        snprintf(detail, detail_cap, "%s", result.detail);
+    return status;
+}
+
 /* P5-D0 page execution (default off; only reached when the ON path supplies a
  * page entry).
  *
@@ -359,30 +490,52 @@ static HapsimRuntimeResult run_page_entry(
         char hash[65] = "";
         char detail[128] = "";
         long frame_no = 0;
-        HapsimFrameStatus st =
-            hapsim_frame_sink_write(&fc, draw, hash, &frame_no, detail,
-                                    sizeof(detail));
-        free(draw);
-        if (st != HAPSIM_FRAME_OK) {
-            const char *why = frame_status_reason(st);
-            if (detail[0] != '\0')
-                printf("HAPSIM-FRAME-FAIL reason=%s detail=%s path=%s w=%d h=%d"
-                       " appStarted=false\n",
-                       why, detail, path_display, config->frame_w,
-                       config->frame_h);
-            else
-                printf("HAPSIM-FRAME-FAIL reason=%s path=%s w=%d h=%d"
-                       " appStarted=false\n",
-                       why, path_display, config->frame_w, config->frame_h);
-            switch (st) {
-            case HAPSIM_FRAME_SIZE_INVALID:
-                return HAPSIM_RUNTIME_FRAME_SIZE_INVALID;
-            case HAPSIM_FRAME_OPEN_FAILED:
-                return HAPSIM_RUNTIME_FRAME_SINK_OPEN_FAILED;
-            case HAPSIM_FRAME_PNG_FAILED:
-                return HAPSIM_RUNTIME_FRAME_PNG_ENCODE_FAILED;
-            default:
-                return HAPSIM_RUNTIME_FRAME_RASTER_FAILED;
+        HapsimWm *wm = NULL;
+        if (config->wm_on) {
+            /* P5-D2: Show is the thing that writes the frame.  The local
+             * libwm facade calls the same hapsim_frame_sink_write through the
+             * callback above; a failure is typed as wm-* and the D1
+             * FRAME-FAIL line is not printed, so the two cannot disagree. */
+            wm = wm_create_window(config, &fc, detail, sizeof(detail));
+            if (wm == NULL) {
+                free(draw);
+                return HAPSIM_RUNTIME_WM_CREATE_FAILED;
+            }
+            HapsimWmStatus wst = wm_show_window(wm, draw, hash, &frame_no,
+                                                detail, sizeof(detail));
+            free(draw);
+            if (wst != HAPSIM_WM_OK) {
+                char destroy_detail[128] = "";
+                (void)wm_destroy_window(wm, destroy_detail,
+                                        sizeof(destroy_detail));
+                return wm_runtime_result(wst);
+            }
+        } else {
+            HapsimFrameStatus st =
+                hapsim_frame_sink_write(&fc, draw, hash, &frame_no, detail,
+                                        sizeof(detail));
+            free(draw);
+            if (st != HAPSIM_FRAME_OK) {
+                const char *why = frame_status_reason(st);
+                if (detail[0] != '\0')
+                    printf("HAPSIM-FRAME-FAIL reason=%s detail=%s path=%s w=%d h=%d"
+                           " appStarted=false\n",
+                           why, detail, path_display, config->frame_w,
+                           config->frame_h);
+                else
+                    printf("HAPSIM-FRAME-FAIL reason=%s path=%s w=%d h=%d"
+                           " appStarted=false\n",
+                           why, path_display, config->frame_w, config->frame_h);
+                switch (st) {
+                case HAPSIM_FRAME_SIZE_INVALID:
+                    return HAPSIM_RUNTIME_FRAME_SIZE_INVALID;
+                case HAPSIM_FRAME_OPEN_FAILED:
+                    return HAPSIM_RUNTIME_FRAME_SINK_OPEN_FAILED;
+                case HAPSIM_FRAME_PNG_FAILED:
+                    return HAPSIM_RUNTIME_FRAME_PNG_ENCODE_FAILED;
+                default:
+                    return HAPSIM_RUNTIME_FRAME_RASTER_FAILED;
+                }
             }
         }
         const char *fmt = config->frame_format != NULL ? config->frame_format
@@ -392,6 +545,14 @@ static HapsimRuntimeResult run_page_entry(
                " hash=%s appStarted=false\n",
                path_display, config->frame_w, config->frame_h, fmt_label,
                frame_no, hash);
+        if (wm != NULL) {
+            char destroy_detail[128] = "";
+            if (wm_destroy_window(wm, destroy_detail, sizeof(destroy_detail))
+                != HAPSIM_WM_OK) {
+                /* Unreachable with today's local Destroy; kept typed. */
+                return HAPSIM_RUNTIME_WM_DESTROY_FAILED;
+            }
+        }
     }
 
     HapsimEventValues ev = {0};
@@ -422,7 +583,11 @@ int hapsim_runtime_started(HapsimRuntimeResult result)
            result == HAPSIM_RUNTIME_ARKUI_PAGE_FAILED ||
            result == HAPSIM_RUNTIME_FRAME_SINK_OPEN_FAILED ||
            result == HAPSIM_RUNTIME_FRAME_RASTER_FAILED ||
-           result == HAPSIM_RUNTIME_FRAME_PNG_ENCODE_FAILED;
+           result == HAPSIM_RUNTIME_FRAME_PNG_ENCODE_FAILED ||
+           result == HAPSIM_RUNTIME_WM_CREATE_FAILED ||
+           result == HAPSIM_RUNTIME_WM_SHOW_FAILED ||
+           result == HAPSIM_RUNTIME_WM_SURFACE_UNAVAILABLE ||
+           result == HAPSIM_RUNTIME_WM_DESTROY_FAILED;
 }
 
 HapsimRuntimeResult hapsim_runtime_start(const HapsimRuntimeConfig *config)

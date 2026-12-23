@@ -18,6 +18,10 @@
 
 #include <stddef.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Display cap: 64 UTF-16 code units, exactly as bootstrap.js's sanitizeToken. */
 #define HAPSIM_EVENT_VALUE_MAX 64
 /* Worst case is 64 bytes of "_" plus "..." plus the NUL; 80 keeps the old
@@ -46,5 +50,9 @@ static inline const char *hapsim_event_value(HapsimEventValues *ev,
     hapsim_sanitize_event_value(value, out, HAPSIM_EVENT_VALUE_CAP);
     return out;
 }
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* HAPSIM_EVENT_SANITIZE_H */

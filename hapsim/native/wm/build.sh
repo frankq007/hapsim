@@ -55,14 +55,18 @@ $ohos_src/foundation/window/window_manager/utils/include
 $ohos_src/foundation/window/window_manager/wm/include
 $ohos_src/foundation/window/window_manager/dm/include
 $ohos_src/foundation/ability/ability_runtime/interfaces/inner_api/ability_manager/include
+$ohos_src/foundation/ability/ability_runtime/interfaces/kits/native/appkit/ability_runtime/context
 $ohos_src/foundation/ability/ability_base/interfaces/inner_api/base/include
 $ohos_src/foundation/ability/ability_base/interfaces/kits/native/configuration/include
+$ohos_src/foundation/ability/ability_base/interfaces/kits/native/want/include
+$ohos_src/foundation/ability/ability_base/interfaces/kits/native/uri/include
 $ohos_src/foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include
 $ohos_src/base/global/resource_management/interfaces/inner_api/include
 $ohos_src/foundation/graphic/graphic_2d/utils
 $ohos_src/commonlibrary/c_utils/base/include
 $ohos_src/foundation/communication/ipc/interfaces/innerkits/ipc_core/include
-$ohos_src/third_party/bounds_checking_function/include"
+$ohos_src/third_party/bounds_checking_function/include
+$ohos_src/third_party/json/include"
 for dir in $src_incs; do
     if [ ! -d "$dir" ]; then
         echo "build-wm: missing OHOS source header dir $dir (set OHOS_SRC)" >&2
@@ -92,7 +96,8 @@ done
 # event_sanitize.c is the same shared implementation the launcher and runtime
 # shim use; linking the one source into this DSO keeps a single sanitizer.
 # shellcheck disable=SC2086
-"$clang" -O2 -Wall -Wextra -Werror -fPIC -I"$root/native/engine" \
+"$clang" -O2 -Wall -Wextra -Werror -fPIC -fvisibility=hidden \
+    -I"$root/native/engine" \
     -c -o "$out/event_sanitize.o" "$root/native/engine/event_sanitize.c"
 
 objs="$out/local_window.o $out/event_sanitize.o"

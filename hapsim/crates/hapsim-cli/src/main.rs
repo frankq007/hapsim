@@ -195,6 +195,12 @@ RUN OPTIONS
                         Requires --frame-out
   --frame-force         overwrite an existing frame file (default: refuse).
                         Requires --frame-out
+  --with-wm             P5-D2 window facade: create a local OHOS Window through
+                        the same-SONAME libwm.z.so shim and let Window::Show
+                        drive the frame sink (requires --frame-out).  The
+                        shim's Window ABI is self-consistent with our own
+                        caller only; it is not the image libwm and carries no
+                        ACE/AbilityRuntime compatibility promise
   --renderer auto|software   (gpu rejected: exit 2; auto resolves to software)
   --audio auto|null          (host rejected: exit 2)
   --verify-signature         rejected (exit 2): HAP signatures are never verified
@@ -709,6 +715,7 @@ struct ParsedRun {
     frame_size: Option<(u32, u32)>,
     frame_format: Option<FrameFormat>,
     frame_force: bool,
+    with_wm: bool,
 }
 
 fn split_want(args: &[String]) -> (&[String], Vec<String>) {
@@ -855,6 +862,7 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
         frame_size: None,
         frame_format: None,
         frame_force: false,
+        with_wm: false,
     };
 
     let mut i = 0;
@@ -922,6 +930,7 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
                 parsed.frame_format = Some(FrameFormat::parse(&value)?);
             }
             "--frame-force" => parsed.frame_force = true,
+            "--with-wm" => parsed.with_wm = true,
             "--config-only" => parsed.config_only = true,
             "--dry-run" => parsed.dry_run = true,
             "--json" => parsed.json = true,
@@ -1071,6 +1080,7 @@ fn run_cmd(args: &[String]) -> Result<u8> {
         frame_size: parsed.frame_size,
         frame_format: parsed.frame_format,
         frame_force: parsed.frame_force,
+        with_wm: parsed.with_wm,
     };
     let plan = options.plan()?;
     let paths = LaunchPaths::resolve(parsed.host, parsed.sysroot, parsed.engine)?;
@@ -1478,5 +1488,33 @@ mod tests {
             Ok(_) => panic!("4096x4096 must not parse"),
         };
         assert!(err.to_string().contains("frame-size-invalid"));
+    }
+
+    /// P5-D2 --with-wm: off by default, on sets the switch, and the plan
+    /// rejects it without --frame-out (exit 2) rather than ignoring it.
+    #[test]
+    fn with_wm_parses_and_requires_frame_out() {
+        let parsed = parse_run(&["com.example.app".to_string()]).unwrap();
+        assert!(!parsed.with_wm);
+
+        let args: Vec<String> = [
+            "com.example.app",
+            "--with-arkui",
+            "--frame-out",
+            "out.rgba",
+            "--with-wm",
+        ]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+        assert!(parse_run(&args).unwrap().with_wm);
+
+        // The switch itself parses without --frame-out; the plan-level
+        // validation (usage error, exit 2) is covered in hapsim-plan.
+        let args: Vec<String> = ["com.example.app", "--with-wm"]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+        assert!(parse_run(&args).unwrap().with_wm);
     }
 }

@@ -289,6 +289,10 @@ pub struct Options {
     pub frame_format: Option<FrameFormat>,
     /// `--frame-force`: overwrite an existing output file.
     pub frame_force: bool,
+    /// P5-D2 window-facade switch.  Requires `frame_out` (the local libwm
+    /// Window::Show is what drives the D1 sink); off by default and omitted
+    /// from launcher.conf unless set.
+    pub with_wm: bool,
 }
 
 impl Options {
@@ -327,6 +331,13 @@ impl Options {
             }
         }
         let frame_size = self.frame_size.unwrap_or((FRAME_DEFAULT_W, FRAME_DEFAULT_H));
+        // P5-D2: the window facade exists to drive the D1 sink through a local
+        // Window::Show, so it cannot be turned on without a frame sink.
+        if self.with_wm && self.frame_out.is_none() {
+            return Err(Error::usage(
+                "--with-wm requires --frame-out (the local Window::Show is what drives the frame sink)",
+            ));
+        }
         if self.frame_out.is_some() {
             let (w, h) = frame_size;
             if w < 1 || h < 1 || w > FRAME_MAX_DIM || h > FRAME_MAX_DIM {
@@ -413,6 +424,7 @@ impl Options {
             frame_size,
             frame_format,
             frame_force: self.frame_force,
+            with_wm: self.with_wm,
         })
     }
 }
@@ -455,6 +467,9 @@ pub struct Plan {
     pub frame_format: FrameFormat,
     /// Overwrite an existing output file.
     pub frame_force: bool,
+    /// P5-D2: route the frame write through the local libwm facade
+    /// (`wm_on = 1` in launcher.conf).
+    pub with_wm: bool,
 }
 
 impl Plan {
@@ -745,6 +760,7 @@ mod tests {
             frame_size: None,
             frame_format: None,
             frame_force: false,
+            with_wm: false,
         }
     }
 
@@ -966,5 +982,29 @@ mod tests {
             let err = o.plan().unwrap_err();
             assert_eq!(err.exit_code(), 2, "{bad:?}: {err}");
         }
+    }
+
+    /// P5-D2: the window facade drives the D1 sink through Window::Show, so
+    /// --with-wm without --frame-out is a usage error, never a silent no-op.
+    /// The on state is carried into the plan so the launcher writes wm_on=1.
+    #[test]
+    fn with_wm_requires_frame_out_and_reaches_the_plan() {
+        let root = std::env::temp_dir().join(format!("hapsim-plan-wm-{}", std::process::id()));
+        let mut o = opts(&root);
+        o.with_wm = true;
+        let err = o.plan().unwrap_err();
+        assert!(err.to_string().contains("--frame-out"), "{err}");
+        assert_eq!(err.exit_code(), 2);
+
+        let mut o = opts(&root);
+        o.with_arkui = true;
+        o.frame_out = Some(PathBuf::from("frame.rgba"));
+        o.with_wm = true;
+        let plan = o.plan().unwrap();
+        assert!(plan.with_wm);
+        assert!(plan.frame_out.is_some());
+
+        // Off stays off: the default plan never sets the switch.
+        assert!(!opts(&root).plan().unwrap().with_wm);
     }
 }
