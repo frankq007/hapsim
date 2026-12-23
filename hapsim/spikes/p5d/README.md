@@ -993,6 +993,11 @@ base `d373adc`（clean，`== origin/main`）。A 路线（p06 绑定 + 镜像 AC
 **状态**：B1–B6 全部未开始；本文件之外没有产品代码、测试或配置改动。
 owner 未裁决前不实现 B2 的 flush/首帧行为。
 
+> **2026-12-23 更新（item 103）**：owner 已否决 B（自研 facade 语义子集
+> 当“ArkUI 首帧”），要求真实 ACE 渲染路径；B 的实现停止，首帧契约草案
+> `d3-b2.1-contract-draft.md` 停在 DRAFT，转 §13（P5-D4）单独裁决。本节
+> 以下内容保留为历史拆解，不再是排期依据。
+
 **B 的硬不变量**（任何子任务都不得破坏，B5 逐条门禁化）：
 
 1. **不改 D0/D1/D2 已交付契约**：`--with-arkui`、`--frame-*`、`--with-wm`
@@ -1502,3 +1507,674 @@ B4.1、B4.2、B6.3。逐项估时：
 - 现有 facade：`arkts/bootstrap/bootstrap.js` 的 `ArkUI` 段；
   页面 `arkts/page/hello.js`；C 侧入口
   `native/runtime-shim/runtime_shim.c::run_page_entry`。
+
+## 13. P5-D4 可行性：真实 ACE 渲染路径选项矩阵（2026-12-23）
+
+本节是**只读可行性研究**（item 109）：回答「在本机/WSL2 与现有门禁下，
+让真实 ACE（`libace_compatible.z.so`）产生渲染结果有哪些可选路径、各自
+代价与阻塞点」。**不改**产品代码/门禁/依赖/契约，**不改** DESIGN；所有
+探针命令只读镜像/闭包，产物只落 `/tmp/p5d4/`，不入库。base `fb2928d`
+（clean、`== origin/main`）。
+
+背景：owner 已裁决（item 103）不接受 D3-B（自研 facade 语义子集当
+“ArkUI 首帧”），要求真实 ACE 渲染路径，归 D4 单独裁决；D3-B 实现停止、
+首帧契约草案停在 DRAFT。因此本节不评估 B 的排期，只评估真实 ACE 的
+O1–O4 四条路径，外加一条由证据支持的 O5（录制/回放混合）。
+
+术语：D0/D1/D2 的既有契约见 `DESIGN.md` §18.1 第 23–25 项、§18.3、
+§7.13；硬门禁入口 `tests/integration/run-all.sh`（当前
+`203 = 181 单元 + 22 CLI 契约`）。
+
+### 13.1 事实基线（逐条命令与输出）
+
+以下命令均在 `cd hapsim` 下执行；`MAIN=.work/sysroot`、
+`P06=.work/sysroot-p06`、`IMG=~/.Huawei/Emulator/deployed/phone7`。
+
+#### 13.1.1 `libwms.z.so` 与 D2 的 `libwm.z.so`
+
+```text
+$ find .work/sysroot .work/sysroot-p06 -name 'libwms*.so'
+（无输出）
+$ python3 -I tools/image/extract_sysroot.py index --images "$IMG" --grep 'libwms.z.so'
+12633 entries from 3 images            # 0 命中
+$ python3 -I tools/image/extract_sysroot.py index --images "$IMG" --grep 'wms'
+12633 entries from 3 images
+       652 /system/etc/param/wms.para
+      1169 /system/etc/param/wms.para.dac
+```
+
+结论：`libwms.z.so` 在主 sysroot、p06、三张镜像分区（索引 12,633 项）**全部
+不存在**；镜像只有 wms 的参数文件。这与 README §结论摘要第 3 条、§12 的
+前提一致——镜像没有原生 WMS 服务库。
+
+D2 的 `libwm.z.so` 是**我们源码自建**的，不是镜像产物：
+
+```text
+$ ls -l native/shims/out/x86_64/libwm.z.so
+-rwxr-xr-x 1 frankq frankq 127936 … native/shims/out/x86_64/libwm.z.so
+$ sha256sum native/shims/out/x86_64/libwm.z.so .work/sysroot-p06/system/lib64/libwm.z.so
+921f4f57…  native/shims/out/x86_64/libwm.z.so
+0f8b8331…  .work/sysroot-p06/system/lib64/libwm.z.so
+$ readelf -p .comment native/shims/out/x86_64/libwm.z.so | grep -E 'clang|LLD'
+OHOS (dev) clang version 15.0.4 …    Linker: LLD 15.0.4
+$ nm -D --defined-only native/shims/out/x86_64/libwm.z.so | c++filt
+OHOS::Rosen::Window::Create(5 参重载)@@1.0
+OHOS::Rosen::WindowOption::{C1,C2,SetWindowName,SetWindowType,SetWindowMode}@@1.0
+hapsim_wm_{create,show,destroy,version}@@1.0        # 合计 10 个
+$ readelf -d native/shims/out/x86_64/libwm.z.so | grep NEEDED
+libc++.so / libutils.z.so / libc.so
+```
+
+镜像真实 `libwm.z.so` 只在 p06：2,927,784 B、sha `0f8b8331…`（§10.2）。
+两者同名（SONAME `libwm.z.so`）但字节、导出面、NEEDED 完全不同。
+
+#### 13.1.2 `render_service` 是独立进程/二进制，不是库
+
+p06 没有 `/system/bin`，所以从镜像抽到 `/tmp/p5d4/img/` 取证：
+
+```text
+$ python3 -I tools/image/extract_sysroot.py index --images "$IMG" --grep 'render_service'
+     58840 /system/bin/render_service
+   9114128 /system/lib64/librender_service.z.so
+  12616792 /system/lib64/librender_service_base.z.so
+   4371584 /system/lib64/librender_service_client.z.so
+     36344 /system/lib64/librender_service_proxy.z.so
+$ file /tmp/p5d4/img/system/bin/render_service
+ELF 64-bit LSB pie executable, x86-64, interpreter /lib/ld-musl-x86_64.so.1, stripped
+$ readelf -h …/render_service | grep Type
+Type: DYN (Position-Independent Executable file)
+$ readelf -d …/render_service | grep NEEDED
+librender_service.z.so / librender_service_base.z.so / libutils.z.so
+libhilog.so / libipc_single.z.so / libc.so / libc++.so
+```
+
+服务实现的 `librender_service.z.so`（9,114,128 B）NEEDED 含图形/合成面：
+
+```text
+libskia_canvaskit.z.so / libEGL.so / libGLESv3.so / libcomposer.z.so
+libvsync.z.so / libcreate_pixelmap_surface.z.so / libhyper_graphic_manager.z.so
+librender_service_base.z.so / lib2d_graphics.z.so / libsurface.z.so / libpng.z.so …
+$ readelf -d …/libcomposer.z.so | grep NEEDED
+libdisplay_composer_hdi_impl_1.5.z.so / libsync_fence.z.so / libvsync.z.so /
+libsurface.z.so / librender_service_base.z.so …
+```
+
+IPC/服务面实测符号（`nm -D -u`/`readelf -d`）：
+
+```text
+render_service（二进制）:  U OHOS::Rosen::RSRenderService::Run() / Init()
+                          U OHOS::Rosen::RSRenderToComposerConnectionProxy(ctor)
+                          U OHOS::PeerHolder(ctor) / IPCObjectStub(ctor) / BrokerRegistration::Register
+librender_service.z.so:   U OHOS::HDI::Memorytracker::V1_0::IMemoryTrackerInterface::Get
+                          U OHOS::HDI::Display::Graphic::Common::V1_0::{CM_ColorSpaceInfo,…}
+                          U Rosen::VSyncReceiver/VSyncConnection/VSyncDistributor::*（数十个）
+librender_service_base.z.so:
+                          U OHOS::SystemAbilityManagerClient::GetInstance()@1.0
+                          U OHOS::SystemAbilityManagerClient::GetSystemAbilityManager()@1.0
+                          T OHOS::Rosen::RSRenderServiceProxy::CreateConnection(...)
+```
+
+`libipc_core.z.so` 在镜像里是符号链接：`/system/lib64/platformsdk/libipc_core.z.so
+-> ./libipc_single.z.so`（索引 20 B）；所以实际的 IPC 库是 `libipc_single.z.so`。
+
+闭包与 p06 缺口：
+
+```text
+$ python3 -I tools/image/extract_sysroot.py closure --images "$IMG" --root /system/bin/render_service
+# 222 files, 97.9 MB
+$ for n in librender_service.z.so libcomposer.z.so libdgles.z.so libzvulkan.z.so \
+           libcreate_pixelmap_surface.z.so libdisplay_composer_hdi_impl_1.5.z.so; do
+    find "$P06" -name "$n" -print -quit; done
+（仅 libvsync.z.so 命中；以上均 MISSING）
+```
+
+结论：render_service 是独立 SA 进程（`graphic.cfg` 启动，`composer_host`
+组），**p06 只有客户端/基座，没有服务端二进制、服务库与 composer/GPU
+驱动**。要把真实 RS 跑起来，需要 p06 之外的图像服务闭包（上述 222 文件
+仅是 NEEDED 闭包，还不含 dlopen 的 GPU 驱动）。
+
+#### 13.1.3 本机图形可用性（WSL2）
+
+```text
+$ ls -l /dev/dri /dev/kgsl* /dev/nvidia*
+ls: cannot access '/dev/dri': No such file or directory
+ls: cannot access '/dev/kgsl*': No such file or directory
+ls: cannot access '/dev/nvidia*': No such file or directory
+$ command -v vulkaninfo eglinfo glxinfo
+（均未安装）
+$ ls /usr/lib/x86_64-linux-gnu/dri/ | grep -E 'swrast|llvmpipe|d3d12'
+kms_swrast_dri.so  swrast_dri.so  d3d12_dri.so  …     # Mesa 23.2.1
+$ ls -l /dev/dxg
+crw-rw-rw- 1 root root 10, 125 … /dev/dxg        # WSLg d3d12 桥
+$ ls /usr/share/vulkan/icd.d /usr/local/share/vulkan/icd.d
+（目录不存在；本机无 Vulkan ICD）
+```
+
+镜像是**模拟器专用 GPU**，不是软件光栅：
+
+```text
+$ python3 … index --grep 'libdgles|libzvulkan|SwiftShader|swiftshader'
+   1731784 /system/lib64/libdgles.z.so
+    878912 /system/lib64/libzvulkan.z.so
+（SwiftShader / SwANGLE / lavapipe / llvmpipe：0 命中）
+$ readelf -d /tmp/p5d4/img/system/lib64/libdgles.z.so | grep NEEDED
+libsurface.z.so / libhicollie.z.so / libsec_shared.z.so / libc.so / libc++.so
+$ strings -a /tmp/p5d4/img/system/lib64/libdgles.z.so | grep -E '/dev/'
+/dev/express_sync
+/dev/teleport_express
+$ strings -a /tmp/p5d4/img/system/lib64/libzvulkan.z.so | grep -E '/dev/|Null Vulkan'
+/dev/teleport_express
+Null Vulkan Driver
+$ strings -a /tmp/p5d4/img/system/lib64/libEGL.so | grep '_impl\.so'
+libEGL_impl.so / libGLESv3_impl.so / libGLESv2_impl.so / libGLESv1_impl.so
+$ cat /tmp/p5d4/img/system/etc/vulkan/icd.d/express_icd.arm64.json
+{ "ICD": { "library_path": "/system/lib64/libzvulkan.z.so", "api_version": "1.3.275", … } }
+```
+
+结论：镜像的 EGL/GLES 是**前端 dispatch**，真正实现是 `libdgles.z.so`，
+后者只连模拟器的 `/dev/teleport_express`、`/dev/express_sync`；Vulkan 的
+唯一 ICD 是 `libzvulkan.z.so`（express 透传，驱动名 “Null Vulkan Driver”）。
+本机没有 `/dev/dri`/`/dev/kgsl`/`/dev/nvidia`，也没有 Vulkan ICD；host 侧
+只有 WSLg 的 `/dev/dxg` + Mesa llvmpipe/d3d12。**没有证据表明镜像的
+EGL/GLES 能在本机直接初始化**，因此不得声称 O1/O3 在本机可行。
+
+补充（重要）：即使只做“假 RS”，ACE 自己也直接 import 了 EGL/GL：
+
+```text
+$ nm -D -u .work/sysroot-p06/system/lib64/platformsdk/libace_compatible.z.so \
+  | awk '{print $NF}' | grep -iE '^egl|^gl[A-Z]' | sort
+eglChooseConfig eglCreateContext eglCreateWindowSurface eglDestroyContext
+eglDestroySurface eglGetDisplay eglInitialize eglMakeCurrent eglSwapBuffers
+glClear glClearColor glFinish glFlush glViewport        # 14 个
+```
+
+`libEGL.so` 用 `dlopen("libEGL_impl.so")` 找实现；p06 里连该符号链接与
+`libdgles.z.so` 都没有。**“假 RS”不会自动去掉 GLES 依赖**：任何触发
+`eglCreateContext/eglMakeCurrent` 的 ACE 路径都需要一个可用的 GLES 实现；
+是否存在完全绕开 EGL 的首帧路径，本阶段**未证明**。
+
+#### 13.1.4 p06 图形闭包重测
+
+```text
+$ find .work/sysroot-p06 -name '*.so' | wc -l
+439
+$ find .work/sysroot-p06 -name '*.so' -printf '%s\n' | awk '{s+=$1} END{printf "%d %.2f MiB\n",s,s/1048576}'
+283089001 269.97 MiB
+```
+
+关键项（`find … -name <n> -printf '%p(%s)\n'`）：
+
+| 项 | p06 | 大小 |
+|---|---|---:|
+| `libEGL.so` | 有 | 341,624 |
+| `libGLESv3.so` | 有 | 314,256 |
+| `libvulkan.so` | 有 | 534,328 |
+| `libsurface.z.so` | 有 | 787,008 |
+| `lib2d_graphics.z.so` | 有 | 1,977,424 |
+| `libskia_canvaskit.z.so` | 有 | 12,317,392 |
+| `librender_service_client.z.so` | 有 | 4,371,584 |
+| `librender_service_base.z.so` | 有 | 12,616,792 |
+| `libGLESv2.so` | **缺** | — |
+| `libEGL_impl.so`/`libGLESv3_impl.so` | **缺**（dlopen 名字） | — |
+| `libdgles.z.so`（真实 GLES 实现） | **缺** | — |
+| `libvulkan_swapchain.so` | **缺** | — |
+| `libzvulkan.z.so`（Vulkan ICD） | **缺** | — |
+| `libcomposer.z.so` | **缺** | — |
+| `librender_service.z.so`（服务实现） | **缺** | — |
+| `/system/bin/render_service` | **缺**（p06 无 bin） | — |
+
+结论：p06 是 P0.6 的 **ArkRuntime 闭包**，不是图形闭包。EGL/GLES/Vulkan 只是
+被 `libace_compatible`/`libskia` 的 NEEDED 拉进来的前端，**实现（dgles）、
+ICD（zvulkan）、合成（composer）与服务（render_service）都不在**。
+
+#### 13.1.5 `libace_compatible` 在主 sysroot 的补集现实性
+
+```text
+$ readelf -d "$P06/system/lib64/platformsdk/libace_compatible.z.so" | grep -c NEEDED
+127
+$ # 主 sysroot 逐项判存（含 platformsdk/chipset-*/ndk）
+missing = 105
+$ # 105 项的 p06 解析大小合计
+87556872 bytes = 83 MiB
+$ # 105 项是否都在 p06：not_in_p06=0
+$ python3 -I tools/image/extract_sysroot.py closure --images "$IMG" \
+    --root /system/lib64/platformsdk/libace_compatible.z.so | tail -1
+# 440 files, 284.5 MB
+```
+
+105 个直接缺项按面分类（同一条命令的输出，去重后按大小）：
+
+| 分类 | 数量 | 体积 | 代表项 |
+|---|---:|---:|---|
+| 图形/渲染 | 8 | 32.5 MiB | `librender_service_base` 12.6 MB、`libskia_canvaskit` 12.3 MB、`librender_service_client` 4.4 MB、`lib2d_graphics` 2.0 MB、`libimage_native` 1.4 MB、`libsurface` 0.8 MB、`libEGL` 0.34 MB、`libGLESv3` 0.31 MB |
+| 其它（框架/媒体/UI 等） | 97 | 51.0 MiB | `libscene_session` 3.3 MB、`libscene_session_manager` 3.1 MB、`libwm` 2.9 MB、`libappexecfwk_*`、`libability_manager`、`libmedia_*` … |
+
+前 12 大缺项：
+
+```text
+12616792 librender_service_base.z.so     12317392 libskia_canvaskit.z.so
+ 4371584 librender_service_client.z.so    3265904 libscene_session.z.so
+ 3093608 libscene_session_manager.z.so    2927784 libwm.z.so
+ 2092040 libappexecfwk_base.z.so          2080240 libappexecfwk_core.z.so
+ 1977424 lib2d_graphics.z.so              1905768 libintl_util.z.so
+ 1579720 libapp_manager.z.so              1567792 libappkit_native.z.so
+```
+
+“最小集”是否现实：**只让 ACE 加载**，补 105 个直接 NEEDED（83 MiB）即可
+（它们全在 p06）；但完整解析闭包是 440 文件/284.5 MiB，而且**加载成功 ≠
+能出帧**：仍缺 render_service 服务端、composer、GLES 实现（§13.1.2/13.1.4）。
+把这份 284.5 MiB 闭包变成 P3/P5-D0/D1 的硬依赖，会直接破坏“硬门禁只在主
+sysroot”的既定口径。另：ACE 从镜像 `libwm` import 24 个符号，而 D2 本地
+`libwm` 只提供其中 4/17 个 Window/WindowOption 符号（§11.3e），所以 O2/O3
+还要么加载 p06 真实 `libwm`（216-lib/111.7 MiB 闭包），要么把头文件对齐到
+7.0.0.130 再扩本地库。
+
+#### 13.1.6 ACE 渲染面是否有可拦截的稳定客户端入口
+
+先量化 ACE 的未定义面与去向：
+
+```text
+$ nm -D -u "$ace" | wc -l
+3459
+$ # ACE undefined 被 librender_service_client.z.so 定义解析
+485
+$ # 被 librender_service_base.z.so 定义解析
+156
+$ # 被真实 libwm.z.so 定义解析
+24
+$ nm -D -u "$ace" | grep -c '@1.0'
+550
+```
+
+按类计数（`nm -D | c++filt | grep -c`）：`PipelineContext` 734、
+`RSUIContext` 38、`RSUIDirector` 34、`RSInterfaces` 5、`RSRenderNode` 1、
+`RenderThread` 1；`RenderServiceClient`/`RosenRenderEngine`/`RSIPC` 均为 0
+（ACE 不直接用这些名字；`RSRenderServiceClient` 定义在
+`librender_service_base.z.so`）。
+
+**候选入口 1（证据最强）：SA 10 的 IPC 边界。** ACE 的渲染客户端经
+`librender_service_client`/`librender_service_base` 拿 RS 服务：
+
+```text
+$ grep -n 'RENDER_SERVICE' $OHOS_SRC/foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include/system_ability_definition.h
+36:    RENDER_SERVICE                                   = 10,
+$ # $OHOS_SRC/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/platform/ohos/rs_render_service_connect_hub.cpp
+137:        auto samgr = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
+141:        auto remoteObject = samgr->GetSystemAbility(RENDER_SERVICE);
+        renderService = iface_cast<RSRenderServiceProxy>(remoteObject);
+        auto [conn, renderConn] = renderService->CreateConnection(token_, needRefresh);
+```
+
+本仓 P5 已经有同 SONAME 的 `libsamgr_proxy.z.so`/`libipc_single.z.so` 本地
+shim，本地 SA 注册表在 `native/shims/local_sa.cpp:247` 目前是
+`{180 ability_manager, 401 bundle_manager}`；加 SA 10 是机械改动。但返回值
+必须满足客户端校验：`remoteObject->IsProxyObject()`、`AsObject()->
+AddDeathRecipient()`，并实现 `OnRemoteRequest`。
+
+服务端接口规模（源码枚举，`CodeUnderlyingType`）：
+
+| 接口 | code 数 | 说明 |
+|---|---:|---|
+| `RSIRenderServiceInterfaceCode` | 3 | `CREATE_CONNECTION=0`, `REMOVE_CONNECTION=1`, `REGISTER_RENDER_PROCESS_CONNECTION=2` |
+| `RSIClientToServiceConnectionInterfaceCode` | 162 | 服务面命令 |
+| `RSIClientToRenderConnectionInterfaceCode` | 48 | 渲染面命令（含 `COMMIT_TRANSACTION=0x0`, `CREATE_NODE=0x2`, `CREATE_NODE_AND_SURFACE=0x3` …） |
+
+代理类在镜像里实测存在（`librender_service_base.z.so` 定义）：
+
+```text
+T …RSRenderServiceProxy::CreateConnection(sptr<RSIConnectionToken> const&, bool)@@1.0
+T …RSRenderServiceProxy::RemoveConnection(…)
+T …RSRenderServiceProxy::RegisterRenderProcessConnection()
+…RSClientToServiceConnectionProxy::*（182 个定义）
+…RSClientToRenderConnectionProxy::*（64 个定义）
+…RSTransactionProxy::*（31 个定义）
+```
+
+**候选入口 2：整库替换 `librender_service_client.z.so`。** 需要实现 ACE
+实际 import 的 485 个符号（+ base 的 156 个），且镜像里**没有导出
+`RSUIDirector` 等类的 vtable**：
+
+```text
+$ for f in $(find "$P06" -name '*.so'); do
+    nm -D --defined-only "$f" | grep -q '_ZTVN4OHOS5Rosen12RSUIDirectorE' && echo "$f"; done
+（无输出）
+```
+
+没有 vtable 意味着不能靠“派生 + 覆盖虚函数”拦截；只能整库同 SONAME 替换
+或在 IPC 层拦。独立符号级 interposition 又会被同库内部绑定/版本脚本咬住。
+这是 O2 的主要工程量来源。
+
+**候选入口 3：EGL/GLES 边界。** `libEGL.so` 通过 `dlopen` 找
+`libEGL_impl.so`/`libGLESv*_impl.so`（§13.1.3），镜像把四个名字都指到
+`libdgles.z.so`。可以做同 SONAME 的 CPU 实现，但这实质是“写一个 GLES
+驱动”，远大于“假 RS”。
+
+关键精确 mangling（`nm -D -u` 原样）：
+
+```text
+_ZN4OHOS5Rosen12RSUIDirector6CreateENS_4sptrINS_13IRemoteObjectEEENSt3__h10shared_ptrINS0_11RSUIContextEEE
+_ZN4OHOS5Rosen12RSInterfaces11GetInstanceEv
+_ZN4OHOS5Rosen13RSSurfaceNode6CreateERKNS0_19RSSurfaceNodeConfigENS0_17RSSurfaceNodeTypeEbbNSt3__h10shared_ptrINS0_11RSUIContextEEE
+_ZN4OHOS5Rosen13RSSurfaceNode24CreateNodeInRenderThreadEv
+_ZN4OHOS5Rosen20RSRenderServiceProxy16CreateConnectionERKNS_4sptrINS0_18RSIConnectionTokenEEEb
+```
+
+**结论（不许猜）**：SA 10 的 IPC 拦截点是**实测存在且与现有 shim 架构一致**
+的稳定客户端入口；但它只覆盖“RS 服务端”这一层，**不覆盖** (a) ACE 自己的
+14 个 EGL/GL import、(b) 窗口对象 ABI（本地 `Window` 在镜像 ACE 里实测
+SIGSEGV，§11.3c）、(c) 页面运行时（镜像 ACE 面向 static ArkTS/etsstdlib，
+不是 D0 的 1.1 JSNApi）。因此 O2 的“拦截点”成立，但“仅靠拦截就能出真像素”
+**不成立**，除非同时解决 EGL/GLES 与窗口/页面三件事。
+
+#### 13.1.7 版本漂移量化
+
+```text
+$ readelf -d "$ace" | grep -i soname
+Library soname: [libace_compatible.z.so]
+$ nm -D -u "$ace" | grep -c 'NSt3__h'
+780
+$ nm -D -u "$ace" | grep -c 'NSt3__n1'
+0
+$ cat native/wm/shadow/__config_site | grep ABI_NAMESPACE
+#define _LIBCPP_ABI_NAMESPACE __h
+$ grep ABI_NAMESPACE /opt/command-line-tools/sdk/.../libcxx-ohos/include/c++/v1/__config_site
+#define _LIBCPP_ABI_NAMESPACE __n1
+$ grep software.version $OHOS_SRC/base/startup/init/services/etc/param/ohos.para
+const.product.software.version=OpenHarmony 7.0.0.21
+$ cat /home/frankq/Library/Huawei/Sdk/system-image/HarmonyOS-7.0.1/phone_all_x86/info.json
+{ "apiVersion":"26", "abi":"x86", "version":"7.0.0.130" }
+$ cat /opt/command-line-tools/sdk/default/openharmony/native/oh-uni-package.json
+"apiVersion": "26", "version": "26.0.1.130"
+```
+
+| 漂移点 | 实测 | 风险 |
+|---|---|---|
+| libc++ ABI 命名空间 | 镜像 780 处 `std::__h`、0 处 `__n1`；仓库 shadow 也是 `__h` | **不漂移**，mangling 可对齐 |
+| SONAME/符号版本 | `libace_compatible.z.so`；550 个未定义符号带 `@1.0` | 本地替换库必须把定义放进版本节点 `1.0` |
+| 产品版本 | 镜像 7.0.0.130 / api 26；源码树 7.0.0.21；SDK 26.0.1.130 | 头文件/枚举/布局可能差一个构建 |
+| 窗口 vtable | `SetPrivacyMode` 镜像主组 slot **108** vs 源码 **88**（D2 实测基线） | 镜像 ACE 虚调用本地 `Window` 会踩错 slot（§11.3c 已 SIGSEGV） |
+| 虚表导出 | `RSUIDirector`/`RSRenderServiceClient` 等无 `_ZTV` 导出 | 不能派生拦截，只能整库替换或 IPC 拦截 |
+| RS IPC 枚举 | 源码 3/162/48 个 code；镜像 7.0.0.130 的枚举值未逐项核对 | 假 RS 若按 7.0.0.21 编码，可能与镜像客户端错位；需探针按镜像反汇编核对 |
+
+#### 13.1.8 O4 的本机模拟器环境
+
+```text
+$ file /opt/command-line-tools/emulator/Emulator
+ELF 64-bit LSB pie executable, x86-64, … dynamically linked, stripped
+$ /opt/command-line-tools/bin/Emulator -version
+HarmonyOS Emulator :26.0.1.200
+$ /opt/command-line-tools/bin/Emulator -list -details | python3 -c '…'
+mate80  x86_64 6.1.0.125 api 24 … running false
+phone1  x86_64 6.1.0.125 api 24 … running false
+phone7  x86_64 7.0.0.130 api 26.0.1 … running false
+$ ls -l /dev/kvm; id
+crw-rw---- 1 root kvm 10, 232 … /dev/kvm
+uid=1000(frankq) … groups=…,109(kvm),…
+$ command -v hdc; /opt/command-line-tools/sdk/default/openharmony/toolchains/hdc -v
+/opt/command-line-tools/sdk/default/openharmony/toolchains/hdc
+Ver: 3.2.0f
+```
+
+CLI 支持无窗口与截图（`-help` 实测）：
+
+```text
+Emulator [-start <name> [-instancePath <path> -imageRoot <path> -bootMode <mode>
+          -noWindow -streamOutput]]
+         [-instance <name> [-screenshot [-screenshotPath <path> -screenid <id>] …]]
+         [-stop <name>] [-list [-details]] [-version]
+```
+
+构成：`~/.Huawei/Emulator/deployed/phone7/` 是 qcow2 覆盖层；base image 在
+`~/Library/Huawei/Sdk/system-image/HarmonyOS-7.0.1/phone_all_x86/`
+（`system.img` 3.5G ext2 等，`docs/RUNTIME-FROM-IMAGE.md` §3）。`phone7.ini`
+指向实例目录，`isRunning=false`。
+
+**能否起来（未验证，给证据边界）**：
+
+- 工具本身在 WSL2 可运行（`-version`/`-list`/`-help` 均 exit 0）。
+- CPU 虚拟化可用：`/dev/kvm` 存在，用户在 `kvm` 组。
+- 显示：WSLg `DISPLAY=:0`、`WAYLAND_DISPLAY=wayland-0`；`-noWindow` 不需要 GUI。
+- **GPU 路径未证**：host 无 Vulkan ICD、无 `/dev/dri`；emulator 动态依赖
+  `libEGL.so.1`/`libgbm.so.1`/`libvulkan.so.1`/`libglfw.so.3`，WSLg 只有
+  `/dev/dxg` + Mesa（d3d12/llvmpipe）。guest 侧 `libdgles`/`libzvulkan` 需要
+  emulator 提供的 `/dev/teleport_express`，而 host 侧 express-gpu 是否能
+  在“无 Vulkan ICD”的 WSL2 上初始化，**本阶段没有证据**。
+- 按硬约束**没有启动 VM**（4 GiB 内存、长时重型进程）；因此“能起来”标记为
+  **未验证**，不是“可行”。下一步是一次带超时的 `-start … -noWindow` +
+  `-instance … -screenshot` 短验证（见 §13.3 的建议顺序）。
+
+与 myapksim 目标的关系：O4 是**换环境真跑**——真实 HarmonyOS 7.0.0.130
+完整栈在模拟器里跑真实 HAP，能给出真像素/真 UITree；但它不是 hapsim 进程内
+的 ACE，sim 保留的仍是装配/静态/校验面。差距：无 hapsim 的 sink/事件契约、
+无确定性回放保证、依赖外部模拟器与 hdc；反过来它能当“真值/像素 oracle”。
+
+### 13.2 选项矩阵
+
+统一口径：所有估时为**单人、含测试/文档、区间而非承诺**；工程量基准引用
+§11.5（A = 9–18+ 周）与 §12.2（B = 14.5–23 人日）。
+
+| # | 路线 | 依赖闭包/体积 | 本机能否跑（证据） | 工程量 | 硬门禁/p06 | fail-closed | 退路 |
+|---|---|---|---:|---|---|---|---|
+| O1 | 全真实：p06 + 真 render_service + 软件 GPU | p06 440/284.5 MiB + RS 222/97.9 MiB + 服务/合成 | **不可行**：无软件 GPU；dgles 只连 teleport；p06 无 RS 服务 | 12–24 周（且须先有软件 GLES） | 破坏（p06 硬依赖） | 弱 | O2/O4 |
+| O2 | 真 ACE + 假 RS（本地渲染面） | p06 440/284.5 MiB + 真 libwm 216/111.7 MiB 或窗口头对齐；**仍缺 GLES** | **未证**：SA10 拦截点实测存在；EGL 14 个 import 未解；窗口 ABI 已 SIGSEGV | 15–30+ 周 | 破坏（p06 硬依赖） | 中（我方假 RS 可类型化；ACE 侧静默 null/崩溃） | O4/O5 |
+| O3 | 真 ACE + 本地 WMS + 真 RS | O2 + WMS（镜像缺，须自建）+ composer/GPU | **不可行**：WMS 全分区缺失 + GPU 缺失 | 30–60+ 周 | 破坏（p06 硬依赖） | 弱 | O2/O4 |
+| O4 | 换环境：本机模拟器跑真实 HAP | 产品零新增；用已装 emulator + images + hdc | **工具可跑，VM 启动未验证**；GPU host 路径未证 | 0.5–1 周（验证）；若 host GPU 阻塞 1–3 周迁移 | 不破坏（产品不变） | N/A（外部 oracle） | O5/O2 |
+| O5 | 真机录制 + 本机确定性回放 | 录制 fixture（体积待测）；回放复用 `native/framesink` | 回放可行（p06 spike 已证）；录制依赖 O4 | 2–6 周 | 保持（主 sysroot；无 p06 运行时依赖） | 强（确定性 + 类型化） | O4/O2 |
+
+#### O1 全真实（p06 + 真 render_service + 软件 GPU）
+
+- **依赖闭包**：p06 440 文件/284.5 MiB；render_service 的 NEEDED 闭包 222
+  文件/97.9 MiB（与 p06 有重叠）；再加 `/system/bin/render_service`、
+  `librender_service.z.so`、`libcomposer.z.so`、`libdisplay_composer_hdi_impl_1.5`、
+  `libvsync`、`libcreate_pixelmap_surface`。总量会超过 350 MiB，且需要把
+  p06/镜像服务变成硬依赖。
+- **“软件 GPU”证据**：镜像没有 SwiftShader/lavapipe/llvmpipe；唯一 GLES 实现
+  `libdgles.z.so` 只连 `/dev/teleport_express`；Vulkan ICD 只有
+  `libzvulkan.z.so`（Null Vulkan Driver/express）。host Mesa 是 glibc
+  用户态，不能注入 musl OHOS 进程。**要“软件 GPU”，等于新写一个
+  EGL/GLES 后端**——这本身就是 O2/独立工程，不是 O1 的免费项。
+- **本机**：不可行（无 GPU 证据；且 p06 缺 RS 服务端）。
+- **工程量**：在“已有一个软件 GLES”前提下 ≥12–24 周（§11.5 的 A 9–18 周
+  + 服务/合成/HDI 3–6 周）；现实是**没有该前提**，所以标记为“阻塞，不可估”。
+- **门禁/口径**：必须让 P3/P5-D0/D1 接受 p06，破坏“硬门禁只在主 sysroot”；
+  `appStarted=false` 仍不变。
+- **fail-closed**：弱。`UIContent::Create` 静默 null、缺符号是加载期错误、
+  缺 RS 直接 SIGSEGV（§11.3）。
+- **退路**：O2 或 O4。
+- **owner 能看懂的代价**：本机落不了地；没有“多少周”的诚实数字；验收能
+  看到真 ACE 像素，但前提是先有软件 GPU 与完整服务闭包。
+
+#### O2 真 ACE + 本地渲染面（“真 ArkUI 代码、假 RS”）
+
+- **拦截点证据**：SA 10（`RENDER_SERVICE=10`）→ `GetSystemAbility(10)` →
+  `iface_cast<RSRenderServiceProxy>` → `CreateConnection` → 两个连接
+  （3 + 162 + 48 个 IPC code）。本地 samgr shim 已有 180/401，加 10 是机械
+  改动；但本地对象要伪装 proxy（`IsProxyObject`/`AddDeathRecipient`）并实现
+  `OnRemoteRequest`。**没有导出 vtable**（§13.1.6），所以不能派生拦截，只能
+  走 IPC 或整库替换。
+- **实测缺什么**：
+  1. **GLES**：ACE 直接 import 14 个 EGL/GL 符号；`libEGL.so` dlopen
+     `libEGL_impl.so`，p06 没有该实现，镜像唯一实现是 teleport-only 的
+     `libdgles`。假 RS 不会消掉这条依赖，**未证明**有绕开 EGL 的首帧路径。
+  2. **窗口**：D2 本地 `Window` 传给镜像 ACE 已实测 SIGSEGV（slot 108 vs 88）；
+     要么加载 p06 真实 `libwm`（216-lib/111.7 MiB），要么把窗口头固定到
+     7.0.0.130 并扩本地库到 ACE 需要的 24 个符号。
+  3. **页面运行时**：镜像 ACE 面向 static ArkTS/etsstdlib，与 D0 的 1.1
+     JSNApi + 手写 facade 不是一条链；要用真实页面还得先解决页面输入。
+- **本机**：未证。拦截点存在，但上述三项都未打通。
+- **工程量**：15–30+ 周。依据：§11.5 的 A 9–18 周（窗口/Context/RS/VM）
+  + 假 RS 服务端 4–8 周（3/162/48 code 的子集与 parcel 逐字节对齐）
+  + 窗口头对齐/扩本地 libwm 2–4 周；EGL 若必须自写再 +4–8 周。
+- **门禁/口径**：p06 变成硬依赖，违反当前口径；需要 owner 明确改口径。
+- **fail-closed**：我方假 RS 可以对未实现 code 返回受控负 errno；但 ACE 侧
+  仍有“`Create` 静默 null / 缺符号 / 构造器崩溃”三种失败形态，整体只能是
+  “中”。
+- **退路**：O4/O5；若 owner 不接受 p06，则 O2 不可选。
+- **owner 能看懂的代价**：本机目前落不了地；15–30+ 周；验收**可能**看到
+  真 ACE 布局像素，但 GLES/窗口/页面三处仍是桩或未解；失败故事不如 D0–D2。
+
+#### O3 真 ACE + 本地 WMS + 真 RS
+
+- **依赖闭包**：O2 的全部 + 真实 WMS + 真实 render_service + composer HDI
+  + GPU。
+- **实测缺什么**：`libwms.z.so` 在三张镜像分区全部不存在（§13.1.1）；镜像
+  只有 `wms.para` 参数；真实 RS 需要 composer/HDI/GPU（§13.1.2/13.1.3），
+  本机 GPU 证据为负。**两个硬阻塞**：WMS 缺失 + GPU 缺失。
+- **本机**：不可行（不是“未证”，是“缺件 + 无 GPU”）。
+- **工程量**：30–60+ 周（自建 WMS 兼容 7.0.0.130 窗口 ABI 是未知量；再加
+  O2 的全部）。
+- **门禁/口径**：破坏（p06 硬依赖）；且 WMS 是新服务面。
+- **fail-closed**：弱（同 O1/O2 的 ACE 侧）。
+- **退路**：O2/O4。
+- **owner 能看懂的代价**：本机落不了地；30–60+ 周；验收理论上是“全真”，
+  但两个缺件都不是本仓能短期补的。
+
+#### O4 换环境真跑（本机 HarmonyOS 模拟器）
+
+- **依赖闭包**：产品零新增；使用已安装的 emulator 26.0.1.200 + phone7
+  images（7.0.0.130/api 26/x86_64）+ hdc 3.2.0f。
+- **真实组件**：完整 HarmonyOS 栈由模拟器提供（ACE/render_service/WMS/
+  composer/GPU 全部在 guest 内），不需要 p06，也不需要本仓实现任何图形件。
+- **本机能否跑**：工具可运行、`/dev/kvm` 可用、CLI 支持 `-noWindow`/
+  `-streamOutput`/`-screenshot`；但 host 无 Vulkan ICD、无 `/dev/dri`，
+  guest GPU 经 emulator 的 express-gpu 透传，**启动未验证**（按约束未启动
+  VM）。可行/阻塞点见 §13.1.8。
+- **工程量**：0.5–1 周做“启动 + `hdc install` + `aa start` + 截图”验证；
+  若 host GPU 路径阻塞，1–3 周迁移到有 Vulkan/GPU 的 Windows/macOS DevEco
+  环境。
+- **门禁/口径**：不影响产品门禁；`appStarted=false` 与 D0–D2 契约不变。
+- **fail-closed**：N/A（外部环境）；对 hapsim 是“只读 oracle”。
+- **退路**：O5（把 O4 的产物固化成 fixture）/ O2。
+- **owner 能看懂的代价**：本机**可能**能起（未验证）；0.5–1 周验证；没有
+  桩（跑的是真系统）；验收能看到真 HAP 的真像素与真 UITree，但**不是
+  hapsim 产出的**——它是另一套环境。
+
+#### O5 真机录制 + 本机确定性回放（证据支持的补充路线）
+
+- **依据**：`spikes/p06/` 已用镜像 `RSRecordCmdUtils` + CPU Skia 拿到离屏
+  首帧（`spikes/p06/README.md`；`first-frame.sh`）；emulator CLI 有
+  `-streamOutput`（导出帧到共享内存）。两者组合可以把“真实 ACE 的一次
+  渲染”录成 fixture，再在 hapsim 里确定性回放。
+- **依赖闭包**：录制产物（大小待测，预计 MB 级）；回放复用现有
+  `native/framesink`，**运行时不依赖 p06**；若回放改用 p06 Skia，则重新
+  引入 p06，不建议。
+- **本机能否跑**：回放可行（p06 spike 已证 CPU 路径）；录制依赖 O4 启动。
+- **工程量**：2–6 周（录制管线 1–2 周、命令流/像素 fixture 格式 1–2 周、
+  回放与类型化失败 1–2 周）。
+- **门禁/口径**：保持主 sysroot；fixture 作为测试资产入库（需 owner 认可
+  provenance/许可/确定性）；`appStarted=false` 不变。
+- **fail-closed**：强（fixture 校验 + 现有 sink 的类型化失败）。
+- **退路**：O4（直接看）/ O2。
+- **owner 能看懂的代价**：本机可落地（录制需 O4）；2–6 周；不是桩（录制时
+  是真 ACE）；验收能看到**真 ACE 布局/像素的确定性回放**，但“真”发生在
+  录制时，不是 hapsim 运行时。
+
+### 13.3 推荐排序与 owner 拍板
+
+按派发口径排序：**保持硬门禁在主 sysroot > 不新增 p06 硬依赖 >
+fail-closed 优先 > 偏差可文档化 > 工程量**。
+
+1. **O4（首选，若 owner 接受“外部环境出真像素”）**——唯一不碰产品门禁、
+   不引入 p06、工程量最小（0.5–1 周验证）且能给出真 ACE 像素/UITree 的路
+   线；缺点是“真”不在 hapsim 进程内。核心未验证项是 host GPU 路径。
+2. **O5（次选，若 owner 要“真 ACE 证据 + hapsim 确定性”）**——录制一次
+   真 ACE，回放留在主 sysroot；门禁与 fail-closed 都最好，工程量 2–6 周；
+   缺点同样是“真”发生在录制时，且 fixture 的 provenance/许可需要 owner 定。
+3. **O2（唯一进程内真 ACE 路线，但违反当前口径）**——SA 10 拦截点实测存在，
+   但 p06 硬依赖 + EGL/GLES 未解 + 窗口 ABI 已崩 + 页面运行时未通；
+   15–30+ 周且失败面大。只有 owner 明确愿意改“p06 不入硬门禁”的口径才考虑。
+4. **O1（不可行）**——没有软件 GPU；p06 还缺 RS 服务端。比 O2 更差。
+5. **O3（不可行）**——O1 + WMS 缺失；两个硬阻塞。
+
+**需要 owner 拍板的核心问题（4 条）**：
+
+1. **“真实 ACE 渲染路径”必须在 hapsim 进程内执行，还是允许“真实
+   HarmonyOS 模拟器产出的真像素/真 UITree + hapsim 保留装配/静态/校验面”？**
+   这决定 O2/O1/O3 与 O4/O5 的取舍。
+2. 若必须在进程内：是否接受 **p06 成为硬依赖**（破坏“硬门禁只在主
+   sysroot”），并接受 ACE 侧的**非 fail-closed** 失败形态（静默 null/
+   崩溃）？是否愿意为 **GLES/EGL 软件后端** 或真实 GPU 单独立项？
+3. 若接受 O4/O5：**模拟器录制的 provenance/许可/确定性**要求是什么？
+   （是否需要固定 emulator 版本、image sha、录制脚本与 fixture sha 入库？）
+4. 若走 O4：**参考环境**是 Ubuntu/WSL2 的无窗口 emulator（`-noWindow
+   -streamOutput`），还是必须 Windows/macOS DevEco（GPU 支持更确定）？
+
+### 13.4 复现命令（只读，产物仅 /tmp）
+
+```bash
+cd hapsim
+MAIN=.work/sysroot; P06=.work/sysroot-p06; IMG=$HOME/.Huawei/Emulator/deployed/phone7
+
+# 1) libwms 全分区 + D2 libwm 自建
+find "$MAIN" "$P06" -name 'libwms*.so'
+python3 -I tools/image/extract_sysroot.py index --images "$IMG" --grep 'libwms'
+sha256sum native/shims/out/x86_64/libwm.z.so "$P06/system/lib64/libwm.z.so"
+readelf -p .comment native/shims/out/x86_64/libwm.z.so | grep -E 'clang|LLD'
+
+# 2) render_service 形态（p06 无 bin，抽到 /tmp）
+mkdir -p /tmp/p5d4/img
+python3 -I tools/image/extract_sysroot.py extract --images "$IMG" --out /tmp/p5d4/img \
+  --include /system/bin/render_service --include /system/lib64/librender_service.z.so \
+  --include /system/lib64/libcomposer.z.so --include /system/lib64/libEGL.so \
+  --include /system/lib64/libGLESv3.so --include /system/lib64/libdgles.z.so \
+  --include /system/lib64/libzvulkan.z.so --include /system/lib64/libvulkan.so
+file /tmp/p5d4/img/system/bin/render_service
+readelf -d /tmp/p5d4/img/system/bin/render_service | grep NEEDED
+python3 -I tools/image/extract_sysroot.py closure --images "$IMG" --root /system/bin/render_service | tail -1
+
+# 3) 本机 GPU
+ls -l /dev/dri /dev/kgsl* /dev/nvidia* /dev/dxg
+command -v vulkaninfo eglinfo glxinfo
+ls /usr/lib/x86_64-linux-gnu/dri/ | grep -E 'swrast|d3d12'
+
+# 4) p06 图形闭包
+find "$P06" -name '*.so' | wc -l
+find "$P06" -name '*.so' -printf '%s\n' | awk '{s+=$1} END{printf "%d %.2f MiB\n",s,s/1048576}'
+for n in libEGL.so libGLESv3.so libvulkan.so libdgles.z.so libzvulkan.z.so \
+         libcomposer.z.so librender_service.z.so; do
+  printf '%-26s ' "$n"; find "$P06" -name "$n" -print -quit | grep -q . && echo present || echo MISSING; done
+
+# 5) ACE 补集
+ace=$P06/system/lib64/platformsdk/libace_compatible.z.so
+readelf -d "$ace" | grep -c NEEDED
+for lib in $(readelf -d "$ace" | sed -n 's/.*NEEDED.*\[\(.*\)\]/\1/p'); do
+  test -e "$MAIN/system/lib64/$lib" || test -e "$MAIN/system/lib64/platformsdk/$lib" ||
+  test -e "$MAIN/system/lib64/chipset-pub-sdk/$lib" || test -e "$MAIN/system/lib64/chipset-sdk-sp/$lib" ||
+  echo "$lib"; done | wc -l
+python3 -I tools/image/extract_sysroot.py closure --images "$IMG" --root "$ace" | tail -1
+
+# 6) 拦截点符号
+nm -D -u "$ace" | wc -l
+nm -D -u "$ace" | awk '{print $NF}' | grep -E 'RSUIDirector6Create|RSInterfaces11GetInstance'
+nm -D -u "$ace" | awk '{print $NF}' | grep -iE '^egl|^gl[A-Z]' | sort
+nm -D --defined-only "$P06/system/lib64/librender_service_base.z.so" | c++filt \
+  | grep -E 'RSRenderServiceProxy|RSClientToRenderConnectionProxy|RSClientToServiceConnectionProxy' | head
+grep -n 'RENDER_SERVICE' $OHOS_SRC/foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include/system_ability_definition.h
+grep -n 'GetSystemAbility(RENDER_SERVICE)' $OHOS_SRC/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/platform/ohos/rs_render_service_connect_hub.cpp
+
+# 7) 版本漂移
+nm -D -u "$ace" | grep -c 'NSt3__h'; nm -D -u "$ace" | grep -c 'NSt3__n1'
+readelf -d "$ace" | grep -i soname; nm -D -u "$ace" | grep -c '@1.0'
+cat native/wm/shadow/__config_site | grep ABI_NAMESPACE
+
+# 8) 模拟器（只做轻量命令；不启动 VM）
+file /opt/command-line-tools/emulator/Emulator
+QT_QPA_PLATFORM=offscreen /opt/command-line-tools/bin/Emulator -version
+QT_QPA_PLATFORM=offscreen /opt/command-line-tools/bin/Emulator -list -details
+ls -l /dev/kvm; id
+/opt/command-line-tools/sdk/default/openharmony/toolchains/hdc -v
+
+# 如果 owner 批准一次短验证（不在本次执行）：
+# timeout -k 5 180 /opt/command-line-tools/bin/Emulator -start phone7 -noWindow
+# timeout -k 5 60  /opt/command-line-tools/bin/Emulator -instance phone7 -screenshot -screenshotPath /tmp/p5d4/shot.png
+# /opt/command-line-tools/bin/Emulator -stop phone7
+```
+
+### 13.5 边界（本次不做什么）
+
+- 不改产品代码/门禁/依赖/契约，不改 DESIGN；不安装系统包，不构建任何
+  native 产物入库。
+- 不启动长时间重型进程（未启动模拟器 VM）；模拟器结论标注“未验证”。
+- 不在没有 GPU 证据时声称 O1/O3 可行（§13.1.3 是负证据）。
+- 不冻结任何 D4 契约；本节的“推荐”只是排序与拍板问题，不是裁决。
+- `appStarted=false`、D0–D2 契约、`run-all` 的 `203 = 181 + 22` 均不变。
