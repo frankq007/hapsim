@@ -11,3 +11,7 @@ native/shims/out/
 
 # tool caches
 __pycache__/
+
+# hvigor scratch (the O4 demo app keeps its own narrower .gitignore)
+.hvigor/
+oh_modules/

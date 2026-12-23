@@ -1,0 +1,47 @@
+== Emulator
+HarmonyOS Emulator :26.0.1.200
+
+== hdc
+Ver: 3.2.0f
+
+== image info.json
+{
+        "apiVersion":"26",
+        "abi":"x86",
+        "version":"7.0.0.130"
+}
+
+== SDK ets oh-uni-package.json
+{
+  "apiVersion": "26",
+  "displayName": "Ets",
+  "meta": {
+    "metaVersion": "3.0.2"
+  },
+  "path": "ets",
+  "platformVersion": "26.0.1",
+  "releaseType": "Release",
+  "version": "26.0.1.130"
+}
+== command-line-tools version.txt
+# ======================
+# Command Line Tools(linux-x64)
+# Version: 26.0.1.450
+# ======================
+
+hstack         : 6.1.0
+hvigor         : 6.26.22
+codelinter     : 6.0.240
+releaseType    : release
+ohpm           : 26.0.1.220
+arkts-lsp      : 26.0.15
+HarmonyOS SDK  : HarmonyOS 26.0.1 Release (include Ohos_sdk_public 26.0.1.130 (API Version 26 Release))
+apiVersion     : 26
+platformVersion: 26.0.1
+
+== bundled node
+v24.14.1
+== hvigorw --version
+6.26.22
+== ohpm --version
+26.0.1.220

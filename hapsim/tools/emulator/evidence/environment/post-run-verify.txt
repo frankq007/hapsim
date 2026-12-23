@@ -1,0 +1,23 @@
+Post-run checks (2026-12-24, after ./stop.sh)
+
+The original deployed instance was never written. Re-checking the sha256
+values recorded before the run:
+
+$ grep -E '^[0-9a-f]{64}  ' hashes.txt | grep '.Huawei/Emulator/deployed/phone7' \
+    | sha256sum -c
+cache.img.qcow2: OK          sys_prod.img.qcow2: OK
+system.img.qcow2: OK         userdata.img.qcow2: OK
+userdata.tmp.img.qcow2: OK   vendor.img.qcow2: OK
+cache.img: OK                config.ini: OK
+hardware-qemu.ini: OK        huawei-settings.cfg: OK
+
+All ten match the pre-run values in hashes.txt.
+
+VM stopped cleanly:
+$ ./stop.sh
+Stop emulator phone7 successfully
+stopped after 1s
+$ hdc list targets
+[Empty]
+$ pgrep -f 'emulator/Emulator -start'
+(no match)

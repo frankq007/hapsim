@@ -1647,8 +1647,36 @@ kms_swrast_dri.so  swrast_dri.so  d3d12_dri.so  …     # Mesa 23.2.1
 $ ls -l /dev/dxg
 crw-rw-rw- 1 root root 10, 125 … /dev/dxg        # WSLg d3d12 桥
 $ ls /usr/share/vulkan/icd.d /usr/local/share/vulkan/icd.d
-（目录不存在；本机无 Vulkan ICD）
+（系统级目录不存在）
+$ find /opt -name '*_icd.json'
+/opt/android-sdk/emulator/lib64/gles_angle/vk_swiftshader_icd.json
+/opt/android-sdk/emulator/lib64/vulkan/vk_swiftshader_icd.json
+/opt/android-sdk/emulator/lib64/vulkan/lvp_icd.json
 ```
+
+**更正（2026-12-24 复核）**：不能把“系统级 `icd.d` 不存在”写成
+“本机无 Vulkan ICD/无软件 GPU”。Android SDK 自带两个软件 ICD：
+`VK_ICD_FILENAMES=/opt/android-sdk/emulator/lib64/vulkan/vk_swiftshader_icd.json`
+下 `vkCreateInstance` 成功、枚举到 1 个 `SwiftShader Device (Subzero)`；
+`lvp_icd.json` 下枚举到 `llvmpipe (LLVM 21.1.8, 256 bits)`。真正的阻塞是
+**镜像的 musl 进程加载不了 host glibc 的 GL 栈**（用镜像
+`.work/sysroot/system/lib/ld-musl-x86_64.so.1` 跑的 dlopen 探针，本批复现）：
+
+```text
+$ LD_LIBRARY_PATH="$SYS/system/lib:$SYS/system/lib64:$V:/usr/lib/x86_64-linux-gnu" \
+    ./musl_probe "$V/libvulkan.so.1" /usr/lib/x86_64-linux-gnu/libEGL.so.1 \
+                 /usr/lib/x86_64-linux-gnu/libGL.so.1 "$V/libvk_swiftshader.so"
+LOADED /opt/android-sdk/emulator/lib64/vulkan/libvulkan.so.1
+FAIL …/libEGL.so.1: Error relocating …/libGLdispatch.so.0: __vfprintf_chk: symbol not found
+FAIL …/libGL.so.1: Error relocating …/libGL.so.1: _glapi_tls_Current: initial-exec TLS resolves to dynamic definition in …/libGLdispatch.so.0
+FAIL …/libvk_swiftshader.so: Error relocating …/libvk_swiftshader.so: __mbrlen: symbol not found
+```
+
+即：前端 `libvulkan.so.1` 能 `dlopen`，但其下任何软件 ICD/GL 实现都因
+glibc↔musl 符号面不兼容而加载失败；再加上 guest 的 `libdgles` 只连
+`/dev/teleport_express`。O1 的阻塞是“**无可达的软件 GLES**”，不是
+“host 上没有软件 ICD”。
+
 
 镜像是**模拟器专用 GPU**，不是软件光栅：
 
@@ -1674,9 +1702,12 @@ $ cat /tmp/p5d4/img/system/etc/vulkan/icd.d/express_icd.arm64.json
 结论：镜像的 EGL/GLES 是**前端 dispatch**，真正实现是 `libdgles.z.so`，
 后者只连模拟器的 `/dev/teleport_express`、`/dev/express_sync`；Vulkan 的
 唯一 ICD 是 `libzvulkan.z.so`（express 透传，驱动名 “Null Vulkan Driver”）。
-本机没有 `/dev/dri`/`/dev/kgsl`/`/dev/nvidia`，也没有 Vulkan ICD；host 侧
-只有 WSLg 的 `/dev/dxg` + Mesa llvmpipe/d3d12。**没有证据表明镜像的
-EGL/GLES 能在本机直接初始化**，因此不得声称 O1/O3 在本机可行。
+本机没有 `/dev/dri`/`/dev/kgsl`/`/dev/nvidia`；host 侧有 WSLg 的 `/dev/dxg`
++ Mesa llvmpipe/d3d12，以及 Android SDK 的两个软件 Vulkan ICD（见上）。但
+镜像进程是 musl，加载不了 host glibc 的 EGL/GL/software ICD；镜像自己的
+EGL/GLES 实现只连 `/dev/teleport_express`。**没有证据表明镜像的 EGL/GLES
+能在本机直接初始化**，因此不得声称 O1/O3 在本机可行。阻塞点应写成
+“**无可达的软件 GLES**”，不是“host 无软件 GPU/无 Vulkan ICD”。
 
 补充（重要）：即使只做“假 RS”，ACE 自己也直接 import 了 EGL/GL：
 
@@ -1750,6 +1781,20 @@ $ du -sb .work/sysroot-p06
 结论：p06 是 P0.6 的 **ArkRuntime 闭包**，不是图形闭包。EGL/GLES/Vulkan 只是
 被 `libace_compatible`/`libskia` 的 NEEDED 拉进来的前端，**实现（dgles）、
 ICD（zvulkan）、合成（composer）与服务（render_service）都不在**。
+
+**p06 体积口径（2026-12-24 复核）**：p06 里的 `.so` 实体文件集合（387 个
+`.so` 常规文件 + 加载器 `system/lib/ld-musl-x86_64.so.1`，共 388 个实体
+文件）与 `libace_compatible.z.so` 的全镜像传递闭包**完全重合**——388 个
+`.so` 实体文件、284,454,152 B = 271.28 MiB；`.so` 的 `closure-only = 0`
+（闭包里有、p06 没有的 `.so` 为 0），`.so` 的 `so-only = 0`（p06 里有、
+ACE 闭包不用的 `.so` 为 0）。所以 p06 的 `.so` 面不是“ACE 闭包 + 一堆别的”，
+它就是 ACE 闭包本身。将来若把 p06 接进硬门禁，实际引入的 `.so` 体积就是
+ACE 闭包体积（388 实体文件/284,454,152 B），不会更大也不会更小。（解包出的
+p06 sysroot 另带 1 个非 `.so` 字体 `system/fonts/HarmonyOS_Sans.ttf`，
+不属于 ACE 闭包。）§13.1.5 末尾的 440 文件/284.5 MB 是 `extract_sysroot.py
+closure` 的另一计数口径：它会把链接器用的符号链接别名和实体文件一起计入
+（`closure()` 的注释即如此），所以是 440 条条目 = 388 个 `.so` 实体文件 +
+52 个符号链接别名，两种口径不矛盾。
 
 #### 13.1.5 `libace_compatible` 在主 sysroot 的补集现实性
 
@@ -1969,19 +2014,22 @@ Emulator [-start <name> [-instancePath <path> -imageRoot <path> -bootMode <mode>
 `isRunning=false` 取自 `-list -details` 的 JSON 字段（上面精简输出里写作
 `running false`；原始键名是 `isRunning`），不是来自实例目录里的 ini。
 
-**能否起来（未验证，给证据边界）**：
+**能否起来（2026-12-24 已验证：窗口 + llvmpipe 可以，headless 不行；见 §13.6）**：
 
 - 工具本身在 WSL2 可运行（`-version`/`-list`/`-help` 均 exit 0）。
 - CPU 虚拟化可用：`/dev/kvm` 存在，用户在 `kvm` 组。
-- 显示：WSLg `DISPLAY=:0`、`WAYLAND_DISPLAY=wayland-0`；`-noWindow` 不需要 GUI。
-- **GPU 路径未证**：host 无 Vulkan ICD、无 `/dev/dri`；emulator 动态依赖
-  `libEGL.so.1`/`libgbm.so.1`/`libvulkan.so.1`/`libglfw.so.3`，WSLg 只有
-  `/dev/dxg` + Mesa（d3d12/llvmpipe）。guest 侧 `libdgles`/`libzvulkan` 需要
-  emulator 提供的 `/dev/teleport_express`，而 host 侧 express-gpu 是否能
-  在“无 Vulkan ICD”的 WSL2 上初始化，**本阶段没有证据**。
-- 按硬约束**没有启动 VM**（4 GiB 内存、长时重型进程）；因此“能起来”标记为
-  **未验证**，不是“可行”。下一步是一次带超时的 `-start … -noWindow` +
-  `-instance … -screenshot` 短验证（见 §13.3 的建议顺序）。
+- 显示：WSLg `DISPLAY=:0`、`WAYLAND_DISPLAY=wayland-0`。窗口路径实测可启动
+  （`./start.sh`，guest 约 60 s 打印 `Guest OS Boot Completed`）；`-noWindow`
+  路径实测**失败**（surfaceless EGL 选不到 config，guest foundation 崩溃 +
+  kernel panic，详见 §13.6 与 `tools/emulator/evidence/environment/`）。
+- GPU 路径：host 无系统 Vulkan ICD（`/usr/share/vulkan/icd.d` 等目录不存在），
+  但 `/opt/android-sdk/emulator/lib64/vulkan/` 下有 3 个 `*_icd.json`（见
+  §13.1.3 的更正）；关键不是 ICD 有无，而是镜像里的 musl 进程加载不了 host
+  的 glibc GL（同 §13.1.3）。可行路径是让 host GL 走 Mesa 软件光栅：
+  `LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
+  GALLIUM_DRIVER=llvmpipe`，emulator 的 express-gpu 以 llvmpipe 初始化后，
+  guest 的 `libdgles` 经 `/dev/teleport_express` 可达。
+- 已按“实例副本优先”跑过完整一轮（原实例未改动），结果、证据与 sha 见 §13.6。
 
 与 myapksim 目标的关系：O4 是**换环境真跑**——真实 HarmonyOS 7.0.0.130
 完整栈在模拟器里跑真实 HAP，能给出真像素/真 UITree；但它不是 hapsim 进程内
@@ -1995,11 +2043,11 @@ Emulator [-start <name> [-instancePath <path> -imageRoot <path> -bootMode <mode>
 
 | # | 路线 | 依赖闭包/体积 | 本机能否跑（证据） | 工程量 | 硬门禁/p06 | fail-closed | 退路 |
 |---|---|---|---:|---|---|---|---|
-| O1 | 全真实：p06 + 真 render_service + 软件 GPU | ACE 全镜像闭包 440 文件/284.5 MB（p06 已有 387 `.so`/269.97 MiB）+ RS 222 文件/97.9 MB + 服务/合成 | **不可行**：无软件 GPU；dgles 只连 teleport；p06 无 RS 服务 | 12–24 周（且须先有软件 GLES） | 破坏（p06 硬依赖） | 弱 | O2/O4 |
-| O2 | 真 ACE + 假 RS（本地渲染面） | ACE 全镜像闭包 440 文件/284.5 MB（p06 已有 387 `.so`/269.97 MiB）+ 真 libwm 全镜像闭包 268 文件/126.1 MB（§10.2 的 216 so/111.7 MiB 是 p06 内口径）或窗口头对齐；**仍缺 GLES** | **未证**：SA10 拦截点实测存在；EGL 14 个 import 未解；窗口 ABI 已 SIGSEGV | 15–30+ 周 | 破坏（p06 硬依赖） | 中（我方假 RS 可类型化；ACE 侧静默 null/崩溃） | O4/O5 |
-| O3 | 真 ACE + 本地 WMS + 真 RS | O2 + WMS（镜像缺，须自建）+ composer/GPU | **不可行**：WMS 全分区缺失 + GPU 缺失 | 30–60+ 周 | 破坏（p06 硬依赖） | 弱 | O2/O4 |
-| O4 | 换环境：本机模拟器跑真实 HAP | 产品零新增；用已装 emulator + images + hdc | **工具可跑，VM 启动未验证**；GPU host 路径未证 | 0.5–1 周（验证）；若 host GPU 阻塞 1–3 周迁移 | 不破坏（产品不变） | N/A（外部 oracle） | O5/O2 |
-| O5 | 真机录制 + 本机确定性回放 | 录制 fixture（体积待测）；回放复用 `native/framesink` | 回放可行（p06 spike 已证）；录制依赖 O4 | 2–6 周 | 保持（主 sysroot；无 p06 运行时依赖） | 强（确定性 + 类型化） | O4/O2 |
+| O1 | 全真实：p06 + 真 render_service + 软件 GPU | ACE 全镜像闭包 440 文件/284.5 MB（p06 已有 388 实体文件/271.28 MiB（387 `.so` + musl loader））+ RS 222 文件/97.9 MB + 服务/合成 | **不可行**：无可达的软件 GLES（host 软 ICD 在 `/opt/android-sdk`，但镜像 musl 进程加载不了 host glibc GL；dgles 只连 teleport）；p06 无 RS 服务 | 12–24 周（且须先有可用的软件 GLES） | 破坏（p06 硬依赖） | 弱 | O2/O4 |
+| O2 | 真 ACE + 假 RS（本地渲染面） | ACE 全镜像闭包 440 文件/284.5 MB（p06 已有 388 实体文件/271.28 MiB（387 `.so` + musl loader））+ 真 libwm 闭包 268 常规文件/126.1 MB（与 §10.2 同一批文件，只差文件数口径；§10.2 的 111.7 MiB 本批未复现）或窗口头对齐；**仍缺 GLES** | **未证**：SA10 拦截点实测存在；EGL 14 个 import 未解；窗口 ABI 已 SIGSEGV | 15–30+ 周 | 破坏（p06 硬依赖） | 中（我方假 RS 可类型化；ACE 侧静默 null/崩溃） | O4/O5 |
+| O3 | 真 ACE + 本地 WMS + 真 RS | O2 + WMS（镜像缺，须自建）+ composer/GPU | **不可行**：WMS 全分区缺失 + 无可达软件 GLES | 30–60+ 周 | 破坏（p06 硬依赖） | 弱 | O2/O4 |
+| O4 | 换环境：本机模拟器跑真实 HAP | 产品零新增；用已装 emulator + images + hdc | **已验证（2026-12-24）**：窗口 + llvmpipe 启动 ~60 s，安装/启动/截图/UITree 全通；headless 路径失败（§13.6） | 0.5–1 周（验证） | 不破坏（产品不变） | N/A（外部 oracle） | O5/O2 |
+| O5 | 真机录制 + 本机确定性回放 | 录制 fixture（体积待测）；回放复用 `native/framesink` | 回放可行（p06 spike 已证）；录制依赖 O4 | 3–6 周 | 保持（主 sysroot；无 p06 运行时依赖） | 强（确定性 + 类型化） | O4/O2 |
 
 #### O1 全真实（p06 + 真 render_service + 软件 GPU）
 
@@ -2014,7 +2062,7 @@ Emulator [-start <name> [-instancePath <path> -imageRoot <path> -bootMode <mode>
   `libzvulkan.z.so`（Null Vulkan Driver/express）。host Mesa 是 glibc
   用户态，不能注入 musl OHOS 进程。**要“软件 GPU”，等于新写一个
   EGL/GLES 后端**——这本身就是 O2/独立工程，不是 O1 的免费项。
-- **本机**：不可行（无 GPU 证据；且 p06 缺 RS 服务端）。
+- **本机**：不可行（无可达软件 GLES；且 p06 缺 RS 服务端）。
 - **工程量**：在“已有一个软件 GLES”前提下 ≥12–24 周（§11.5 的 A 9–18 周
   + 服务/合成/HDI 3–6 周）；现实是**没有该前提**，所以标记为“阻塞，不可估”。
 - **门禁/口径**：必须让 P3/P5-D0/D1 接受 p06，破坏“硬门禁只在主 sysroot”；
@@ -2038,8 +2086,10 @@ Emulator [-start <name> [-instancePath <path> -imageRoot <path> -bootMode <mode>
      `libEGL_impl.so`，p06 没有该实现，镜像唯一实现是 teleport-only 的
      `libdgles`。假 RS 不会消掉这条依赖，**未证明**有绕开 EGL 的首帧路径。
   2. **窗口**：D2 本地 `Window` 传给镜像 ACE 已实测 SIGSEGV（slot 108 vs 88）；
-     要么加载真实 `libwm`（全镜像闭包 268 文件/126.1 MB；§10.2 的
-     216-lib/111.7 MiB 是 p06 内解析口径），要么把窗口头固定到
+     要么加载真实 `libwm`（closure 的 268 条**全是常规文件**，合计
+     126,079,465 B = 120.24 MiB = 126.1 MB；与 §10.2 是同一批文件，只差
+     文件数口径（216）；§10.2 的 111.7 MiB 本批未复现，保留在 §10.2、本批
+     不回归），要么把窗口头固定到
      7.0.0.130 并扩本地库到 ACE 需要的 24 个符号。
   3. **页面运行时**：镜像 ACE 面向 static ArkTS/etsstdlib，与 D0 的 1.1
      JSNApi + 手写 facade 不是一条链；要用真实页面还得先解决页面输入。
@@ -2101,13 +2151,13 @@ Emulator [-start <name> [-instancePath <path> -imageRoot <path> -bootMode <mode>
   `native/framesink`，**运行时不依赖 p06**；若回放改用 p06 Skia，则重新
   引入 p06，不建议。
 - **本机能否跑**：回放可行（p06 spike 已证 CPU 路径）；录制依赖 O4 启动。
-- **工程量**：2–6 周（录制管线 1–2 周、命令流/像素 fixture 格式 1–2 周、
+- **工程量**：3–6 周（录制管线 1–2 周、命令流/像素 fixture 格式 1–2 周、
   回放与类型化失败 1–2 周）。
 - **门禁/口径**：保持主 sysroot；fixture 作为测试资产入库（需 owner 认可
   provenance/许可/确定性）；`appStarted=false` 不变。
 - **fail-closed**：强（fixture 校验 + 现有 sink 的类型化失败）。
 - **退路**：O4（直接看）/ O2。
-- **owner 能看懂的代价**：本机可落地（录制需 O4）；2–6 周；不是桩（录制时
+- **owner 能看懂的代价**：本机可落地（录制需 O4）；3–6 周；不是桩（录制时
   是真 ACE）；验收能看到**真 ACE 布局/像素的确定性回放**，但“真”发生在
   录制时，不是 hapsim 运行时。
 
@@ -2118,14 +2168,16 @@ fail-closed 优先 > 偏差可文档化 > 工程量**。
 
 1. **O4（首选，若 owner 接受“外部环境出真像素”）**——唯一不碰产品门禁、
    不引入 p06、工程量最小（0.5–1 周验证）且能给出真 ACE 像素/UITree 的路
-   线；缺点是“真”不在 hapsim 进程内。核心未验证项是 host GPU 路径。
+   线；缺点是“真”不在 hapsim 进程内。host GPU 路径已在 2026-12-24 验证
+   （窗口 + llvmpipe；headless 失败），见 §13.6。
 2. **O5（次选，若 owner 要“真 ACE 证据 + hapsim 确定性”）**——录制一次
-   真 ACE，回放留在主 sysroot；门禁与 fail-closed 都最好，工程量 2–6 周；
+   真 ACE，回放留在主 sysroot；门禁与 fail-closed 都最好，工程量 3–6 周；
    缺点同样是“真”发生在录制时，且 fixture 的 provenance/许可需要 owner 定。
 3. **O2（唯一进程内真 ACE 路线，但违反当前口径）**——SA 10 拦截点实测存在，
    但 p06 硬依赖 + EGL/GLES 未解 + 窗口 ABI 已崩 + 页面运行时未通；
    15–30+ 周且失败面大。只有 owner 明确愿意改“p06 不入硬门禁”的口径才考虑。
-4. **O1（不可行）**——没有软件 GPU；p06 还缺 RS 服务端。比 O2 更差。
+4. **O1（不可行）**——无可达的软件 GLES（见 §13.1.3）；p06 还缺 RS 服务端。
+   比 O2 更差。
 5. **O3（不可行）**——O1 + WMS 缺失；两个硬阻塞。
 
 **需要 owner 拍板的核心问题（4 条）**：
@@ -2164,10 +2216,35 @@ file /tmp/p5d4/img/system/bin/render_service
 readelf -d /tmp/p5d4/img/system/bin/render_service | grep NEEDED
 python3 -I tools/image/extract_sysroot.py closure --images "$IMG" --root /system/bin/render_service | tail -1
 
-# 3) 本机 GPU
+# 3) 本机 GPU 与 musl 加载能力
 ls -l /dev/dri /dev/kgsl* /dev/nvidia* /dev/dxg
+find /opt -name '*_icd.json' 2>/dev/null
 command -v vulkaninfo eglinfo glxinfo
 ls /usr/lib/x86_64-linux-gnu/dri/ | grep -E 'swrast|d3d12'
+
+# 3b) 用镜像同款 musl loader 试加载 host GL/Vulkan（复现 §13.1.3 的更正）
+SYSROOT=$PWD/.work/sysroot
+cat > /tmp/p5d4/musl_probe.c <<'EOF'
+#include <dlfcn.h>
+#include <stdio.h>
+int main(int argc, char **argv) {
+  for (int i = 1; i < argc; i++) {
+    void *h = dlopen(argv[i], RTLD_NOW);
+    if (h) { printf("LOADED %s\n", argv[i]); }
+    else   { printf("FAIL %s: %s\n", argv[i], dlerror()); }
+  }
+  return 0;
+}
+EOF
+CC=/opt/command-line-tools/sdk/default/openharmony/native/llvm/bin/x86_64-unknown-linux-ohos-clang
+$CC -O2 -Wall -Wl,--dynamic-linker=$SYSROOT/system/lib/ld-musl-x86_64.so.1 \
+  /tmp/p5d4/musl_probe.c -o /tmp/p5d4/musl_probe -ldl
+V=/opt/android-sdk/emulator/lib64/vulkan; L=/usr/lib/x86_64-linux-gnu
+LD_LIBRARY_PATH=$SYSROOT/system/lib:$SYSROOT/system/lib64:$V:$L /tmp/p5d4/musl_probe \
+  $V/libvulkan.so.1 $L/libEGL.so.1 $L/libGL.so.1 \
+  $V/libvk_swiftshader.so $V/libvulkan_lvp.so
+# 期望：libvulkan.so.1 LOADED；其余 FAIL（__vfprintf_chk / initial-exec TLS /
+# __mbrlen / __isnan）。这就是“镜像 musl 进程加载不了 host glibc GL”。
 
 # 4) p06 图形闭包
 find "$P06" -name '*.so' | wc -l
@@ -2199,24 +2276,187 @@ nm -D -u "$ace" | grep -c 'NSt3__h'; nm -D -u "$ace" | grep -c 'NSt3__n1'
 readelf -d "$ace" | grep -i soname; nm -D -u "$ace" | grep -c '@1.0'
 cat native/wm/shadow/__config_site | grep ABI_NAMESPACE
 
-# 8) 模拟器（只做轻量命令；不启动 VM）
+# 8) 模拟器（O4 批次已实际启动；以下命令由 tools/emulator/*.sh 封装）
 file /opt/command-line-tools/emulator/Emulator
-QT_QPA_PLATFORM=offscreen /opt/command-line-tools/bin/Emulator -version
-QT_QPA_PLATFORM=offscreen /opt/command-line-tools/bin/Emulator -list -details
+/opt/command-line-tools/bin/Emulator -version
+/opt/command-line-tools/bin/Emulator -list -details
 ls -l /dev/kvm; id
 /opt/command-line-tools/sdk/default/openharmony/toolchains/hdc -v
-
-# 如果 owner 批准一次短验证（不在本次执行）：
-# timeout -k 5 180 /opt/command-line-tools/bin/Emulator -start phone7 -noWindow
-# timeout -k 5 60  /opt/command-line-tools/bin/Emulator -instance phone7 -screenshot -screenshotPath /tmp/p5d4/shot.png
-# /opt/command-line-tools/bin/Emulator -stop phone7
+cd tools/emulator
+./start.sh                       # 窗口 + llvmpipe，约 60 s 起来
+./install.sh app/dist/entry-default-signed.hap
+./launch.sh
+./collect.sh --out /tmp/o4/final-initial --state initial
+./click.sh o4_button             # 用 UITree bounds 的中心点击，不写死坐标
+./collect.sh --out /tmp/o4/final-clicked --state clicked
+./stop.sh
+# 完整结果、sha 与失败对照见 §13.6；脚本均 set -euo pipefail、无静默回退、
+# 不会被 run-all 门禁调用。
 ```
 
 ### 13.5 边界（本次不做什么）
 
+- 本节 13.1–13.4 的**可行性批次（2026-12-23）**不启动模拟器 VM，模拟器结论
+  当时标注“未验证”。**O4 验证批次（2026-12-24）**已在“实例副本优先”的前提下
+  实际启动、安装、点击、截图、停 VM，结果见 §13.6；不改动用户原实例。
 - 不改产品代码/门禁/依赖/契约，不改 DESIGN；不安装系统包，不构建任何
   native 产物入库。
-- 不启动长时间重型进程（未启动模拟器 VM）；模拟器结论标注“未验证”。
 - 不在没有 GPU 证据时声称 O1/O3 可行（§13.1.3 是负证据）。
 - 不冻结任何 D4 契约；本节的“推荐”只是排序与拍板问题，不是裁决。
 - `appStarted=false`、D0–D2 契约、`run-all` 的 `203 = 181 + 22` 均不变。
+
+### 13.6 O4 验证结果（2026-12-24）
+
+**结论**：O4 在本机（WSL2 + KVM + WSLg）**真跑成功**。真实 HarmonyOS
+7.0.0.130/API 26 x86_64 模拟器里安装并启动了本次构建的真实 ArkTS HAP，
+应用真实渲染出窗口，`snapshot_display` 抓到 1256×2760 PNG，`uitest
+dumpLayout` 抓到真实 UITree，点击按钮后计数/按钮/末次动作三处文本都改变，
+hilog 有应用自己的 `HAPSIM-O4-*` 行。**headless（`-noWindow`）在本机不可行**，
+可行路径是窗口 + 强制 Mesa llvmpipe。`appStarted=false`、D0/D1/D2 契约与
+`run-all` 的 `203 = 181 + 22` 均未改动。
+
+**环境与版本**（完整清单与 sha 见 `tools/emulator/evidence/environment/`）：
+
+```text
+host        WSL2 Linux 6.6.87.2, 20 CPU/15 GiB, /dev/kvm + kvm 组,
+            WSLg DISPLAY=:0 / WAYLAND_DISPLAY=wayland-0, 无 /dev/dri
+emulator    HarmonyOS Emulator 26.0.1.200
+            /opt/command-line-tools/emulator/Emulator
+            sha256 ab78e1f7…99dc750, 137,816,248 B
+instance    phone7, HarmonyOS 7.0.0(26.0.1), software 7.0.0.130,
+            api 26.0.1, x86_64, 4 vCPU / 4 GiB / 1256×2760
+base image  ~/Library/Huawei/Sdk/system-image/HarmonyOS-7.0.1/phone_all_x86/
+            system.img 3,670,016,000 B sha256 93188e74…81b363
+            vendor.img 209,715,200 B sha256 af77c45b…018e64
+            sys_prod.img 838,860,800 B sha256 5be1f092…ed53ab
+            ramdisk.img 2,756,294 B sha256 5fde3e04…c705057
+            bzImage 10,248,256 B sha256 afc278b6…14ceb3
+guest       Linux 5.10.210 #1 SMP x86_64 Toybox
+            product emulator 7.0.0.130(SP8DEVC00E999R4P11)
+            UDID 454D5504…00000000
+hdc         Ver 3.2.0f, target 127.0.0.1:5555 (exactly one)
+toolchain   hvigorw 6.26.22, ohpm 26.0.1.220, bundled node v24.14.1,
+            SDK 26.0.1.130 (API 26 Release)
+signing     OpenHarmony.p12 (debug), OpenHarmonyProfileDebug.pem,
+            hap-sign-tool.jar; debug profile pins the guest UDID
+```
+
+**跑法**：实例先复制到 `/tmp/o4/deployed/phone7` 并把 `config.ini` 的
+`instancePath` 指向副本；原实例
+`~/.Huawei/Emulator/deployed/phone7` 的 qcow2/config sha 在运行前记录
+（`evidence/environment/hashes.txt`），未被改动。
+
+```bash
+cd tools/emulator
+./start.sh                      # 默认 LIBGL_ALWAYS_SOFTWARE=1
+                                # MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
+                                # GALLIUM_DRIVER=llvmpipe
+./install.sh app/dist/entry-default-signed.hap
+./launch.sh
+./collect.sh --out /tmp/o4/final-initial --state initial
+./click.sh o4_button
+./collect.sh --out /tmp/o4/final-clicked --state clicked
+./stop.sh
+```
+
+**时间**（墙钟）：Emulator.log 首行 `2026-12-24 00:33:07.045` → `Guest OS
+Boot Completed` `2026-12-24 00:34:05.922` = **58.9 s**（`start.sh` 以 2 s 轮询
+报 `boot_seconds=60`）。VM 起来后一次完整 cycle（force-stop → launch →
+initial collect → click → clicked collect）实测 **11.4 s**；其中 launch 后
+UI 就绪约 2 s、click 后等待 2 s。安装本 HAP 本身约 1 s 级。`stop.sh`
+实测 **1.0 s** 干净停机（`Emulator -stop rc=0`，之后 `hdc list targets`
+为 `[Empty]`）。
+
+**GPU 路径证据**（guest `Log/qemu.log`）：
+
+```text
+egl_window_linux.c(egl_init:226)  EGL initialized with provided display: 1.5
+express_gpu_render.c(static_value_prepare:648)  gl vendor:Mesa
+express_gpu_render.c(static_value_prepare:675)
+  gl version:OpenGL ES 3.0 (4.5 (Core Profile) Mesa 23.2.1-1ubuntu3.1~22.04.4)
+express_gpu_render.c(static_value_prepare:685)
+  gl renderer:llvmpipe (LLVM 15.0.7, 256 bits)
+```
+
+guest `libdgles` 经 emulator 的 express-gpu（`/dev/teleport_express`）到达
+host 的 llvmpipe。host 的 Vulkan ICD 情况与 musl 加载失败见 §13.1.3 的更正；
+那些 ICD 存在与否不是本路径的阻塞点，软件 GLES 才是。
+
+**产物与 sha**（入库：`tools/emulator/evidence/`）：
+
+```text
+app/dist/entry-default-signed.hap   61,828 B
+  sha256 165b2d33a86d21c495d9fc7ae70e087f01440ac5f91fb9ea5afc5732018d282c
+app/dist/entry-default-unsigned.hap 24,910 B（构建中间物）
+app/dist/build.log                  构建日志
+app/                                真实 ArkTS 源码 + build.sh（可重建）
+har 依赖                            无（oh-package.json5 无 dependencies）
+
+evidence/initial/                  初始态（count=0）
+  uitree.json          5,740 B  sha256 0d735d57…27061cd
+  uitree-canon.txt              sha256 9965c156…0e131782
+  screenshot.png     153,621 B  sha256 7896c524…90d91f5
+  hilog.txt                     sha256 66d5ef6b…1dad785
+  pixel-check.txt               sha256 f5d0a15c…c6c60a1
+  pixel-diff-run1-vs-run2.txt / pixel-diff-run1-vs-run3.txt
+evidence/clicked/                  点击后（count=1）
+  uitree.json          5,742 B  sha256 8d26e5e7…18e5ff4
+  uitree-canon.txt              sha256 93b99141…c0e22d
+  screenshot.png     152,468 B  sha256 64104b77…13bc7d31
+  hilog.txt                     sha256 bba7b240…34d48a1
+  pixel-check.txt               sha256 f5d0a15c…c6c60a1
+evidence/environment/              versions / hashes / boot-success /
+                                   headless-failure / d3d12-failure /
+                                   successful-run/{Emulator,qemu,start}.log
+```
+
+UITree 关键内容（`--canon` 的稳定投影 `id|type|text`）：
+
+```text
+初始：o4_count|Text|HAPSIM-O4-COUNT: 0
+      o4_button|Button|TAP ME (0)
+      o4_last|Text|HAPSIM-O4-LAST: none
+点击：o4_count|Text|HAPSIM-O4-COUNT: 1
+      o4_button|Button|TAP ME (1)
+      o4_last|Text|HAPSIM-O4-LAST: tap-1
+```
+
+hilog 片段（应用 DOMAIN 0xF001 TAG HAPSIM_O4）：`HAPSIM-O4-ABILITY-CREATE`、
+`WINDOW-STAGE-CREATE`、`CONTENT-LOADED pages/Index`、`HAPSIM-O4-TAP count=1`。
+
+**复现性**：跑了 3 轮（run1/run2/run3；run3 由本批脚本重新 force-stop +
+relaunch + `click.sh` 驱动）。三轮的 `uitree-canon.txt` **逐字节相同**
+（初始 `9965c156…`、点击 `93b99141…`）。**原始 `uitree.json` 不能按字节比**：
+`hostWindowId`/`hashcode`/`hierarchy` 每次启动递增（如 ROOT28 → ROOT29），
+其余字段一致；所以断言落在 `id|type|text` 投影上。截图比较用纯 Python
+PNG 解码器：排除状态栏时钟区域后，三轮同态截图 **0 像素差**（容差 2）；
+整图差异只剩时钟 bbox，run1-vs-run2 为 `171,49-230,89`，run1-vs-run3 为
+`201,49-230,88`（分钟位变化），方法与输出在 `pixel-diff-*.txt`。像素断言
+还确认色块采样 `#FF3366`、背景 `#F2F4F8`（容差 2）。
+
+**失败对照（同一台机，为什么不是别的路）**：
+
+```text
+headless -noWindow   rc=5, 120 s 内无 Boot Completed。
+  qemu.log: no GBM device available; surfaceless EGL initialized: 1.5;
+            Failed to choose EGL config: 0x3000
+  kernel.log: foundation 崩 → sysrq → Kernel panic
+  另一次变体 Emulator CLI 自身 Segfault（core dumped）。
+  → evidence/environment/headless-failure.txt, /tmp/o4/headless-evidence/
+默认 D3D12（不强制 llvmpipe）
+  qemu.log: gl renderer:D3D12 (Intel UHD Graphics 770);
+            eglCreateContext failed: EGL_BAD_MATCH（反复）
+  kernel.log: foundation 崩 → sysrq → Kernel panic
+  → evidence/environment/d3d12-failure.txt, /tmp/o4/phone7/Log.d3d12/
+release 签名 HAP
+  hdc install 拒绝：“Release bundle cannot be installed”，code 9568402。
+  → 改用 debug 构建 + debug profile（device-ids 钉 guest UDID）。
+host 软件 Vulkan/GL（musl 进程）
+  libvulkan.so.1 LOADED；libEGL.so.1/libGL.so.1/libvk_swiftshader.so/
+  libvulkan_lvp.so 均因 glibc 符号/TLS 失败（§13.1.3）。
+```
+
+**边界与不做**：本批只验证，不改产品代码、门禁、契约或 DESIGN；不装系统包；
+脚本不被 `run-all` 调用；失败一律显式 rc，无静默回退。角色分工、未来
+“hapsim 调 emulator”的最小接口草案、安全/许可/来源与 fixture 政策见
+`docs/O4-EMULATOR.md`。

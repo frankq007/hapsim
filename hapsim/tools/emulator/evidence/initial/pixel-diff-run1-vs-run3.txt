@@ -1,0 +1,28 @@
+Run 3 (2026-12-24), after a force-stop + relaunch reset and a script-driven
+click (tools/emulator/click.sh), compared with the committed run-1 evidence.
+
+initial:
+$ python3 -I png_sample.py evidence/initial/screenshot.png \
+    --diff /tmp/o4/final-initial/screenshot.png \
+    --diff-region 0,400,1256,2760 --tolerance 2 --max-diff-pixels 0
+diff ... region=(0,400)-(1256,2760) pixels=0 maxdelta=0 bbox=None
+# full image also differs only in the status-bar clock:
+$ python3 -I png_sample.py evidence/initial/screenshot.png \
+    --diff /tmp/o4/final-initial/screenshot.png --tolerance 2
+diff ... region=(0,0)-(1256,2760) pixels=744 maxdelta=204 bbox=201,49-230,88
+
+clicked:
+$ python3 -I png_sample.py evidence/clicked/screenshot.png \
+    --diff /tmp/o4/final-clicked/screenshot.png \
+    --diff-region 0,400,1256,2760 --tolerance 2 --max-diff-pixels 0
+diff ... region=(0,400)-(1256,2760) pixels=0 maxdelta=0 bbox=None
+
+run 2 vs run 3 (both states, same region and tolerance):
+  initial  pixels=0 maxdelta=0 bbox=None
+  clicked  pixels=0 maxdelta=0 bbox=None
+
+Canonical UITree is byte-identical across all three runs in both states:
+  initial 0d735d5770b98d692314c1ccfdec16b9ce47f34ffdf52c5be308acb9c27061cd
+  clicked 8d26e5e7a9c628750731996bcd0f7925e13b1aadc5a9a7ce26ba5303c18e5ff4
+The run-3 screenshots themselves differ in the clock only, so the committed
+run-1 PNGs are kept.

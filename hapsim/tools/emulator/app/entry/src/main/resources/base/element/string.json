@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "P5-D4-O4 validation entry module"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "P5-D4-O4 validation ability"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Hapsim O4 Demo"
+    }
+  ]
+}

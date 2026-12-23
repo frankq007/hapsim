@@ -1,0 +1,39 @@
+P5-D4-O4 environment: successful run (2026-12-24)
+
+Host: WSL2 (Linux 6.6.87.2-microsoft-standard-WSL2), 20 CPUs, 15 GiB RAM,
+/dev/kvm present, user in the kvm group, WSLg DISPLAY=:0 / WAYLAND_DISPLAY=wayland-0.
+No /dev/dri; /dev/dxg present; Mesa 23.2.1 (llvmpipe/d3d12).
+
+Instance: phone7, image HarmonyOS 7.0.0.130 / API 26 / x86_64.
+The deployed instance was copied to /tmp/o4/deployed/phone7 and its config.ini
+instancePath was retargeted; the original ~/.Huawei/Emulator/deployed/phone7 was
+not modified (all its qcow2/config SHA-256s are in hashes.txt, recorded before
+the run).
+
+Command (from hapsim/tools/emulator):
+  ./start.sh --reset
+which expands to:
+  LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=llvmpipe GALLIUM_DRIVER=llvmpipe \
+  timeout -k 10 14400 /opt/command-line-tools/bin/Emulator \
+    -start phone7 -instancePath /tmp/o4/deployed \
+    -imageRoot /home/frankq/Library/Huawei/Sdk
+
+Timing (wall clock):
+  first Emulator.log line : 2026-12-24 00:33:07.045
+  Guest OS Boot Completed : 2026-12-24 00:34:05.922  (58.9 s)
+  start.sh reported       : boot_seconds=60 (2 s poll granularity)
+
+hdc: 127.0.0.1:5555 (exactly one target)
+Guest kernel: Linux 5.10.210 #1 SMP Mon Nov 16 16:33:00 CST 2026 x86_64 Toybox
+Guest product: emulator 7.0.0.130(SP8DEVC00E999R4P11)
+Guest UDID: 454D5504C4E5805838360776889C1EEB84CA9A122531F7061931D00000000000
+
+GPU path evidence (guest Log/qemu.log):
+  2026-12-24 00:33:36.688 I [egl_window_linux.c(egl_init:226)] EGL initialized with provided display: 1.5
+  2026-12-24 00:33:36.695 I [express_gpu_render.c(static_value_prepare:648)] gl vendor:Mesa
+  2026-12-24 00:33:36.695 I [express_gpu_render.c(static_value_prepare:675)] gl version:OpenGL ES 3.0 (4.5 (Core Profile) Mesa 23.2.1-1ubuntu3.1~22.04.4)
+  2026-12-24 00:33:36.695 I [express_gpu_render.c(static_value_prepare:685)] gl renderer:llvmpipe (LLVM 15.0.7, 256 bits)
+
+The emulator host GL is Mesa llvmpipe on WSLg. The guest's own libdgles reaches
+the host through the emulator's express_gpu device (guest kernel log shows
+express_gpu/express_hotplug activity). Full logs: successful-run/.

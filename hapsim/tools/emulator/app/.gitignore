@@ -1,0 +1,12 @@
+# hvigor / build outputs (recreated by build.sh)
+.hvigor/
+**/.hvigor/
+entry/build/
+**/oh_modules/
+local.properties
+
+# generated signing intermediates (public certs/profile; build.sh recreates)
+dist/sign/
+dist/entry-default-unsigned.hap
+
+# Keep the signed HAP, its sha256 and build.log as the reproducible artifact.

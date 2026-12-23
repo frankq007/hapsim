@@ -1,0 +1,7 @@
+image: 1256x2760 channels=4
+sample swatch (628,885) = #FF3366
+sample bg (96,885) = #F2F4F8
+rect swatchmean mean = #FF3467 pixels=4500
+OK swatch: got #FF3366 want #FF3366 maxdelta=0 tol=2
+OK bg: got #F2F4F8 want #F2F4F8 maxdelta=0 tol=2
+OK swatchmean: got #FF3467 want #FF3366 maxdelta=1 tol=2

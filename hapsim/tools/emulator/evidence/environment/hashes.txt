@@ -1,0 +1,33 @@
+== sha256: base images
+93188e74c1078396c2821ae67c98f0a0e625d8f04862f59ca6cca62d1381b363  /home/frankq/Library/Huawei/Sdk/system-image/HarmonyOS-7.0.1/phone_all_x86/system.img
+af77c45b50d39f1307da2b9760f707291153a30d7ce450c9a4a8cd4c27018e64  /home/frankq/Library/Huawei/Sdk/system-image/HarmonyOS-7.0.1/phone_all_x86/vendor.img
+5be1f09211533d1f735da5f725b0daea7e4c07699055ad84bf219fb270ed53ab  /home/frankq/Library/Huawei/Sdk/system-image/HarmonyOS-7.0.1/phone_all_x86/sys_prod.img
+5fde3e04c3a43a7845654123df80ecfb0a262d6914ea07e260297fba3c705057  /home/frankq/Library/Huawei/Sdk/system-image/HarmonyOS-7.0.1/phone_all_x86/ramdisk.img
+afc278b6265de3c576d3efed95c62da650e3bc5862c6b76d9e7af563f314ceb3  /home/frankq/Library/Huawei/Sdk/system-image/HarmonyOS-7.0.1/phone_all_x86/bzImage
+
+== sha256: deployed instance (original, untouched)
+d31ec91fb6763f2e47146866a194a21c007425cc2fc63b1121e64765bcab8785  /home/frankq/.Huawei/Emulator/deployed/phone7/cache.img.qcow2
+7ce92673eb46475a4e8d30ac1e1d94a03f398a9572ecffd2ba8ab1e64ae9694d  /home/frankq/.Huawei/Emulator/deployed/phone7/sys_prod.img.qcow2
+fcb1a18323aacc001c2159040af3ea7f8ebfeb7f95779db0c6e3c14cc7499489  /home/frankq/.Huawei/Emulator/deployed/phone7/system.img.qcow2
+f79b13f2682a2b073b225be22f20492d27e35d4975fa38b7facd872fcf189d98  /home/frankq/.Huawei/Emulator/deployed/phone7/userdata.img.qcow2
+51dd1106739b0e6235a754cd9a5d0519a96be8ef071ebdf105228108beafb6dd  /home/frankq/.Huawei/Emulator/deployed/phone7/userdata.tmp.img.qcow2
+e61047d0f8e4550f3bb32116c20b8c524fe097abc18f8bf1e31d1c173d60775e  /home/frankq/.Huawei/Emulator/deployed/phone7/vendor.img.qcow2
+8fe8325c9ff228b6aee7fc89a71ded2a24a09a65cf27aa9497023e29663c7166  /home/frankq/.Huawei/Emulator/deployed/phone7/cache.img
+239f3c87a08e4481a979c8b475662fc9e460d0fcfbd37f904ff4408f1fa562b5  /home/frankq/.Huawei/Emulator/deployed/phone7/config.ini
+a77b2ce2355cb0837d94d34560172932e0052a61d6e4debfbd9235c77fe418a6  /home/frankq/.Huawei/Emulator/deployed/phone7/hardware-qemu.ini
+e2f869404b7cb39f0800b222155a9d6e7e0fb6723f85a75dc3ee2168335cdaa8  /home/frankq/.Huawei/Emulator/deployed/phone7/huawei-settings.cfg
+
+== sha256: tools and signing material
+ab78e1f785e34a9444294aa12ac6dbc2912933ddf34f9ee43e4647b2399dc750  /opt/command-line-tools/emulator/Emulator
+d8e510bb6d1f17731513d716f69dcc17f12b1d4b7b1e1c2a038dcf2e070318f9  /opt/command-line-tools/sdk/default/openharmony/toolchains/hdc
+7a5efc3ea9245596d157f6ccbbdc5b8ae7cd714e7086c3c1645986c9d495d071  /opt/command-line-tools/sdk/default/openharmony/toolchains/lib/OpenHarmony.p12
+a7232bdad96a24bf8c5ac3460cd8163b4af605e38ce8a14d9381572ce1ea0344  /opt/command-line-tools/sdk/default/openharmony/toolchains/lib/OpenHarmonyProfileDebug.pem
+ba6db1f9b9a254391bc4dedeacbeb599a95475777e6bdd79d752f4d6f1bb0353  /opt/command-line-tools/sdk/default/openharmony/toolchains/lib/hap-sign-tool.jar
+
+== sizes
+3670016000 /home/frankq/Library/Huawei/Sdk/system-image/HarmonyOS-7.0.1/phone_all_x86/system.img
+209715200 /home/frankq/Library/Huawei/Sdk/system-image/HarmonyOS-7.0.1/phone_all_x86/vendor.img
+838860800 /home/frankq/Library/Huawei/Sdk/system-image/HarmonyOS-7.0.1/phone_all_x86/sys_prod.img
+2756294 /home/frankq/Library/Huawei/Sdk/system-image/HarmonyOS-7.0.1/phone_all_x86/ramdisk.img
+10248256 /home/frankq/Library/Huawei/Sdk/system-image/HarmonyOS-7.0.1/phone_all_x86/bzImage
+137816248 /opt/command-line-tools/emulator/Emulator

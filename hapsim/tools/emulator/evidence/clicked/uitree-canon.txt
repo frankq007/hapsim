@@ -1,0 +1,16 @@
+node_count=6
+o4_title|Text|HAPSIM O4 DEMO
+o4_bundle|Text|bundle: com.hapsim.o4demo
+o4_swatch|Row|
+o4_count|Text|HAPSIM-O4-COUNT: 1
+o4_button|Button|TAP ME (1)
+o4_last|Text|HAPSIM-O4-LAST: tap-1
+OK uitree assertions passed
+node_count=6
+o4_title|Text|HAPSIM O4 DEMO
+o4_bundle|Text|bundle: com.hapsim.o4demo
+o4_swatch|Row|
+o4_count|Text|HAPSIM-O4-COUNT: 1
+o4_button|Button|TAP ME (1)
+o4_last|Text|HAPSIM-O4-LAST: tap-1
+OK uitree assertions passed

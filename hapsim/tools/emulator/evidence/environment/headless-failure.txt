@@ -1,0 +1,41 @@
+P5-D4-O4 environment: headless (-noWindow) failure evidence (2026-12-24)
+
+Command (from hapsim/tools/emulator):
+  ./start.sh --headless --boot-timeout 120
+which expands to (with QT_QPA_PLATFORM=offscreen):
+  /opt/command-line-tools/bin/Emulator -start phone7 \
+    -instancePath /tmp/o4/deployed -imageRoot /home/frankq/Library/Huawei/Sdk -noWindow
+
+Result: rc=5, boot timeout after 120 s; "Guest OS Boot Completed" never appears.
+The guest does start and then dies:
+
+qemu.log:
+  I [egl_window_linux.c(egl_init:243)] trying GBM DRM mode...
+  W [egl_window_linux.c(try_egl_init_gbm:158)] no GBM device available
+  I [egl_window_linux.c(egl_init:256)] trying headless surfaceless mode...
+  I [egl_window_linux.c(try_egl_init_headless:185)] surfaceless EGL initialized: 1.5
+  E [egl_window_linux.c(egl_choose_config:206)] Failed to choose EGL config: 0x3000
+
+kernel.log:
+  [pid=1][Init][ERROR][init_common_service.c:1087]ServiceReap error critical service crashed foundation 4
+  sysrq: Trigger a crash
+  Kernel panic - not syncing: sysrq triggered crash
+
+First variant (performed before start.sh existed), where -noWindow was combined
+with QT_QPA_PLATFORM=offscreen on the first copied instance: the Emulator CLI
+itself died before the guest started:
+
+  /opt/command-line-tools/bin/Emulator: line 17: <pid> Segmentation fault (core dumped)
+
+with the same egl_choose_config failure in qemu.log. Both variants are recorded
+because the segfault is timing/state dependent; the constant is that the
+headless surfaceless EGL path cannot choose a config on this host.
+
+Conclusion: headless is not viable on this WSL2 host. It is not a hapsim
+problem and no system packages were installed to work around it. The windowed
+WSLg path with forced software Mesa (llvmpipe) is the validated path; see
+boot-success.txt. On Windows/macOS DevEco the emulator has a native GPU path,
+but that was not available here.
+
+Evidence files: /tmp/o4/headless-evidence/{Emulator.log,qemu.log,kernel.log,start.log}
+(probe artifacts; the quoted lines above are the durable record).

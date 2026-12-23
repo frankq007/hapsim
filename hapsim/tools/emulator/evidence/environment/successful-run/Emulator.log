@@ -1,0 +1,51 @@
+2026-12-24 00:33:07.045 139509207673600 [Info] [TraceTool.cpp(InitPipe:27)][TraceTool] trace pipe name is: ""
+2026-12-24 00:33:07.059 139509207673600 [Warning] [LogUtil.cpp(OutputPath:260)]can not find file :  "/tmp/776889c1-eeb8-4ca9-a122-531f7061931d"
+2026-12-24 00:33:07.059 139508892808768 [Info] [HiviewxClient.cpp(GetPortFromConfig:128)]HiviewxClient read port:  0
+2026-12-24 00:33:07.059 139508892808768 [Info] [HiviewxClient.cpp(JudgePort:115)]HiviewxClient link failed, port should be  1  ~  65535 , your port is  0
+2026-12-24 00:33:07.059 139509207673600 [Info] [UiMain.cpp(void InitFeatureConfig:88)]Enable Camera.
+2026-12-24 00:33:07.059 139509207673600 [Info] [UiMain.cpp(void InitFeatureConfig:92)]Enable front and back cameras.
+2026-12-24 00:33:07.059 139509207673600 [Info] [UiMain.cpp(void InitFeatureConfig:97)]Enable MultiDisplay Kernel Feature.
+2026-12-24 00:33:07.059 139509207673600 [Info] [UiMain.cpp(void InitFeatureConfig:106)]Enable Express Multi Touch.
+2026-12-24 00:33:07.059 139509207673600 [Info] [UiMain.cpp(void InitFeatureConfig:111)]Enable Sensor Configuration.
+2026-12-24 00:33:07.059 139509207673600 [Info] [UiMain.cpp(void InitFeatureConfig:116)]Enable Bgra Configuration.
+2026-12-24 00:33:07.062 139509207673600 [Info] [CheckImage.cpp(CheckAllSign:88)]start check image
+2026-12-24 00:33:07.063 139509207673600 [Info] [Skin.cpp(InitByDeviceType:747)]Emulator screen  "notCustomize"
+2026-12-24 00:33:07.063 139509207673600 [Info] [Skin.cpp(SetDefaultDisplayCutoutPath:1445)]DefaultDisplayCutoutPath =  "M591 34 L665 34 v 74 h -74 Z"
+2026-12-24 00:33:07.064 139509207673600 [Info] [Skin.cpp(InitPhone:817)]Init Phone dpi =  560
+2026-12-24 00:33:07.075 139508892808768 [Info] [CheckImage.cpp(CheckSign:127)]finish check image  "ramdisk.img"  result  0  cost  13
+2026-12-24 00:33:07.107 139508892808768 [Info] [CheckImage.cpp(CheckSign:127)]finish check image  "bzImage"  result  0  cost  32
+2026-12-24 00:33:07.142 139509207673600 [Info] [WidgetSettings.cpp(InitImageLanguageComboBox:252)]Init imge language to Index  1
+2026-12-24 00:33:07.148 139509207673600 [Warning] [OssLicenseController.cpp(AddLicensesFromResources:71)]":licenses/License.txt" does not exist
+2026-12-24 00:33:07.180 139509207673600 [Warning] [(:0)]Cannot open file ':/light/charging-off.svg', because: No such file or directory
+2026-12-24 00:33:07.180 139509207673600 [Warning] [(:0)]Cannot open file ':/light/charging-off.svg', because: No such file or directory
+2026-12-24 00:33:07.180 139509207673600 [Warning] [(:0)]Cannot open file ':/light/charging-on.svg', because: No such file or directory
+2026-12-24 00:33:07.180 139509207673600 [Warning] [(:0)]Cannot open file ':/light/charging-on.svg', because: No such file or directory
+2026-12-24 00:33:07.202 139509207673600 [Warning] [LogUtil.cpp(OutputPath:260)]can not find file :  "$USER_HOME$/Library/Application Support/Huawei/DevEcoStudio26.0/emulator/proxy.settings.pwd"
+2026-12-24 00:33:07.209 139509207673600 [Info] [PlayerApiToolBar.cpp(UpdateOverflowButtonIcon:110)]":/light/overflow-default"
+2026-12-24 00:33:07.210 139509207673600 [Info] [PlayerApiToolBar.cpp(UpdateOverflowButtonIcon:110)]":/light/overflow-hover"
+2026-12-24 00:33:07.225 139509207673600 [Info] [ToolBarController.cpp(StackedActionAdder:227)]enable multi display
+2026-12-24 00:33:07.259 139509207673600 [Info] [EmulatorWindowEvent.cpp(ShowBootAnimation:1451)]ShowBootAnimation.
+2026-12-24 00:33:07.261 139509207673600 [Info] [CrashClient.cpp(StartCrashDetect:160)]StartCrash Detect.
+2026-12-24 00:33:07.261 139509207673600 [Info] [CrashClient.cpp(StartCrashServer:422)]start crash server.
+2026-12-24 00:33:07.266 139509207673600 [Warning] [QemuManager.cpp(HostFreeMemMonitor:973)]The host computer's memory is ： 0  ,which is less than  3
+2026-12-24 00:33:07.662 139508884416064 [Info] [CheckImage.cpp(CheckSign:127)]finish check image  "vendor.img"  result  0  cost  600
+2026-12-24 00:33:07.985 139508884416064 [Info] [CheckImage.cpp(CheckSign:127)]finish check image  "userdata.img"  result  0  cost  323
+2026-12-24 00:33:10.268 139508884416064 [Info] [CheckImage.cpp(CheckSign:127)]finish check image  "sys_prod.img"  result  0  cost  2283
+2026-12-24 00:33:16.992 139508892808768 [Info] [CheckImage.cpp(CheckSign:127)]finish check image  "system.img"  result  0  cost  9885
+2026-12-24 00:33:19.420 139507030545984 [Warning] [QemuManager.cpp(HostFreeMemMonitor:973)]The host computer's memory is ： 0  ,which is less than  3
+2026-12-24 00:33:30.734 139507030545984 [Warning] [QemuManager.cpp(HostFreeMemMonitor:973)]The host computer's memory is ： 0  ,which is less than  3
+2026-12-24 00:33:36.652 139507047331392 [Info] [QemuManager.cpp(OnSystemReset:785)]System is reset
+2026-12-24 00:33:36.652 139507047331392 [Info] [HdcClient.cpp(HdcDisConnect:586)]dicconnect hdc server
+2026-12-24 00:33:42.722 139507030545984 [Warning] [QemuManager.cpp(HostFreeMemMonitor:973)]The host computer's memory is ： 0  ,which is less than  3
+2026-12-24 00:33:54.016 139507030545984 [Warning] [QemuManager.cpp(HostFreeMemMonitor:973)]The host computer's memory is ： 0  ,which is less than  3
+2026-12-24 00:34:05.922 139508351198784 [Info] [QemuManager.cpp(EmitGuestOSBootComplete:152)]Guest OS Boot Completed!!
+2026-12-24 00:34:05.922 139509207673600 [Info] [EmulatorWindowEvent.cpp(StopBootAnimation:1463)]StopBootAnimation.
+2026-12-24 00:34:05.922 139509207673600 [Info] [WidgetSettings.cpp(InitImageLanguageComboBox:240)]GuestOS Boot Complete! Enabling ImageLanguageComboBox
+2026-12-24 00:34:06.005 139508876023360 [Info] [LambdaRepeatWorker.cpp(run:29)]current interval:  4000
+2026-12-24 00:34:06.022 139507030545984 [Warning] [QemuManager.cpp(HostFreeMemMonitor:979)]memory is low, freeMem: 0 ,CurHostTotalMemory: 0
+2026-12-24 00:34:06.051 139507013760576 [Warning] [HdcClient.cpp(IsHdcConnected:111)]hdc is not connected, hdc not init
+2026-12-24 00:34:06.051 139496027792960 [Warning] [HdcClient.cpp(IsHdcConnected:111)]hdc is not connected, hdc not init
+2026-12-24 00:34:07.281 139508246898240 [Info] [QemuManager.cpp(OnClipboardPipeReady:884)]Clipboard Pipe is Ready
+2026-12-24 00:34:12.008 139496002614848 [Warning] [QemuManager.cpp(CheckGuestStatus:559)]Time delta value is large, delta:  5
+2026-12-24 00:34:12.294 139508351198784 [Info] [QemuManager.cpp(UpdateGuestTime:758)]guest recover  6
+2026-12-24 00:35:04.606 139508876023360 [Info] [LambdaRepeatWorker.cpp(run:29)]current interval:  1000

@@ -1,0 +1,6 @@
+KVM is supported and accessible
+[WARNING]Hot boot is not enable, the bootmode "snapshot" invalid. now start with cold boot.
+pulseaudio: Wrong context state
+pulseaudio: Reason: Timeout
+pulseaudio: Failed to initialize PA contextaudio: Could not init `pa' audio driver
+audio: warning: Using timer based audio emulation

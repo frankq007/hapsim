@@ -1,0 +1,191 @@
+2026-12-24 00:33:07.267139507047331392 E [vl.c(delete_snapshot_bin_file:2416)] error file /tmp/o4/deployed/phone7/ram.bin not exist or permission denied
+2026-12-24 00:33:36.644139507047331392 I [UiProxyUtil.cpp(VirtioTrackpadLoadConfig:616)] trackpad config width:3200 height:2400 resolution:30 touchscreen:0 screenId:0
+2026-12-24 00:33:36.645139507047331392 I [UiProxyUtil.cpp(VirtioTrackpadLoadConfig:616)] trackpad config width:1256 height:2760 resolution:19 touchscreen:1 screenId:0
+2026-12-24 00:33:36.645139507047331392 I [UiProxyUtil.cpp(VirtioTrackpadLoadConfig:616)] trackpad config width:1256 height:2760 resolution:19 touchscreen:1 screenId:1
+2026-12-24 00:33:36.645139507047331392 I [UiProxyUtil.cpp(VirtioTrackpadLoadConfig:616)] trackpad config width:1256 height:2760 resolution:19 touchscreen:1 screenId:2
+2026-12-24 00:33:36.646139507047331392 I [UiProxyUtil.cpp(VirtioTrackpadLoadConfig:616)] trackpad config width:1256 height:2760 resolution:19 touchscreen:1 screenId:3
+2026-12-24 00:33:36.646139507047331392 I [UiProxyUtil.cpp(VirtioTrackpadLoadConfig:616)] trackpad config width:1256 height:2760 resolution:19 touchscreen:1 screenId:4
+2026-12-24 00:33:36.647139507047331392 I [teleport_express_pci.c(init_express_driver_names:295)] init_express_driver_names |express_gpu express_bridge express_lid express_touchscreen express_hotplug express_sensor express_mic express_keyboard express_camera express_sync express_battery express_gps express_motion express_crown |
+2026-12-24 00:33:36.647139507047331392 I [express_touchscreen.c(update_touchscreen_prop:314)] express multi touch disabled
+2026-12-24 00:33:36.647139508892808768 I [express_gpu_render.c(native_window_thread:1081)] native_window_thread create, index: 0
+2026-12-24 00:33:36.660139507047331392 E [HvdInfo.c(GetLayoutConfig:98)] Get layoutConfig before initialization.
+2026-12-24 00:33:36.660139507047331392 E [BootParams.cpp(QemuBootParamsAdd:91)] param value null
+2026-12-24 00:33:36.660139507047331392 E [HvdInfo.c(GetQemuSubCutoutPath:143)] Get subDisplayCutoutPath before initialization.
+2026-12-24 00:33:36.660139507047331392 E [BootParams.cpp(QemuBootParamsAdd:91)] param value null
+2026-12-24 00:33:36.660139507047331392 E [HvdInfo.c(GetMainDisplayMode:152)] Get mainDisplayMode before initialization.
+2026-12-24 00:33:36.660139507047331392 E [BootParams.cpp(QemuBootParamsAdd:91)] param value null
+2026-12-24 00:33:36.660139507047331392 E [HvdInfo.c(GetFullDisplayMode:161)] Get fullDisplayMode before initialization.
+2026-12-24 00:33:36.660139507047331392 E [BootParams.cpp(QemuBootParamsAdd:91)] param value null
+2026-12-24 00:33:36.660139507047331392 I [vl.c(RunQemuMain:4080)] Qemu Init end
+2026-12-24 00:33:36.682139508892808768 E [express_gpu_render.c(glfw_error_callback:1070)] GLFW Error (65543): EGL: Failed to create context: Arguments are inconsistent
+2026-12-24 00:33:36.688139508892808768 I [express_gpu_render.c(native_window_create_full:864)] native create window Trinity 0x7ee1dc00db00
+2026-12-24 00:33:36.688139508892808768 I [express_gpu_render.c(native_window_thread:1169)] Create glfw main windows.
+2026-12-24 00:33:36.688139508892808768 I [express_gpu_render.c(native_window_thread:1204)] window_width:676, window_height:1486, index:0
+2026-12-24 00:33:36.688139508892808768 I [egl_window_linux.c(egl_init:226)] EGL initialized with provided display: 1.5
+2026-12-24 00:33:36.690139508892808768 I [express_gpu_render.c(init_global_gbuffer_data:919)] register shutdown_notify_callback.
+2026-12-24 00:33:36.695139508892808768 I [texture_utils.cpp(check_texture_support_status:260)] GL_COMPRESSED_TEXTURE_FORMATS: etc2 [not all support: 7 vs 10]
+2026-12-24 00:33:36.695139508892808768 I [texture_utils.cpp(check_texture_support_status:268)] GL_COMPRESSED_TEXTURE_FORMATS: astc [not all support: 0 vs 28]
+2026-12-24 00:33:36.695139508892808768 I [express_gpu_render.c(static_value_prepare:648)] gl vendor:Mesa
+2026-12-24 00:33:36.695139508892808768 I [express_gpu_render.c(static_value_prepare:675)] gl version:OpenGL ES 3.0 (4.5 (Core Profile) Mesa 23.2.1-1ubuntu3.1~22.04.4)
+2026-12-24 00:33:36.695139508892808768 I [express_gpu_render.c(static_value_prepare:685)] gl renderer:llvmpipe (LLVM 15.0.7, 256 bits)
+2026-12-24 00:33:36.695139508892808768 I [express_gpu_render.c(static_value_prepare:705)] gl shading_language_version:OpenGL ES GLSL ES 3.0
+2026-12-24 00:33:36.695139508892808768 I [express_gpu_render.c(static_value_prepare:722)] host gl 45 DSA_enable 0
+2026-12-24 00:33:36.695139508892808768 I [express_gpu_render.c(native_window_thread:1284)] native windows inited!
+2026-12-24 00:33:36.699139508892808768 I [express_gpu_render.c(native_window_thread:1317)] window render start 0
+2026-12-24 00:33:37.933139508901201472 I [express_pipe.c(dev_read:755)] Clean up all existing stale pipes.
+2026-12-24 00:33:37.969139508901201472 I [teleport_express_call.c(guest_null_ptr_init:720)] null ptr 139505798171576
+2026-12-24 00:33:37.982139508901201472 I [teleport_express.c(teleport_express_output_handle:56)] start handle thread
+2026-12-24 00:33:37.989139508901201472 I [express_touchscreen.c(touchscreen_buffer_register:366)] touch register buffer
+2026-12-24 00:33:37.992139508901201472 I [express_keyboard.c(keyboard_buffer_register:211)] keyboard register buffer
+2026-12-24 00:33:37.995139508901201472 I [express_crown.c(crown_buffer_register:99)] crown register buffer
+2026-12-24 00:33:37.999139508901201472 I [express_battery.c(battery_buffer_register:210)] battery register buffer
+2026-12-24 00:33:37.999139508901201472 I [express_sync.c(sync_buffer_register:207)] sync register buffer
+2026-12-24 00:33:38.002139508901201472 I [express_camera.c(get_camera_thread_context:1640)] context is null, before thread_context create
+2026-12-24 00:33:38.002139508901201472 I [teleport_express_distribute.c(thread_context_create:53)] thread_context_create device_id: 80
+2026-12-24 00:33:38.002139508901201472 I [express_camera.c(load_avdevice_camera_props:959)] [Camera] load_avdevice_camera_props ENTRY, g_cameraCount=0
+2026-12-24 00:33:38.003139508901201472 I [express_camera.c(add_virtual_cameras:1167)] [Camera] Added virtual camera 0 for image simulation: 1280x720
+2026-12-24 00:33:38.003139508901201472 I [express_camera.c(add_virtual_cameras:1173)] [Camera] Added virtual camera 1 for front camera simulation: 1280x720
+2026-12-24 00:33:38.003139508901201472 I [express_camera.c(add_virtual_cameras:1173)] [Camera] Added virtual camera 2 for front camera simulation: 1280x720
+2026-12-24 00:33:38.003139508901201472 I [express_camera.c(load_camera_device_props:1374)] list_cameras: found 3 cameras.
+2026-12-24 00:33:38.003139508901201472 E [express_camera.c(load_camera_device_props:1389)] camera irq not enabled
+2026-12-24 00:33:38.003139508901201472 I [express_camera.c(get_camera_thread_context:1661)] [Camera] Hotplug thread started
+2026-12-24 00:33:38.003139500168656448 I [express_camera.c(camera_hotplug_thread_func:1335)] [Camera] Hotplug thread started
+2026-12-24 00:33:38.003139500177049152 I [express_camera.c(camera_cmd_get_camera_count:1410)] [Camera] camera_cmd_get_camera_count g_cameraCount=3 camera_list->len=3
+2026-12-24 00:33:38.005139508901201472 I [express_camera.c(get_camera_thread_context:1640)] context is null, before thread_context create
+2026-12-24 00:33:38.005139508901201472 I [teleport_express_distribute.c(thread_context_create:53)] thread_context_create device_id: 80
+2026-12-24 00:33:38.005139508901201472 E [express_camera.c(load_camera_device_props:1367)] camera inited
+2026-12-24 00:33:38.007139508901201472 I [express_camera.c(get_camera_thread_context:1640)] context is null, before thread_context create
+2026-12-24 00:33:38.007139508901201472 I [teleport_express_distribute.c(thread_context_create:53)] thread_context_create device_id: 80
+2026-12-24 00:33:38.007139508901201472 E [express_camera.c(load_camera_device_props:1367)] camera inited
+2026-12-24 00:33:38.009139508901201472 I [express_camera.c(get_camera_thread_context:1640)] context is null, before thread_context create
+2026-12-24 00:33:38.009139508901201472 I [teleport_express_distribute.c(thread_context_create:53)] thread_context_create device_id: 80
+2026-12-24 00:33:38.009139508901201472 E [express_camera.c(load_camera_device_props:1367)] camera inited
+2026-12-24 00:33:47.796139508901201472 I [teleport_express_distribute.c(thread_context_create:53)] thread_context_create device_id: 1
+2026-12-24 00:33:47.849139497510504000 E [egl_context.c(d_eglCreateContext:50)] real share context is NULL
+2026-12-24 00:33:47.849139508892808768 I [egl_window_linux.c(egl_createContext:328)] eglCreateContext: EGLDisplay(dc03b6c0), EGLConfig(dc0b8990), EGLContext(dc046210)
+2026-12-24 00:33:47.852139508892808768 I [egl_window_linux.c(egl_createContext:328)] eglCreateContext: EGLDisplay(dc03b6c0), EGLConfig(dc0b8990), EGLContext(dc046210)
+2026-12-24 00:33:47.948139508351198784 I [teleport_express_distribute.c(thread_context_create:53)] thread_context_create device_id: 1
+2026-12-24 00:33:47.948139508892808768 I [egl_window_linux.c(egl_createContext:328)] eglCreateContext: EGLDisplay(dc03b6c0), EGLConfig(dc0b8990), EGLContext(dc046210)
+2026-12-24 00:33:48.003139508351198784 I [teleport_express_distribute.c(thread_context_create:53)] thread_context_create device_id: 1
+2026-12-24 00:33:48.003139508892808768 I [egl_window_linux.c(egl_createContext:328)] eglCreateContext: EGLDisplay(dc03b6c0), EGLConfig(dc0b8990), EGLContext(dc046210)
+2026-12-24 00:33:48.138139508246898240 I [teleport_express_distribute.c(thread_context_create:53)] thread_context_create device_id: 10
+2026-12-24 00:33:48.139139497299760704 I [express_display.c(display_context_init:512)] display_context_init, device_id id: 10
+2026-12-24 00:33:48.139139497299760704 I [express_display.c(display_context_init:517)] send_message_to_main_window(MAIN_CREATE_CHILD_WINDOW),index:0
+2026-12-24 00:33:48.139139508892808768 I [egl_window_linux.c(egl_createContext:328)] eglCreateContext: EGLDisplay(dc03b6c0), EGLConfig(dc0b8990), EGLContext(dc046210)
+2026-12-24 00:33:48.151139497299760704 I [express_display.c(display_decode_invoke:367)] screen num: 1
+2026-12-24 00:33:48.165139497299760704 I [express_display.c(display_decode_invoke:317)] FUNID_Get_Display_Mods return display[index = 0, screen_id = 0, device_id = 10,                 pixel_width = 1256, pixel_height = 2760]
+2026-12-24 00:33:48.170139497299760704 I [express_display.c(display_decode_invoke:353)] Get Display id : 0, power state :0
+2026-12-24 00:33:48.172139497299760704 I [express_display.c(display_decode_invoke:376)] device type: 0
+2026-12-24 00:33:48.304139497299760704 I [express_display.c(display_decode_invoke:353)] Get Display id : 0, power state :0
+2026-12-24 00:33:48.349139506443351616 I [teleport_express_distribute.c(thread_context_create:53)] thread_context_create device_id: 1
+2026-12-24 00:33:48.350139497291368000 E [egl_context.c(d_eglCreateContext:50)] real share context is NULL
+2026-12-24 00:33:48.350139508892808768 I [egl_window_linux.c(egl_createContext:328)] eglCreateContext: EGLDisplay(dc03b6c0), EGLConfig(dc0b8990), EGLContext(dc046210)
+2026-12-24 00:33:48.355139506443351616 I [teleport_express_distribute.c(thread_context_create:53)] thread_context_create device_id: 40
+2026-12-24 00:33:48.358139497282975296 I [express_bridge.c(bridge_socket_listen:119)] listen bridge socket port 5555
+2026-12-24 00:33:48.459139508351198784 I [teleport_express_distribute.c(thread_context_create:53)] thread_context_create device_id: 1
+2026-12-24 00:33:48.460139508892808768 I [egl_window_linux.c(egl_createContext:328)] eglCreateContext: EGLDisplay(dc03b6c0), EGLConfig(dc0b8990), EGLContext(dc046210)
+2026-12-24 00:33:48.495139506443351616 I [teleport_express_distribute.c(thread_context_create:53)] thread_context_create device_id: 1
+2026-12-24 00:33:48.495139508892808768 I [egl_window_linux.c(egl_createContext:328)] eglCreateContext: EGLDisplay(dc03b6c0), EGLConfig(dc0b8990), EGLContext(dc046210)
+2026-12-24 00:33:48.523139506443351616 I [teleport_express_distribute.c(thread_context_create:53)] thread_context_create device_id: 1
+2026-12-24 00:33:48.524139508892808768 I [egl_window_linux.c(egl_createContext:328)] eglCreateContext: EGLDisplay(dc03b6c0), EGLConfig(dc0b8990), EGLContext(dc046210)
+2026-12-24 00:33:48.776139497299760704 E [express_display.c(opengl_paint_composer_layers:725)] not support transform_type 8
+2026-12-24 00:34:02.886139508351198784 I [teleport_express_distribute.c(thread_context_create:53)] thread_context_create device_id: 1
+2026-12-24 00:34:02.951139496265967168 E [egl_context.c(d_eglCreateContext:50)] real share context is NULL
+2026-12-24 00:34:02.951139508892808768 I [egl_window_linux.c(egl_createContext:328)] eglCreateContext: EGLDisplay(dc03b6c0), EGLConfig(dc0b8990), EGLContext(dc046210)
+2026-12-24 00:34:03.019139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 6 40
+2026-12-24 00:34:03.019139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 5 37
+2026-12-24 00:34:03.019139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 4 34
+2026-12-24 00:34:03.019139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 3 31
+2026-12-24 00:34:03.019139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 2 28
+2026-12-24 00:34:03.019139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 1 25
+2026-12-24 00:34:03.019139496265967168 I [egl_window_linux.c(destroy_context:73)] destroy context.
+2026-12-24 00:34:03.075139496265967168 E [egl_context.c(d_eglCreateContext:50)] real share context is NULL
+2026-12-24 00:34:03.076139508892808768 I [egl_window_linux.c(egl_createContext:328)] eglCreateContext: EGLDisplay(dc03b6c0), EGLConfig(dc0b8990), EGLContext(dc046210)
+2026-12-24 00:34:03.114139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 6 48
+2026-12-24 00:34:03.114139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 5 47
+2026-12-24 00:34:03.114139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 4 46
+2026-12-24 00:34:03.114139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 3 45
+2026-12-24 00:34:03.115139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 2 44
+2026-12-24 00:34:03.115139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 1 43
+2026-12-24 00:34:03.115139496265967168 I [egl_window_linux.c(destroy_context:73)] destroy context.
+2026-12-24 00:34:03.164139496265967168 E [egl_context.c(d_eglCreateContext:50)] real share context is NULL
+2026-12-24 00:34:03.164139508892808768 I [egl_window_linux.c(egl_createContext:328)] eglCreateContext: EGLDisplay(dc03b6c0), EGLConfig(dc0b8990), EGLContext(dc046210)
+2026-12-24 00:34:03.200139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 6 54
+2026-12-24 00:34:03.200139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 5 53
+2026-12-24 00:34:03.201139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 4 52
+2026-12-24 00:34:03.201139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 3 51
+2026-12-24 00:34:03.201139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 2 50
+2026-12-24 00:34:03.201139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 1 49
+2026-12-24 00:34:03.201139496265967168 I [egl_window_linux.c(destroy_context:73)] destroy context.
+2026-12-24 00:34:03.248139496265967168 E [egl_context.c(d_eglCreateContext:50)] real share context is NULL
+2026-12-24 00:34:03.248139508892808768 I [egl_window_linux.c(egl_createContext:328)] eglCreateContext: EGLDisplay(dc03b6c0), EGLConfig(dc0b8990), EGLContext(dc046210)
+2026-12-24 00:34:03.288139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 6 60
+2026-12-24 00:34:03.288139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 5 59
+2026-12-24 00:34:03.288139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 4 58
+2026-12-24 00:34:03.288139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 3 57
+2026-12-24 00:34:03.288139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 2 56
+2026-12-24 00:34:03.288139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 1 55
+2026-12-24 00:34:03.289139496265967168 I [egl_window_linux.c(destroy_context:73)] destroy context.
+2026-12-24 00:34:03.335139496265967168 E [egl_context.c(d_eglCreateContext:50)] real share context is NULL
+2026-12-24 00:34:03.335139508892808768 I [egl_window_linux.c(egl_createContext:328)] eglCreateContext: EGLDisplay(dc03b6c0), EGLConfig(dc0b8990), EGLContext(dc046210)
+2026-12-24 00:34:03.380139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 6 66
+2026-12-24 00:34:03.380139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 5 65
+2026-12-24 00:34:03.380139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 4 64
+2026-12-24 00:34:03.380139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 3 63
+2026-12-24 00:34:03.380139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 2 62
+2026-12-24 00:34:03.380139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 1 61
+2026-12-24 00:34:03.380139496265967168 I [egl_window_linux.c(destroy_context:73)] destroy context.
+2026-12-24 00:34:05.008139496265967168 E [egl_context.c(d_eglCreateContext:50)] real share context is NULL
+2026-12-24 00:34:05.008139508892808768 I [egl_window_linux.c(egl_createContext:328)] eglCreateContext: EGLDisplay(dc03b6c0), EGLConfig(dc0b8990), EGLContext(dc046210)
+2026-12-24 00:34:05.060139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 6 72
+2026-12-24 00:34:05.060139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 5 71
+2026-12-24 00:34:05.060139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 4 70
+2026-12-24 00:34:05.060139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 3 69
+2026-12-24 00:34:05.061139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 2 68
+2026-12-24 00:34:05.061139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 1 67
+2026-12-24 00:34:05.061139496265967168 I [egl_window_linux.c(destroy_context:73)] destroy context.
+2026-12-24 00:34:05.132139496265967168 E [egl_context.c(d_eglCreateContext:50)] real share context is NULL
+2026-12-24 00:34:05.133139508892808768 I [egl_window_linux.c(egl_createContext:328)] eglCreateContext: EGLDisplay(dc03b6c0), EGLConfig(dc0b8990), EGLContext(dc046210)
+2026-12-24 00:34:05.177139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 6 78
+2026-12-24 00:34:05.177139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 5 77
+2026-12-24 00:34:05.177139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 4 76
+2026-12-24 00:34:05.177139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 3 75
+2026-12-24 00:34:05.177139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 2 74
+2026-12-24 00:34:05.177139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 1 73
+2026-12-24 00:34:05.177139496265967168 I [egl_window_linux.c(destroy_context:73)] destroy context.
+2026-12-24 00:34:05.232139496265967168 E [egl_context.c(d_eglCreateContext:50)] real share context is NULL
+2026-12-24 00:34:05.233139508892808768 I [egl_window_linux.c(egl_createContext:328)] eglCreateContext: EGLDisplay(dc03b6c0), EGLConfig(dc0b8990), EGLContext(dc046210)
+2026-12-24 00:34:05.300139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 6 84
+2026-12-24 00:34:05.300139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 5 83
+2026-12-24 00:34:05.300139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 4 82
+2026-12-24 00:34:05.300139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 3 81
+2026-12-24 00:34:05.300139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 2 80
+2026-12-24 00:34:05.300139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 1 79
+2026-12-24 00:34:05.300139496265967168 I [egl_window_linux.c(destroy_context:73)] destroy context.
+2026-12-24 00:34:05.365139496265967168 E [egl_context.c(d_eglCreateContext:50)] real share context is NULL
+2026-12-24 00:34:05.365139508892808768 I [egl_window_linux.c(egl_createContext:328)] eglCreateContext: EGLDisplay(dc03b6c0), EGLConfig(dc0b8990), EGLContext(dc046210)
+2026-12-24 00:34:05.421139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 6 90
+2026-12-24 00:34:05.421139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 5 89
+2026-12-24 00:34:05.421139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 4 88
+2026-12-24 00:34:05.421139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 3 87
+2026-12-24 00:34:05.422139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 2 86
+2026-12-24 00:34:05.422139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 1 85
+2026-12-24 00:34:05.422139496265967168 I [egl_window_linux.c(destroy_context:73)] destroy context.
+2026-12-24 00:34:05.499139496265967168 E [egl_context.c(d_eglCreateContext:50)] real share context is NULL
+2026-12-24 00:34:05.499139508892808768 I [egl_window_linux.c(egl_createContext:328)] eglCreateContext: EGLDisplay(dc03b6c0), EGLConfig(dc0b8990), EGLContext(dc046210)
+2026-12-24 00:34:05.546139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 6 96
+2026-12-24 00:34:05.546139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 5 95
+2026-12-24 00:34:05.546139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 4 94
+2026-12-24 00:34:05.546139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 3 93
+2026-12-24 00:34:05.546139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 2 92
+2026-12-24 00:34:05.546139496265967168 I [glv3_resource.c(d_glDeleteProgram:1018)] delete program 1 91
+2026-12-24 00:34:05.546139496265967168 I [egl_window_linux.c(destroy_context:73)] destroy context.
+2026-12-24 00:34:05.866139508246898240 I [EmuCommandClient.cpp(CommandClientPipeRecv:38)] command pipe is ready
+2026-12-24 00:34:05.922139508351198784 I [BootComplete.cpp(BootCompletePipeClientRecv:96)] The image is not build-root.
+2026-12-24 00:34:05.922139508351198784 I [BootComplete.cpp(BootCompletePipeClientRecv:100)] The image need to check snapshot isnot freeze.
+2026-12-24 00:34:05.922139508351198784 I [BootComplete.cpp(BootCompletePipeClientRecv:82)] guest os boot completed.
+2026-12-24 00:34:05.924139509207673600 E [express_camera.c(load_camera_device_props:1367)] camera inited
+2026-12-24 00:34:06.085139497274582592 I [express_bridge.c(accept_data_to_guest:246)] input one connect fd 30.
+2026-12-24 00:34:06.121139508246898240 I [teleport_express_distribute.c(thread_context_create:53)] thread_context_create device_id: 40
+2026-12-24 00:34:06.140139508351198784 I [CommonEventClient.cpp(CommonEventPipeClientRecv:37)] common-event pipe is ready
+2026-12-24 00:34:07.281139508246898240 I [ClipboardContent.cpp(ClipboardContentPipeClientRecv:39)] clipboard content pipe is ready

@@ -1,0 +1,22 @@
+P5-D4-O4 environment: why GPU mode is forced to llvmpipe (2026-12-24)
+
+If Mesa is allowed to pick its default adapter on this host, the emulator gets
+the WSLg D3D12 path (gl renderer "D3D12 (Intel(R) UHD Graphics 770)"). The
+window opens and the guest boots far enough to run system services, but every
+EGL context creation fails and foundation eventually crashes:
+
+qemu.log:
+  I [express_gpu_render.c(static_value_prepare:685)] gl renderer:D3D12 (Intel(R) UHD Graphics 770)
+  E [egl_window_linux.c(egl_createContext:339)] eglCreateContext failed with error: EGL_BAD_MATCH
+  (repeated)
+kernel.log:
+  [pid=1][Init][ERROR][init_common_service.c:1087]ServiceReap error critical service crashed foundation 4
+  sysrq: Trigger a crash
+  Kernel panic - not syncing: sysrq triggered crash
+
+This run never printed "Guest OS Boot Completed" (0 occurrences). With
+LIBGL_ALWAYS_SOFTWARE=1 and MESA_LOADER_DRIVER_OVERRIDE=llvmpipe (start.sh's
+default), the same guest boots in ~60 s and serves hdc/pixels/UITree.
+
+Evidence files: /tmp/o4/phone7/Log.d3d12/{Emulator.log,qemu.log,kernel.log}
+(probe artifacts; the quoted lines above are the durable record).
