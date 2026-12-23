@@ -475,10 +475,14 @@ HapsimProbeWindow vtable    = 506 entries = 3 header + 503 function slots
 slot。
 
 **ABI 漂移（重要风险，已实测）**：镜像里 `WindowSceneSessionImpl::
-SetPrivacyMode` 位于主组 function slot **103**
-（`(0x360-0x28)/8`，address point `+0x28`），同一方法在 7.0.0.21 头文件里
-是 slot **88**（dump index 91 − 3）。**镜像的 window.h 在该方法之前比源码树
-多约 15 个 virtual**。结论：用当前 `OHOS_SRC` 头编译的本地 Window 对象，
+SetPrivacyMode` 位于主组 function slot **108**（`vtable_check.py` 的
+`extract_group` 实测）。§10.2 早期写的 **103** 来自
+`(0x360−0x28)/8`，把 address point 减了两次，是算术笔误；D2 的
+`native/wm/vtable_check.py --image-so` 实测为 **108**，基线文件
+`native/wm/surface/vtable_image_baseline.txt` 已按 108 锁定。同一方法
+在 7.0.0.21 头文件里是 slot **88**（dump index 91 − 3）。**镜像的
+window.h 在该方法之前比源码树多 20 个 virtual**。结论：用当前
+`OHOS_SRC` 头编译的本地 Window 对象，
 **不能安全地交给镜像里预编译的 ACE/AbilityRuntime 做虚调用**；如果 D2
 的调用方也是我们自己的 shim（同一份头），ABI 自洽，这一条不触发。
 
@@ -621,9 +625,24 @@ draw/帧配置交给现有 `native/framesink`。
    本地基类 **503** 作为数量校验；一旦镜像版本变化，检查先红，而不是
    运行时踩错 slot。
 
-**风险与退路**：
+**D2 落地结果（2026-12-23，代码在 `native/wm/`）：** 上述前提 1–5 已全部
+实现并成为硬门禁：`libwm.z.so` 只导出 D2 用到的 `Window::Create` 重载 +
+`WindowOption` 成员 + `hapsim_wm_*`；DT_NEEDED 恰为
+`libc++/libutils/libc`（裸 `readelf` 断言 + 负例自测）；本地 vtable
+（506 表项 / 503 函数表项）与镜像基线（主组 692、SetPrivacyMode 108）
+由 `native/wm/vtable_check.py` 锁定，基线 3 处篡改自测全红；engine 经
+`--with-wm`（conf `wm_on=1`）走 Create→Show→Destroy，Show 通过回调复用
+`hapsim_frame_sink_write`，帧号/hash 与 D1 的 SINK-CALL/WRITE 一致；
+surface 是 sink 句柄，`GetSurfaceNode()` 恒 null；三类失败
+（`wm-create-failed`/`wm-show-failed`/`surface-unavailable`）exit 2 且
+无 `PAGE-OK`/`FRAME-WRITE`。验收在 `tests/integration/p5d2.sh`，已接入
+`run-all.sh`。**唯一偏差**：主 sysroot 没有镜像 `libwm.z.so`，镜像侧
+vtable 用实测基线锁定，`--image-so` 只是可选额外核对；本阶段没有也不需要
+p06 闭包。
 
-- R1（已实测）头文件漂移：镜像 `SetPrivacyMode` slot 103 vs 源码 88。
+**风险与退路**：
+- R1（已实测）头文件漂移：镜像 `SetPrivacyMode` slot **108** vs 源码 88
+  （§10.2 的 103 已更正）。
   这是 A 对**预编译镜像消费者**的硬风险。退路：(a) 若 D3 必须让 ACE 调
   本地 Window，先固定与镜像同版本的 window 头（按镜像 `7.0.0.130` 取源），
   再用 vtable 基线校验；(b) 否则回到 B，但必须接受真实 libwm + p06 闭包。

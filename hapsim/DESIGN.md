@@ -1200,6 +1200,16 @@ launch 不加前置，引擎按调用方/镜像的原顺序启动，行为与 P3
 P5 只做 samgr/ipc（以及 AbilityRuntime 初始化所需的符号子集）；param/
 hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
 
+**P5-D2 窗口 shim（同 SONAME `libwm.z.so`）复用同一注入点。** 产物在
+`native/wm/`，输出 `native/shims/out/<arch>/libwm.z.so`，安装后位于
+`${H}/lib64/hapsim/shims/<arch>/`，由同一 `LD_LIBRARY_PATH` 前缀命中；
+它与 §7.3.2 的 samgr/ipc shim 一起构成 P5 的注入目录。与 samgr/ipc
+不同，它**不转发真实库**：版本脚本只导出 D2 用到的一个
+`Window::Create` 重载、`WindowOption` 的 4 个成员和 `hapsim_wm_*`
+门面，其余符号在加载期缺失即失败（fail-closed，绝不 dlopen 镜像
+libwm）。契约与四条硬约束见 §18.3，验收在
+`tests/integration/p5d2.sh`。
+
 **P5-A spike 结果（2026-12-23，代码在 `native/shims/`）：**
 
 - **落地**：两库同 SONAME shim 放在 `native/shims/`，构建产物按
@@ -2132,6 +2142,11 @@ P1–P3 已实现）：
 | `frame-sink-open-failed` | 2 | **P5-D1**：帧文件打开/写入失败。`detail` 是路径/打开类全集合：`empty-path`、`control-char-path`（路径含 LF 或 CR；实现只做这两个窄判据，ESC/TAB 等控制字符由事件行消毒层处理，不在路径层拒绝）、`parent-escape`（含 `..`）、`path-too-long`、`bad-basename`、`parent-unresolved`、`instance-unresolved`、`outside-instance`（realpath 不在实例目录内，含符号链接逃逸）、`exists`（已有文件且未 `--force`）、`open`、`chmod`、`write`、`close`。失败时已打开的文件被 unlink，成功路径才打印 `HAPSIM-FRAME-WRITE` |
 | `raster-failed` | 2 | **P5-D1**：页面返回的 `draw` 串不可用（缺 `draw`、非字符串、超长、头/行解析失败、`size` 与请求尺寸不符、分配失败）。`detail` 全集：`null-argument`、`draw-symbol-missing`/`return-missing`/`draw-missing`/`draw-not-string`/`draw-pending`（runtime shim 在交给 sink 之前判）、`draw-too-large`、`draw-header`、`draw-line-too-long`、`draw-frame`、`draw-size`、`draw-bg`、`draw-oom`、`draw-too-many-prims`、`draw-rect`、`draw-rect-color`、`draw-rect-bounds`、`draw-text`、`draw-text-color`、`draw-text-size`、`draw-text-hex`、`draw-op`、`size-mismatch`、`raster-oom`、`unknown-format`、`header-too-long`、`write-oom`。页面不被当作成功，无 `PAGE-OK` |
 | `png-encode-failed` | 2 | **P5-D1**：`--frame-format png` 编码后的**最终文件**（签名+IHDR+IDAT+IEND 全部 chunk）超过 2 MiB 上限（`HAPSIM_FRAME_MAX_PNG_BYTES`）；`detail` 为 `output-too-large` 或 `encode-oom`。失败发生在打开文件之前，不落盘 |
+| `wm-without-frame` | 2 | **P5-D2**：conf 有 `wm_on = 1` 却没有 `frame_out`（CLI 侧 `--with-wm` 无 `--frame-out` 同样是参数错误）。launcher 打印 `HAPSIM-WM-FAIL reason=wm-without-frame appStarted=false` 并 exit 2，页面不执行；绝不静默退回无窗口路径 |
+| `wm-create-failed` | 2 | **P5-D2**：窗口门面不可用。`detail`：`library-unavailable`（LD_LIBRARY_PATH 前缀里没有 `libwm.z.so` 或缺 `hapsim_wm_*` 符号；绝不回退到 D1 直写）、`null-config`、`window-name-invalid`、或 facade 的 `Window::Create` 返回空。事件 `HAPSIM-WM-FAIL reason=wm-create-failed detail=<d> appStarted=false`，无 `FRAME-WRITE`/`PAGE-OK` |
+| `wm-show-failed` | 2 | **P5-D2**：本地 `Window::Show` 内的 D1 sink 失败（`detail` 即 §7.13 D1 的帧失败 detail 集合，如 `exists`/`outside-instance`/`write`）。事件 `HAPSIM-WM-FAIL reason=wm-show-failed detail=<d> appStarted=false`，之后仍 `Destroy` 清理；无 `FRAME-WRITE`/`PAGE-OK` |
+| `surface-unavailable` | 2 | **P5-D2**：surface 是 D1 frame sink 句柄，不是 `RSSurfaceNode`。engine 未提供 sink 句柄（或 facade 拿不到 `HapsimFrameConfig`）时 fail-closed：`HAPSIM-WM-FAIL reason=surface-unavailable detail=sink-handle-missing appStarted=false`。`GetSurfaceNode()` 恒返回 null 并发 `HAPSIM-WM-SURFACE surface=none detail=rs-surface-not-provided`，绝不伪造 RS 对象；engine 路径正常不会触发（由 `wm_probe` 验收） |
+| `wm-destroy-failed` | 2 | **P5-D2**：`Window::Destroy` 清理失败。当前本地实现不会产生（防御性类型化分支）；一旦出现仍然 exit 2、`appStarted=false` |
 
 **P5-D1 软件帧 sink 契约**（`--frame-out`，默认关闭；完整说明见
 §18.1 第 24 项）：绘制数据由页面 `arkuiRender()` 在 flush 结果里以
@@ -2883,6 +2898,7 @@ warning（目录级 `file=null`）。只有“一个可读 profile 都没有”�
 |---|---|---|
 | samgr/ipc 在 native 层被直接调用 | 纯 ArkTS 伪 SA 拦不住，P3/P5 失败 | 先做同 SONAME ELF shim（`libsamgr_proxy.z.so`/`libipc_single.z.so`），由 launch 在 exec 前把 shim 目录以 `LD_LIBRARY_PATH` 前置注入（§7.3.2、§18.1 第 10 项）。**P5-A/P5-B 已实现**：两库同换、112 符号面、拦截日志、off 回退与防自递归已验证；MessageParcel 纯 buffer 转发、对象/fd/Ashmem 本地句柄表、`IPCObjectStub` 受控分发、BrokerRegistration 真实表 + 本地索引、稳定身份、SA trace 与坏真实库→`symbols`/exit 3 均已落地；P5-C 已补本地 `GetSystemAbilityManager` 代理、SA 注册/注销与 AbilityHost 骨架；真实 wire/DBinder/窗口/AppRunner 仍未实现 |
 | shim 只拦截不实现 / ABI 近似 | framework 看到受控失败而非真实服务；未覆盖导出在加载期缺符号 | 入口返回 `NULL`/`0`/`-1`，62 个导出是返回 0 的 trap（15 forward + 27 local + 62 stub = 104，另有 8 个 samgr 符号）；未提供的真实导出（samgr 175、ipc 597）不假装存在；P5-B 按调用路径逐步实现并扩大符号面 |
+| 本地 Window 与镜像 window.h 漂移（P5-D2） | 镜像预编译 ACE 若直接虚调用本地对象会踩错 slot | 镜像 `SetPrivacyMode` 主组 slot 108 vs 源码 88（实测，§18.3）；D2 的调用方只有我们自己的 facade（同一份头编译），契约明确不承诺 ACE/AbilityRuntime 兼容；版本脚本只导出白名单，vtable 基线检查（503 函数表项 + 镜像 692）在 `p5d2.sh` 里，镜像升级先红而不是运行时踩错 |
 | 全局 `LD_LIBRARY_PATH` 影响进程内所有 dlopen | 同名 SONAME 被 shim 抢先；将来若有其它库复用这两个 SONAME 也会被拦 | 注入只加前缀、不重排镜像顺序；shim 目录只含这两个 SONAME；按实例解析、不写全局配置；用 `HAPSIM-LDPATH`/`HAPSIM-SHIM-HIT` 审计实际命中 |
 | ArkUI/AbilityRuntime 初始化未验证 | 首帧延期 | P0.6 已打通 `libace_compatible.z.so` dlopen + `RSRecordCmdUtils` 离屏 CPU 首帧；剩余风险是声明式页面的 `RunPage/FlushBuild/FlushLayout` 依赖 `UIContent`/窗口/伪 SA，留到 P1/P6 验证 |
 | 镜像 GLES 绑定模拟器设备 | GPU 渲染不可用 | `libdgles.z.so` 依赖 `/dev/teleport_express`；headless/WSL2 走 CPU Skia 录制回放，GPU/窗口仅作可选后端 |
@@ -3551,6 +3567,51 @@ com.hapsim.fixture/
     - **边界**：D1 只做 CPU 帧文件，不做窗口、`UIContent`、真实 RS
       （D2/D3），`appStarted` 仍 false。
 
+25. **P5-D2 本地窗口 facade（路线 A）**（owner 2026-12-23 裁决；2026-12-23
+    实现）：
+    - **范围**：同 SONAME `libwm.z.so` + 本地 `Window` 派生对象，只服务
+      **我们自己的** native facade；四条硬约束与“无 ACE 兼容承诺”见
+      §18.3。`UIContent`、真实 RS、ACE/AbilityRuntime 调用方仍是 D3。
+    - **开关**：CLI `--with-wm` 只写 conf 键 `wm_on = 1`（off 时 conf 与
+      D1 逐字节相同）；**必须**同时有 `--frame-out`，缺任一侧都是显式
+      参数/配置错误（`wm-without-frame`），绝不静默降级。`appStarted`
+      仍恒 false。
+    - **生命周期**：engine 在页面返回 draw 串后 `Window::Create`
+      → `Show`（Show 内通过回调调用**同一个** `hapsim_frame_sink_write`，
+      所以帧号/哈希与 `HAPSIM-FRAME-SINK-CALL`/`FRAME-WRITE` 一致）→
+      `Destroy`。事件 `HAPSIM-WM-SURFACE`/`-CREATE`/`-SHOW`/`-DESTROY`
+      各一次且有序（SURFACE→CREATE→SHOW→FRAME-WRITE→DESTROY→PAGE-OK），
+      均带 `instance=`/`window=`（SHOW 另带 `frame=`）与
+      `appStarted=false`；所有值经共享消毒器。
+    - **surface 语义**：就是 D1 frame sink 句柄，不是 `RSSurfaceNode`；
+      `GetSurfaceNode()` 返回 null + `HAPSIM-WM-SURFACE
+      surface=none detail=rs-surface-not-provided`；engine 不会给它
+      `RSUIContext`，也不构造任何 RS 对象。
+    - **Context 桩**：`HapsimContext` 实现 `AbilityRuntime::Context` 的
+      纯虚面（安全空值，bundleName 记录 `com.hapsim.bootstrap`，
+      `GetProcessName()` 为 `hapsim`），只用于满足 `Window::Create` 的
+      签名；不提供假 UI/系统能力，D3 再扩展。
+    - **构建**：仓库内 shadow `__config_site`（`_LIBCPP_ABI_NAMESPACE=__h`）
+      + `-nostdlib++` + 主 sysroot 的 `libc++.so`/`libutils.z.so`；
+      DT_NEEDED 恰为 `{libc++.so, libutils.z.so, libc.so}`（`p5d2.sh`
+      断言，绝无 p06）。未实现的 `Window` 方法 override 为显式失败
+      （`WM_ERROR_DEVICE_NOT_SUPPORT` + `HAPSIM-WM-UNIMPL`）；
+      `p5d2.sh` 断言正常路径不会调用它们。
+    - **类型化失败**：`wm-create-failed` / `wm-show-failed` /
+      `surface-unavailable`（+ 防御性的 `wm-destroy-failed`），exit 2、
+      无 `PAGE-OK`/`FRAME-WRITE`，见 §7.13 表。
+    - **验收**：`tests/integration/p5d2.sh`（DT_NEEDED、导出白名单、
+      本地/镜像 vtable 基线 + 变异自测、开关校验、off 等价、Create/
+      Show/Destroy 事件与像素、三类失败、`wm_probe`），已接入
+      `run-all.sh` 于 P5-D1 之后；Rust 侧 plan/launch/CLI 单测与
+      `run_contract.rs` 覆盖 `wm_on` 只写一次与 `--with-wm` 无
+      `--frame-out` 的 exit 2。
+    - **边界/偏差**：主 sysroot 没有镜像 `libwm.z.so`（只在
+      `.work/sysroot-p06`），所以镜像侧 vtable 用**已提交的实测基线**
+      （`native/wm/surface/vtable_image_baseline.txt`，见 §18.3）锁定；
+      `vtable_check.py --image-so` 只是有镜像副本时的额外检查，不是门禁
+      依赖（不引入 p06）。
+
 ### 18.2 仍未决
 
 1. **51 个占位 SA id 与真实 id 对齐**：实现某个 SA 时改用
@@ -3574,10 +3635,83 @@ com.hapsim.fixture/
    JSNApi 1.1 + bootstrap ArkUI facade，按 P5-D0→D3 推进（见 §18.1 第 23
    项）。P5-D0 已实现；static VM（b）不采用。窗口/真实 RS 仍是 D2/D1 的
    独立卡点，证据见 `spikes/p5d/README.md`。
-7. **P5-D2 路线（A/B）待 owner 裁决**：评估结论与证据在
-   `spikes/p5d/README.md` §10（2026-12-23，只读取证）。建议主路径 A
-   （同 SONAME `libwm.z.so` + 本地 `Window` 派生对象），前提是 D2 调用方
-   与本地对象同头编译，且镜像头漂移（实测 `SetPrivacyMode` vtable slot
-   103 vs 源码 88）在 D3 前处理；B（4606 本地 stub）不能免掉真实 libwm
-   与 p06 闭包，且 parcel/fail-closed 成本更高。本项只登记建议，不改变
-   任何现有契约。
+7. ~~**P5-D2 路线（A/B）待 owner 裁决**~~ **已裁决并实现**：owner 选 A
+   （同 SONAME `libwm.z.so` + 本地 `Window` 派生对象），P5-D2 已落地，
+   契约见 §18.3、决策见 §18.1 第 25 项。评估证据在
+   `spikes/p5d/README.md` §10。镜像头漂移实测为 `SetPrivacyMode` 主组
+   slot **108** vs 源码 **88**（§10.2 早期写的 103 是重复减去 address
+   point 的算术笔误；`vtable_check.py` 实测 108，基线已按 108 锁定）。
+   B（4606 本地 stub）不采用：不能免掉真实 libwm 与 p06 闭包。
+
+### 18.3 P5-D2 窗口契约（本地 libwm facade）
+
+**适用范围（先说边界）**：本节只描述 `native/wm/` 的本地
+`libwm.z.so` 与其唯一调用方——我们自己的 native window facade
+（`facade.cpp` → runtime shim → engine）。调用方与本地 `Window` 用
+**同一份头文件、同一次构建**，ABI 自洽仅在此范围内成立。
+
+**四条硬约束**（owner 派发，D2 实现必须逐条满足）：
+
+1. **只对我们的调用方自洽**：不承诺镜像预编译的 ACE/AbilityRuntime
+   能直接虚调用本地 `Window` 对象，也不承担任何兼容含义。理由：镜像
+   `window.h` 在主组 `SetPrivacyMode` slot 108，源码 7.0.0.21 是 88
+   （实测，差 20），逐槽布局不同；把本地对象交给镜像消费者就是踩错
+   slot。D3 若要 ACE 调用本地窗口，必须先固定与镜像同版本的窗口头，
+   再走 vtable 基线。
+2. **加载期 fail-closed**：版本脚本（`native/wm/surface/wm.map`，节点
+   `1.0`、`local: *`）只导出 D2 用到的那一个 `Window::Create` 重载、
+   `WindowOption` 的 C1/C2/`SetWindowName`/`SetWindowType`/
+   `SetWindowMode` 与 `hapsim_wm_{create,show,destroy,version}`。其余
+   `Window` 重载/全局入口（`Find`/`GetTopWindow*`/
+   `WindowSceneSessionImpl`/`WindowImpl` 等）在加载期缺符号即失败；
+   **绝不 dlopen 真实 libwm**，也不伪造成功。`p5d2.sh` 用
+   `nm -D --defined-only` 逐符号断言这份白名单。
+3. **构建门禁**：`p5d2.sh` 断言 `readelf -d` 的 DT_NEEDED 恰为
+   `{libc++.so, libutils.z.so, libc.so}`（并用“多一个
+   libace_compatible.z.so”做自测，证明断言会红）；vtable 基线检查
+   （`native/wm/vtable_check.py`）断言本地对象 506 表项 / 503 函数表项
+   与命名 slot（0 `GetSurfaceNode`、54 `Destroy`、57 `Show`、88
+   `SetPrivacyMode`、162 `SetUIContentByName`），并锁定镜像
+   `WindowSceneSessionImpl` 主组 692、镜像 `SetPrivacyMode` 108、源码
+   88。基线文件的 3 处篡改自测必须全部被拒。
+4. **只用主 sysroot**：构建/链接/运行都在 `.work/sysroot`（+ SDK
+   clang）上完成；任何需要 p06 闭包的步骤都不做，遇到即停并报告。
+   镜像 `libwm.z.so` 只在 `.work/sysroot-p06`，因此镜像侧 vtable 由
+   `native/wm/surface/vtable_image_baseline.txt` 的**实测基线**锁定；
+   `--image-so`/`HAPSIM_WM_IMAGE_LIBWM` 只是有副本时的额外核对。
+
+**surface 与 Context 语义**
+
+- surface = D1 frame sink 句柄（`HapsimFrameConfig` + 写回调），不是
+  `RSSurfaceNode`。`GetSurfaceNode()` 恒返回 null，并发
+  `HAPSIM-WM-SURFACE surface=none detail=rs-surface-not-provided
+  appStarted=false`；sink 句柄缺失时 `create` 直接
+  `surface-unavailable`（`detail=sink-handle-missing`）。不构造任何
+  RS 对象。
+- `HapsimContext` 是 `AbilityRuntime::Context` 的最小桩（D3 扩展）：
+  36 个纯虚方法返回安全空值，bundleName 为 `com.hapsim.bootstrap`，
+  `GetProcessName()` 为 `hapsim`。它只满足 `Window::Create` 的签名，
+  不声称有任何 UI/系统能力。
+
+**事件与失败**（详见 §7.13 表）
+
+```
+HAPSIM-WM-SURFACE surface=none detail=rs-surface-not-provided appStarted=false
+HAPSIM-WM-CREATE instance=<i> window=hapsim-<i> surface=frame-sink appStarted=false
+HAPSIM-WM-SHOW instance=<i> window=hapsim-<i> frame=<n> appStarted=false
+HAPSIM-WM-DESTROY instance=<i> window=hapsim-<i> appStarted=false
+HAPSIM-WM-FAIL reason=<wm-create-failed|wm-show-failed|surface-unavailable|wm-without-frame|wm-destroy-failed> [detail=<d>] appStarted=false
+```
+
+`frame=<n>` 必须等于同次 `HAPSIM-FRAME-SINK-CALL` 与
+`HAPSIM-FRAME-WRITE` 的帧号，`hash` 必须是帧文件 SHA-256（Sink 只有
+一份实现，Show 通过回调调用 `hapsim_frame_sink_write`）。事件顺序为
+SURFACE → CREATE → SHOW → FRAME-WRITE → DESTROY → PAGE-OK；失败路径
+`appStarted=false`、无 `PAGE-OK`/`FRAME-WRITE`，且已创建的窗口仍会
+`Destroy`。
+
+**未实现的方法**：本地对象对 D2 调用路径以外的 `Window` 虚方法
+override 为显式失败（打印 `HAPSIM-WM-UNIMPL method=<m>
+result=unsupported appStarted=false`，返回
+`WM_ERROR_DEVICE_NOT_SUPPORT`），不沿用基类默认的 `WM_OK`（避免假
+成功）。`p5d2.sh` 断言正常路径的日志里没有 `HAPSIM-WM-UNIMPL`。

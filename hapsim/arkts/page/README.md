@@ -194,3 +194,25 @@ that needs a deferred global fails at execution (`ReferenceError` → typed
     and a hard 2 MiB cap on the final file (all chunks), rather than in Rust
     with a vendored `flate2`: no new dependency, and the encode failure stays
     next to the other sink failures.
+
+## Window-layer deviations (P5-D2)
+
+13. **No ArkUI window, no render service.** `--with-wm` creates a local
+    `OHOS::Rosen::Window` object from the same headers this tree builds
+    against; its surface is a handle to the D1 frame sink, not an
+    `RSSurfaceNode`.  `GetSurfaceNode()` returns null and emits
+    `HAPSIM-WM-SURFACE surface=none detail=rs-surface-not-provided`.
+    `Window::Show` only re-enters `hapsim_frame_sink_write`, so the pixels
+    are still the D1 CPU raster; `Destroy` frees the local object.
+14. **The local `Window` is not the image `libwm`.**  The same-SONAME shim
+    exports exactly the one `Window::Create` overload D2 calls plus the
+    `WindowOption` members and the `hapsim_wm_*` facade; every other Window
+    entry is absent at load time (fail-closed).  The image window headers
+    differ (`SetPrivacyMode` is vtable slot 108 there vs 88 in this source
+    tree), so no image-prebuilt ACE/AbilityRuntime compatibility is promised
+    or implied.  The context is a minimal `AbilityRuntime::Context` stub with
+    safe empty values; it grants no fake UI or system capability.
+15. **The page does not know about the window.**  `arkuiRender()` still
+    returns the `HAPSIMDRAW 1` draw list; the window is created, shown and
+    destroyed by the native facade/engine around that call, and every WM
+    event keeps `appStarted=false`.

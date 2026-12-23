@@ -9,15 +9,18 @@
 # no image-prebuilt ACE/AbilityRuntime compatibility is promised (the image
 # and source vtables differ, see the ABI-DRIFT line below).
 #
-# This script is the hard gate for the build side (commits 1-3):
+# This script is the hard gate for the whole batch:
 #   * main sysroot only: DT_NEEDED is exactly libc++.so/libutils.z.so/libc.so
 #   * export whitelist: exactly one Window::Create overload, no other Window
 #     entries, plus the HAPSIM facade symbols
 #   * local vtable baseline (506 entries / 503 function entries) and the
 #     committed image baseline (WindowSceneSessionImpl main group 692,
 #     SetPrivacyMode 108 vs source 88)
-# Behaviour (Create/Show/Destroy, frame write, typed failures) is exercised
-# below as the batch lands.
+#   * behaviour on the image loader: --with-wm is explicit (no silent
+#     downgrade), Window::Create/Show/Destroy produce the WM events, Show
+#     writes the D1 frame file (same hash/frame number as the D1 path), the
+#     surface is the frame-sink handle (GetSurfaceNode is null by contract),
+#     and the three wm-* failures are typed (exit 2, no PAGE-OK/FRAME-WRITE).
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -115,5 +118,325 @@ for mutation in \
     fi
 done
 echo "  vtable baseline mutation self-test: 3/3 rejected"
+
+# ---------------------------------------------------------------------------
+# Behaviour: the image loader, the real engine, the documented page.
+# ---------------------------------------------------------------------------
+ark_lib=$sysroot/system/lib64/platformsdk/libark_jsruntime.so
+[ -f "$ark_lib" ] || { echo "p5d2: missing $ark_lib (image runtime)" >&2; exit 2; }
+es2abc=${ES2ABC:-/opt/command-line-tools/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build/bin/es2abc}
+[ -x "$es2abc" ] || { echo "p5d2: missing es2abc at $es2abc (set ES2ABC)" >&2; exit 2; }
+
+toolchain=$root/.work/toolchain
+cargo_bin=${CARGO:-}
+if [ -z "$cargo_bin" ]; then
+    if command -v cargo >/dev/null 2>&1; then
+        cargo_bin=cargo
+    elif [ -x "$toolchain/cargo/bin/cargo" ]; then
+        cargo_bin=$toolchain/cargo/bin/cargo
+    else
+        echo "p5d2: cargo not found" >&2
+        exit 2
+    fi
+fi
+case "$cargo_bin" in
+    "$toolchain"/*)
+        RUSTUP_HOME=${RUSTUP_HOME:-$toolchain/rustup}
+        CARGO_HOME=${CARGO_HOME:-$toolchain/cargo}
+        export RUSTUP_HOME CARGO_HOME
+        ;;
+esac
+
+echo "== build CLI, engine and the documented page"
+"$cargo_bin" build -q -p hapsim-cli
+cli=$root/target/debug/hapsim
+"$root/native/engine/build-ohos.sh" >/dev/null
+engine=$root/native/engine/out/hapsim_engine_ohos
+"$root/arkts/bootstrap/build.sh" "$sysroot/system/framework/hapsim-bootstrap.abc" >/dev/null
+"$root/arkts/page/build.sh" "$sysroot/system/framework/hapsim-arkui.abc" >/dev/null
+[ -f "$sysroot/system/framework/hapsim-arkui.abc" ] \
+    || fail "arkts/page/build.sh produced no hapsim-arkui.abc"
+
+# The documented runtime needs the dev-sysroot libffrt overlay (same as p5d1).
+host_pack=$sysroot/system
+if [ ! -e "$host_pack/lib64/libffrt.so" ] && [ -e "$host_pack/lib64/ndk/libffrt.so" ]; then
+    host_pack=$tmp/host
+    mkdir -p "$host_pack/lib64"
+    for entry in "$sysroot/system"/*; do
+        name=${entry##*/}
+        [ "$name" = lib64 ] || ln -s "$entry" "$host_pack/$name"
+    done
+    for entry in "$sysroot/system/lib64"/*; do
+        ln -s "$entry" "$host_pack/lib64/${entry##*/}"
+    done
+    ln -s "$sysroot/system/lib64/ndk/libffrt.so" "$host_pack/lib64/libffrt.so"
+fi
+
+# Install the shim where P5-A injects it: $host/lib64/hapsim/shims/<arch>/.
+# The engine loads the same SONAME from the LD_LIBRARY_PATH prefix, exactly as
+# a launched run would; nothing here touches the p06 closure.
+shim_prefix=$host_pack/lib64/hapsim/shims/x86_64
+mkdir -p "$shim_prefix"
+cp "$wm_so" "$shim_prefix/libwm.z.so"
+
+make_conf() {
+    instance=$1
+    shift
+    "$cli" run com.hapsim.bootstrap --config-only --profile phone \
+        --host "$host_pack" --sysroot "$sysroot" \
+        --data-root "$tmp/data" --instance "$instance" "$@" >"$tmp/$instance.conf.txt" \
+        || fail "--config-only ($instance) failed"
+    sed -n 's/^HAPSIM-CONFIG-OK //p' "$tmp/$instance.conf.txt"
+}
+
+libpath_of() {
+    sed -n 's/^env *= *LD_LIBRARY_PATH=//p' "$1" | head -n 1 \
+        | sed "s|\${H}|$host_pack|g; s|\${SYSROOT}|$sysroot|g"
+}
+
+run_engine_with() {
+    # $1: library-path prefix ("" for none), $2: conf, $3: log
+    libpath=$(libpath_of "$2")
+    [ -z "$1" ] || libpath=$1:$libpath
+    set +e
+    LD_LIBRARY_PATH="$libpath" "$engine" "$2" \
+        --bundle com.hapsim.bootstrap --module entry --headless >"$3" 2>&1
+    code=$?
+    set -e
+}
+
+run_engine() {
+    run_engine_with "$shim_prefix" "$1" "$2"
+}
+
+run_engine_noshim() {
+    run_engine_with "" "$1" "$2"
+}
+
+run_cli() {
+    log=$1
+    shift
+    set +e
+    "$cli" "$@" >"$log" 2>&1
+    code=$?
+    set -e
+}
+
+header_len() {
+    off=$(LC_ALL=C grep -abo 'ENDHDR' "$1" | head -n 1 | cut -d: -f1)
+    [ -n "$off" ] || fail "$1 has no ENDHDR header"
+    echo $((off + 7))
+}
+
+pixel() {
+    od -An -v -tu1 -j "$2" -N 4 "$1" | tr -s ' ' | sed 's/^ //; s/ $//'
+}
+
+field_count() {
+    printf '%s\n' "$1" | tr ' ' '\n' | grep -c "^$2=" || true
+}
+field_value() {
+    printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p" | head -n 1
+}
+
+# Exactly one WM event line of $1, and its fields must be $2.. verbatim.
+wm_line() {
+    log=$1
+    tag=$2
+    shift 2
+    lines=$(grep "HAPSIM-WM-$tag " "$log" || true)
+    count=$(printf '%s\n' "$lines" | grep -c 'HAPSIM-WM-' || true)
+    [ "$count" -eq 1 ] || fail "$log: expected one HAPSIM-WM-$tag line, found $count"
+    [ "$(field_count "$lines" appStarted)" -eq 1 ] \
+        || fail "$log: WM-$tag line lacks exactly one appStarted: $lines"
+    [ "$(field_value "$lines" appStarted)" = false ] \
+        || fail "$log: WM-$tag line is not appStarted=false: $lines"
+    printf '%s\n' "$lines"
+}
+
+# Order check: each needle must appear once, in the given order.
+ordered() {
+    log=$1
+    shift
+    prev=0
+    for needle in "$@"; do
+        n=$(grep -n "$needle" "$log" | head -n 1 | cut -d: -f1)
+        [ -n "$n" ] || fail "$log: missing '$needle' (order check)"
+        [ "$n" -gt "$prev" ] || fail "$log: '$needle' is out of order"
+        prev=$n
+    done
+}
+
+echo "== switch validation: --with-wm requires --frame-out (CLI and engine)"
+run_cli "$tmp/cli-wm-alone.log" run com.hapsim.bootstrap --with-wm
+[ "$code" -eq 2 ] || fail "--with-wm alone: expected exit 2, got $code"
+grep -q -- '--with-wm requires --frame-out' "$tmp/cli-wm-alone.log" \
+    || fail "the CLI did not name --frame-out as the requirement"
+
+wm_conf=$(make_conf p5d2-wm --with-arkui --frame-out frame.rgba --with-wm)
+grep -qE '^wm_on[[:space:]]+= 1$' "$wm_conf" || fail "wm_on conf key missing"
+# Tampered conf: wm_on without frame_out must be an explicit engine error.
+grep -v '^frame_' "$wm_conf" >"$tmp/wm-noframe.conf"
+run_engine "$tmp/wm-noframe.conf" "$tmp/wm-noframe.log"
+[ "$code" -eq 2 ] || { tail -20 "$tmp/wm-noframe.log"; fail "wm without frame_out: expected exit 2, got $code"; }
+grep -q 'HAPSIM-WM-FAIL reason=wm-without-frame appStarted=false' "$tmp/wm-noframe.log" \
+    || fail "wm without frame_out did not emit its typed event"
+grep -q 'reason=wm-without-frame' "$tmp/wm-noframe.log" \
+    || fail "wm-without-frame did not reach the engine status line"
+
+echo "== switch off: the D1 conf and events are unchanged"
+eq_d1=$(make_conf p5d2-eq --with-arkui --frame-out frame.rgba)
+cp "$eq_d1" "$tmp/eq-d1.conf"
+if grep -q '^wm_on' "$tmp/eq-d1.conf"; then
+    fail "a run without --with-wm leaked wm_on"
+fi
+eq_wm=$(make_conf p5d2-eq --with-arkui --frame-out frame.rgba --with-wm)
+grep -v '^wm_on' "$eq_wm" >"$tmp/eq-wm-minus.conf"
+cmp -s "$tmp/eq-d1.conf" "$tmp/eq-wm-minus.conf" \
+    || fail "--with-wm changed the conf by more than the wm_on key"
+run_engine "$tmp/eq-d1.conf" "$tmp/eq-d1.log"
+[ "$code" -eq 0 ] || { tail -20 "$tmp/eq-d1.log"; fail "D1 control run exited $code"; }
+if grep -q 'HAPSIM-WM-' "$tmp/eq-d1.log"; then
+    fail "a run without --with-wm emitted a WM event"
+fi
+grep -q 'HAPSIM-FRAME-SINK-CALL frame=1 nodes=2 types=Column>Text sink=file appStarted=false' \
+    "$tmp/eq-d1.log" || fail "the D1 sink call changed"
+grep -q 'HAPSIM-FRAME-WRITE ' "$tmp/eq-d1.log" || fail "the D1 frame write disappeared"
+grep -q 'HAPSIM-ARKUI-PAGE-OK module=com.hapsim.Bootstrap entry=arkuiRender appStarted=false' \
+    "$tmp/eq-d1.log" || fail "the D1 PAGE-OK line changed"
+# The D1 path is deterministic and stays so.
+cp "$tmp/data/run/p5d2-eq/frame.rgba" "$tmp/eq-d1.first"
+sed 's/^frame_force.*/frame_force   = 1/' "$tmp/eq-d1.conf" >"$tmp/eq-d1-force.conf"
+run_engine "$tmp/eq-d1-force.conf" "$tmp/eq-d1.log2"
+[ "$code" -eq 0 ] || fail "the D1 control rerun exited $code"
+cmp -s "$tmp/eq-d1.first" "$tmp/data/run/p5d2-eq/frame.rgba" \
+    || fail "the D1 control run is not deterministic"
+
+echo "== happy path: Create -> Show writes the frame -> Destroy"
+run_engine "$wm_conf" "$tmp/wm.log"
+[ "$code" -eq 0 ] || { tail -30 "$tmp/wm.log"; fail "wm engine exited $code"; }
+wm_frame=$tmp/data/run/p5d2-wm/frame.rgba
+[ -f "$wm_frame" ] || fail "Window::Show did not write the frame file"
+[ "$(stat -c '%a' "$wm_frame")" = 600 ] || fail "the frame file is not mode 0600"
+
+surface_line=$(wm_line "$tmp/wm.log" SURFACE)
+case "$surface_line" in
+    *'surface=none detail=rs-surface-not-provided'*) ;;
+    *) fail "GetSurfaceNode did not return null by contract: $surface_line" ;;
+esac
+create_line=$(wm_line "$tmp/wm.log" CREATE)
+case "$create_line" in
+    *"instance=p5d2-wm window=hapsim-p5d2-wm surface=frame-sink"*) ;;
+    *) fail "WM-CREATE fields are wrong: $create_line" ;;
+esac
+show_line=$(wm_line "$tmp/wm.log" SHOW)
+case "$show_line" in
+    *"instance=p5d2-wm window=hapsim-p5d2-wm frame="*) ;;
+    *) fail "WM-SHOW fields are wrong: $show_line" ;;
+esac
+destroy_line=$(wm_line "$tmp/wm.log" DESTROY)
+case "$destroy_line" in
+    *"instance=p5d2-wm window=hapsim-p5d2-wm"*) ;;
+    *) fail "WM-DESTROY fields are wrong: $destroy_line" ;;
+esac
+# The frame the window showed is the frame the engine wrote and the page drew.
+sink_frame=$(grep 'HAPSIM-FRAME-SINK-CALL ' "$tmp/wm.log" \
+    | sed -n 's/.* frame=\([0-9]*\) .*/\1/p' | head -n 1)
+show_frame=$(field_value "$show_line" frame)
+write_line=$(grep 'HAPSIM-FRAME-WRITE ' "$tmp/wm.log" || true)
+[ -n "$write_line" ] || fail "the wm run wrote no HAPSIM-FRAME-WRITE"
+write_frame=$(field_value "$write_line" frame)
+[ "$show_frame" = "$sink_frame" ] || fail "WM-SHOW frame $show_frame != sink $sink_frame"
+[ "$write_frame" = "$sink_frame" ] || fail "FRAME-WRITE frame $write_frame != sink $sink_frame"
+wm_hash=$(field_value "$write_line" hash)
+[ "$wm_hash" = "$(sha256sum "$wm_frame" | cut -d' ' -f1)" ] \
+    || fail "FRAME-WRITE hash != sha256 of the file the window showed"
+printf '%s\n' "$write_line" | grep -q "path=$wm_frame w=320 h=240 format=rgba8 frame=1 " \
+    || fail "FRAME-WRITE fields are wrong: $write_line"
+# Event order: surface probe -> create -> show -> frame write -> destroy ->
+# PAGE-OK.  Destroy must happen after the write and before success.
+ordered "$tmp/wm.log" \
+    'HAPSIM-WM-SURFACE ' \
+    'HAPSIM-WM-CREATE ' \
+    'HAPSIM-WM-SHOW ' \
+    'HAPSIM-FRAME-WRITE ' \
+    'HAPSIM-WM-DESTROY ' \
+    'HAPSIM-ARKUI-PAGE-OK '
+if grep -q 'HAPSIM-WM-UNIMPL' "$tmp/wm.log"; then
+    fail "an unimplemented Window method was called"
+fi
+if grep -q 'HAPSIM-WM-FAIL' "$tmp/wm.log"; then
+    fail "the happy path emitted a WM failure: $(grep 'HAPSIM-WM-FAIL' "$tmp/wm.log" | head -n1)"
+fi
+
+# Pixels: the same CPU raster the D1 gate proves, now reached through Show.
+hdr=$(header_len "$wm_frame")
+[ "$(pixel "$wm_frame" "$hdr")" = "255 255 255 255" ] \
+    || fail "the shown frame top-left pixel is not opaque white"
+[ "$(pixel "$wm_frame" $((hdr + (12 * 320 + 18) * 4)))" = "0 0 0 255" ] \
+    || fail "the shown frame is missing the Text glyph ink"
+
+# Determinism: Destroy cleans up, and a forced rerun reproduces the bytes.
+cp "$wm_frame" "$tmp/wm.first"
+sed 's/^frame_force.*/frame_force   = 1/' "$wm_conf" >"$tmp/wm-force.conf"
+run_engine "$tmp/wm-force.conf" "$tmp/wm2.log"
+[ "$code" -eq 0 ] || { tail -20 "$tmp/wm2.log"; fail "the forced wm rerun exited $code"; }
+cmp -s "$tmp/wm.first" "$wm_frame" || fail "two wm runs produced different frame bytes"
+wm_line "$tmp/wm2.log" DESTROY >/dev/null
+
+echo "== typed failure: wm-create-failed (shim not on the library path)"
+run_engine_noshim "$wm_conf" "$tmp/wm-nolib.log"
+[ "$code" -eq 2 ] || { tail -20 "$tmp/wm-nolib.log"; fail "missing shim: expected exit 2, got $code"; }
+grep -q 'HAPSIM-WM-FAIL reason=wm-create-failed detail=library-unavailable appStarted=false' \
+    "$tmp/wm-nolib.log" || fail "the missing shim did not fail as wm-create-failed/library-unavailable"
+grep -q 'reason=wm-create-failed' "$tmp/wm-nolib.log" \
+    || fail "wm-create-failed did not reach the engine status line"
+if grep -q 'HAPSIM-FRAME-WRITE\|HAPSIM-ARKUI-PAGE-OK' "$tmp/wm-nolib.log"; then
+    fail "a missing shim still reported success (silent fallback to D1?)"
+fi
+
+echo "== typed failure: wm-show-failed (the sink refuses an existing file)"
+fail_frame=$tmp/data/run/p5d2-wmfail/frame.rgba
+mkdir -p "$(dirname "$fail_frame")"
+printf 'old\n' >"$fail_frame"
+fail_conf=$(make_conf p5d2-wmfail --with-arkui --frame-out frame.rgba --with-wm)
+run_engine "$fail_conf" "$tmp/wm-showfail.log"
+[ "$code" -eq 2 ] || { tail -20 "$tmp/wm-showfail.log"; fail "existing frame: expected exit 2, got $code"; }
+grep -q 'HAPSIM-WM-FAIL reason=wm-show-failed detail=exists appStarted=false' "$tmp/wm-showfail.log" \
+    || fail "the refusing sink did not fail as wm-show-failed/detail=exists"
+grep -q 'reason=wm-show-failed' "$tmp/wm-showfail.log" \
+    || fail "wm-show-failed did not reach the engine status line"
+[ "$(cat "$fail_frame")" = old ] || fail "the refused run changed the existing file"
+if grep -q 'HAPSIM-FRAME-WRITE\|HAPSIM-ARKUI-PAGE-OK' "$tmp/wm-showfail.log"; then
+    fail "a failed Show still reported success"
+fi
+# A failed Show still destroys the window (no leak).
+wm_line "$tmp/wm-showfail.log" DESTROY >/dev/null
+
+echo "== typed failure: surface-unavailable (facade probe)"
+probe_lib=$shim_prefix:$sysroot/system/lib64:$sysroot/system/lib64/chipset-pub-sdk:$sysroot/system/lib:$sysroot/system/lib64/ndk
+set +e
+LD_LIBRARY_PATH="$probe_lib" "$loader" "$wm_out/wm_probe" >"$tmp/probe.log" 2>&1
+code=$?
+set -e
+[ "$code" -eq 0 ] || { cat "$tmp/probe.log" >&2; fail "wm_probe exited $code"; }
+grep -q 'HAPSIM-WM-FAIL reason=surface-unavailable detail=sink-handle-missing appStarted=false' \
+    "$tmp/probe.log" || fail "the probe did not reject a missing sink handle as surface-unavailable"
+grep -q 'WM-PROBE-SURFACE-UNAVAILABLE ok=1' "$tmp/probe.log" \
+    || fail "the surface-unavailable probe case failed"
+grep -q 'WM-PROBE-CREATE-FAILED ok=1' "$tmp/probe.log" || fail "the create-failed probe case failed"
+grep -q 'WM-PROBE-SHOW-DESTROY-OK sink_calls=1 frame=7' "$tmp/probe.log" \
+    || fail "the probe's happy path did not call the sink exactly once"
+grep -q 'WM-PROBE-SHOW-FAILED ok=1 detail=exists' "$tmp/probe.log" \
+    || fail "the probe did not carry the sink failure detail"
+grep -q 'WM-PROBE-OK' "$tmp/probe.log" || fail "wm_probe did not print its OK marker"
+
+echo "== appStarted stays false on every wm path"
+for log in "$tmp/wm.log" "$tmp/wm2.log" "$tmp/wm-noframe.log" "$tmp/wm-nolib.log" \
+    "$tmp/wm-showfail.log" "$tmp/probe.log" "$tmp/eq-d1.log"; do
+    if grep -q 'appStarted=true' "$log"; then
+        fail "$log claims appStarted=true"
+    fi
+done
 
 echo "P5D2-INTEGRATION-OK"

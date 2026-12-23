@@ -363,6 +363,9 @@ echo "== P5-D0 page execution (1.1 runtime facade)"
 echo "== P5-D1 software frame sink (CPU pixels)"
 "$root/tests/integration/p5d1.sh" | tail -1
 
+echo "== P5-D2 local libwm window facade over the D1 sink"
+"$root/tests/integration/p5d2.sh" | tail -1
+
 echo "== P5 soft-gate drill"
 p5_drill
 
