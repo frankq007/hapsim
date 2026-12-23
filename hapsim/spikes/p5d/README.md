@@ -48,6 +48,13 @@
 复现（真实镜像；`/tmp/p5d/host` 是 P0.6 闭包 + dev sysroot 的 64 位
 overlay，含 `libffrt.so` 的 host 覆盖）：
 
+前置：`.work/sysroot` 已是镜像 sysroot；`native/engine/build-ohos.sh`
+产出 `native/engine/out/hapsim_engine_ohos`；把镜像的
+`/system/etc/etsstdlib.abc` 放到 `.work/sysroot/system/etc/`（默认提取可能
+不含它）；conf 用 `hapsim run --with-etsstdlib --config-only`（以及不带
+开关的对照）生成。`/tmp/p5d/host` 只是本次 spike 的临时 overlay，路径可按
+`--host` 换成自己的。
+
 ```bash
 H=/tmp/p5d/host
 LP="$H/lib64:$H/../vendor/lib64:$H/../vendor/lib64/chipsetsdk:$H/../vendor/lib64/chipset-sdk:$H/lib64/chipset-pub-sdk:$H/lib64/chipset-sdk:$H/lib64/platformsdk:$H/lib64/priv-platformsdk:$H/lib64/priv-module:$H/lib64/module:$H/lib64/module/data:$H/lib64/module/multimedia:$H/lib64/module/security:$H/../lib64:$H/lib64/llndk:$H/lib64/chipset-sdk-sp:$H/../vendor/lib64/chipset-sdk-sp:$H/lib64/module/ani"
