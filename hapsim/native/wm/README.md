@@ -31,13 +31,15 @@ must be the first include path.
 
 `surface/wm.map` (version node `1.0`, `local: *`) exports only:
 
-- the 5-argument `Window::Create` overload D2 calls,
 - `WindowOption::{C1,C2,SetWindowName,SetWindowType,SetWindowMode}`,
 - `hapsim_wm_create` / `hapsim_wm_show` / `hapsim_wm_destroy` /
   `hapsim_wm_version`.
 
-Every other `Window` entry is absent, so a consumer that expects it fails at
-load time instead of binding to a half-object.
+There is **no `Window::Create` export** (PM 2026-12-24 decision A): the
+facade calls it inside this same DSO, so the call binds at link time and
+never enters the dynamic table.  `WindowOption` alone cannot construct a
+`Window`.  Every other `Window` entry is absent, so a consumer that expects
+it fails at load time instead of binding to a half-object.
 
 ## Behaviour
 
@@ -47,10 +49,14 @@ load time instead of binding to a half-object.
 - `GetSurfaceNode()` returns null and prints
   `HAPSIM-WM-SURFACE surface=none detail=rs-surface-not-provided`: the
   surface is the frame-sink handle, not an `RSSurfaceNode`.
-- Every other overridden `Window` method prints
-  `HAPSIM-WM-UNIMPL method=… result=unsupported` and returns
-  `WM_ERROR_DEVICE_NOT_SUPPORT`; the base class's default `WM_OK` is never
-  reused (no fake success).
+- The nine other overridden `Window` methods the D2 path never calls
+  (`Hide`/`MoveTo`/`Resize`/`RequestFocus`/`Maximize`/`Minimize`/`Restore`/
+  `SetFullScreen`/`GetUIContent`) print
+  `HAPSIM-WM-UNIMPL method=… result=unsupported` and return
+  `WM_ERROR_DEVICE_NOT_SUPPORT`.  This is a closed list, not a general
+  property: every `Window` virtual not overridden keeps the base class
+  default (some return `WM_OK`), a known D2 deviation the D2 call path
+  never reaches.  The probe calls `Hide`/`Resize` directly to pin it.
 - `context_stub.*` is a minimal `AbilityRuntime::Context` (safe empty values,
   bundle name `com.hapsim.bootstrap`) used only to satisfy the `Create`
   signature.

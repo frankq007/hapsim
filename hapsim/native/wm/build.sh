@@ -112,9 +112,14 @@ objs="$out/local_window.o $out/event_sanitize.o"
     -l:libc++.so -l:libutils.z.so
 
 if [ -f "$here/probe/wm_probe.c" ]; then
-    "$clang" -O2 -Wall -Wextra -Werror -I"$here" \
+    # The probe is C++ (compiled with -x c++): besides the dlopen contract it
+    # calls the overridden-but-unimplemented Window methods directly, so it
+    # links local_window.o and needs the same header set as the DSO.
+    # shellcheck disable=SC2086
+    "$clangxx" $cxxflags -x c++ -o "$out/wm_probe" \
+        "$here/probe/wm_probe.c" -x none "$out/local_window.o" \
         -Wl,--dynamic-linker="$sysroot/system/lib/ld-musl-x86_64.so.1" \
-        -o "$out/wm_probe" "$here/probe/wm_probe.c" -ldl
+        -L"$libcxx_dir" -L"$utils_dir" -l:libc++.so -l:libutils.z.so -ldl
 fi
 
 echo "built $out/libwm.z.so"

@@ -1204,11 +1204,13 @@ hilog 等 shim 仍按 §8 的后续步骤补，目录与注入方式不变。
 `native/wm/`，输出 `native/shims/out/<arch>/libwm.z.so`，安装后位于
 `${H}/lib64/hapsim/shims/<arch>/`，由同一 `LD_LIBRARY_PATH` 前缀命中；
 它与 §7.3.2 的 samgr/ipc shim 一起构成 P5 的注入目录。与 samgr/ipc
-不同，它**不转发真实库**：版本脚本只导出 D2 用到的一个
-`Window::Create` 重载、`WindowOption` 的 4 个成员和 `hapsim_wm_*`
-门面，其余符号在加载期缺失即失败（fail-closed，绝不 dlopen 镜像
-libwm）。契约与四条硬约束见 §18.3，验收在
-`tests/integration/p5d2.sh`。
+不同，它**不转发真实库**：版本脚本只导出 `WindowOption` 的 5 个成员
+（C1/C2/`SetWindowName`/`SetWindowType`/`SetWindowMode`）与
+`hapsim_wm_*` 门面，**不导出任何 `Window::Create` 重载**——facade 的
+Create 调用是同库内部绑定，不进动态表（同签名 Create 也已移除，
+PM 2026-12-24 裁决 A）；`WindowOption` 单独不能构造 `Window`。其余
+符号在加载期缺失即失败（fail-closed，绝不 dlopen 镜像 libwm）。契约与
+四条硬约束见 §18.3，验收在 `tests/integration/p5d2.sh`。
 
 **P5-A spike 结果（2026-12-23，代码在 `native/shims/`）：**
 
@@ -3582,7 +3584,12 @@ com.hapsim.fixture/
       `Destroy`。事件 `HAPSIM-WM-SURFACE`/`-CREATE`/`-SHOW`/`-DESTROY`
       各一次且有序（SURFACE→CREATE→SHOW→FRAME-WRITE→DESTROY→PAGE-OK），
       均带 `instance=`/`window=`（SHOW 另带 `frame=`）与
-      `appStarted=false`；所有值经共享消毒器。
+      `appStarted=false`；所有值经共享消毒器。消毒在这里是**纵深防御**：
+      当前输入面不含自由文本——`instance` 走 launcher 白名单，
+      `window_name=hapsim-<instance>`，失败 `detail` 为字面量——但 facade
+      的 C ABI 不依赖调用方守规矩，`wm_probe` 用含空格/`=`/控制字符的
+      敌意 instance、window 名与 sink detail 断言显示值被替换为 `_`、无
+      伪造字段，且权威 `out->detail` 保持原值。
     - **surface 语义**：就是 D1 frame sink 句柄，不是 `RSSurfaceNode`；
       `GetSurfaceNode()` 返回 null + `HAPSIM-WM-SURFACE
       surface=none detail=rs-surface-not-provided`；engine 不会给它
@@ -3594,9 +3601,14 @@ com.hapsim.fixture/
     - **构建**：仓库内 shadow `__config_site`（`_LIBCPP_ABI_NAMESPACE=__h`）
       + `-nostdlib++` + 主 sysroot 的 `libc++.so`/`libutils.z.so`；
       DT_NEEDED 恰为 `{libc++.so, libutils.z.so, libc.so}`（`p5d2.sh`
-      断言，绝无 p06）。未实现的 `Window` 方法 override 为显式失败
-      （`WM_ERROR_DEVICE_NOT_SUPPORT` + `HAPSIM-WM-UNIMPL`）；
-      `p5d2.sh` 断言正常路径不会调用它们。
+      断言，绝无 p06）。动态导出面只有 `WindowOption` 的 5 个成员与
+      `hapsim_wm_*`，**不含任何 `Window::Create` 重载**（见 §18.3 硬约束
+      2）。本地对象只对它在 `native/wm/local_window.cpp` 里**实际
+      override 的**那组 `Window` 虚方法显式失败
+      （`WM_ERROR_DEVICE_NOT_SUPPORT` + `HAPSIM-WM-UNIMPL`）；其余未
+      override 的 `Window` 虚方法沿用基类默认，属 D2 已知偏差，D2 调用
+      路径不触及。`p5d2.sh` 断言正常路径不会调用它们，并用 `wm_probe`
+      直接调 `Hide`/`Resize` 钉住显式失败。
     - **类型化失败**：`wm-create-failed` / `wm-show-failed` /
       `surface-unavailable`（+ 防御性的 `wm-destroy-failed`），exit 2、
       无 `PAGE-OK`/`FRAME-WRITE`，见 §7.13 表。
@@ -3658,14 +3670,19 @@ com.hapsim.fixture/
    （实测，差 20），逐槽布局不同；把本地对象交给镜像消费者就是踩错
    slot。D3 若要 ACE 调用本地窗口，必须先固定与镜像同版本的窗口头，
    再走 vtable 基线。
-2. **加载期 fail-closed**：版本脚本（`native/wm/surface/wm.map`，节点
-   `1.0`、`local: *`）只导出 D2 用到的那一个 `Window::Create` 重载、
+2. **加载期 fail-closed：动态导出面不含任何 `Window::Create` 重载**
+   （PM 2026-12-24 裁决 A：同签名 Create 也已移除），所以任何外部绑定
+   都不可能——facade 的 Create 调用是同库内部链接，不进动态表。版本
+   脚本（`native/wm/surface/wm.map`，节点 `1.0`、`local: *`）仍导出
    `WindowOption` 的 C1/C2/`SetWindowName`/`SetWindowType`/
-   `SetWindowMode` 与 `hapsim_wm_{create,show,destroy,version}`。其余
-   `Window` 重载/全局入口（`Find`/`GetTopWindow*`/
-   `WindowSceneSessionImpl`/`WindowImpl` 等）在加载期缺符号即失败；
-   **绝不 dlopen 真实 libwm**，也不伪造成功。`p5d2.sh` 用
-   `nm -D --defined-only` 逐符号断言这份白名单。
+   `SetWindowMode`（`WindowOption` 单独不能构造 `Window`）与
+   `hapsim_wm_{create,show,destroy,version}`。其余 `Window` 重载/全局
+   入口（`Find`/`GetTopWindow*`/`WindowSceneSessionImpl`/`WindowImpl`
+   等）在加载期缺符号即失败；**绝不 dlopen 真实 libwm**，也不伪造成功。
+   `p5d2.sh` 用 `nm -D --defined-only` 的 mangling 前缀与去修饰名
+   （`nm -DC`）双查断言“零 `Window::Create`”，并逐符号断言其余白名单；
+   `wm_probe` 在 `dlopen` 成功后用 `dlsym` 精确名与 `.dynsym` 家族前缀
+   扫描复核整族缺失。
 3. **构建门禁**：`p5d2.sh` 断言 `readelf -d` 的 DT_NEEDED 恰为
    `{libc++.so, libutils.z.so, libc.so}`（并用“多一个
    libace_compatible.z.so”做自测，证明断言会红）；vtable 基线检查
@@ -3710,8 +3727,17 @@ SURFACE → CREATE → SHOW → FRAME-WRITE → DESTROY → PAGE-OK；失败路�
 `appStarted=false`、无 `PAGE-OK`/`FRAME-WRITE`，且已创建的窗口仍会
 `Destroy`。
 
-**未实现的方法**：本地对象对 D2 调用路径以外的 `Window` 虚方法
-override 为显式失败（打印 `HAPSIM-WM-UNIMPL method=<m>
-result=unsupported appStarted=false`，返回
-`WM_ERROR_DEVICE_NOT_SUPPORT`），不沿用基类默认的 `WM_OK`（避免假
-成功）。`p5d2.sh` 断言正常路径的日志里没有 `HAPSIM-WM-UNIMPL`。
+**未实现的方法（限定为实际 override 的那一组，不是普遍性质）**：本地
+对象只在 `native/wm/local_window.cpp` 里对它**实际 override 的** `Window`
+虚方法显式失败：共 12 个 override，其中 3 个实现 D2 路径
+（`Show`/`Destroy`/`GetSurfaceNode`），9 个显式失败（打印
+`HAPSIM-WM-UNIMPL method=<m> result=unsupported appStarted=false`，返回
+`WM_ERROR_DEVICE_NOT_SUPPORT`）。其余 `Window` 虚方法**未 override**，
+沿用基类默认；源码 `window.h` 实测 `Window` 类共 486 个虚方法，其中
+未 override 且默认实现含 `return WMError::WM_OK;` 的有 148 个（157 个
+含该 return，9 个已被本对象 override）。这些“未 override 且基类返回
+`WM_OK`”的方法是 **D2 已知偏差**，D2 调用路径不触及（不是“所有未实现
+方法都显式失败”的普遍承诺）。`p5d2.sh` 断言正常路径日志里没有
+`HAPSIM-WM-UNIMPL`；`wm_probe` 直接调 `Hide`/`Resize`，断言打印
+`HAPSIM-WM-UNIMPL method=…` 且返回 `WM_ERROR_DEVICE_NOT_SUPPORT`，把任一
+方法改成返回 `WM_OK` 会红。

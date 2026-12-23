@@ -626,8 +626,9 @@ draw/帧配置交给现有 `native/framesink`。
    运行时踩错 slot。
 
 **D2 落地结果（2026-12-23，代码在 `native/wm/`）：** 上述前提 1–5 已全部
-实现并成为硬门禁：`libwm.z.so` 只导出 D2 用到的 `Window::Create` 重载 +
-`WindowOption` 成员 + `hapsim_wm_*`；DT_NEEDED 恰为
+实现并成为硬门禁：`libwm.z.so` 的动态导出面只有 `WindowOption` 成员 +
+`hapsim_wm_*`，不含任何 `Window::Create` 重载（Create 由 facade 在同库
+内部调用，PM 2026-12-24 裁决 A 移除了同签名导出）；DT_NEEDED 恰为
 `libc++/libutils/libc`（裸 `readelf` 断言 + 负例自测）；本地 vtable
 （506 表项 / 503 函数表项）与镜像基线（主组 692、SetPrivacyMode 108）
 由 `native/wm/vtable_check.py` 锁定，基线 3 处篡改自测全红；engine 经

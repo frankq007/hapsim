@@ -11,10 +11,17 @@
  * virtual-call this object.  See spikes/p5d/README.md §10 and
  * DESIGN §7.3.2.
  *
- * Only the one Window::Create overload D2 uses is implemented.  Every other
- * Window export (the two other Create overloads, Find, GetTopWindow*, ...) is
- * absent from the version script, so a consumer that imports it fails at
- * load time instead of getting a fake success.
+ * Only the one Window::Create overload D2 uses is implemented, and it is NOT
+ * exported: the facade calls it inside this same DSO, so the call binds at
+ * link time (PM 2026-12-24 decision A).  No Window export at all is in the
+ * version script, so a consumer that imports any of them (the two other
+ * Create overloads, Find, GetTopWindow*, ...) fails at load time instead of
+ * getting a fake success.
+ *
+ * The explicit failures below are a closed list of the nine methods this
+ * object actually overrides beyond the D2 path.  Every other Window virtual
+ * is left to the base class default; those that return WM_OK are a known D2
+ * deviation the D2 call path does not reach (DESIGN §18.3).
  */
 #include "local_window.h"
 

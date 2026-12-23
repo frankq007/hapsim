@@ -1,18 +1,21 @@
 /* P5-D2 local libwm.z.so export whitelist (route A).
  *
- * Deliberately minimal: the one Window::Create overload the local facade
- * calls, the WindowOption members that call path needs, and the HAPSIM-only
- * facade entries.  `local: *` hides everything else, so an image consumer
- * that imports a different Window entry (the two other Create overloads,
- * Find, GetTopWindow*, ...) fails at load time instead of binding to a
- * half-object.  The version node is `1.0`, matching the image libwm.
+ * Deliberately minimal: the WindowOption members the local facade calls and
+ * the HAPSIM-only facade entries.  There is NO Window::Create export (PM
+ * 2026-12-24 decision A): the facade calls Create from inside this same
+ * DSO, so that call binds to the local definition at link time and never
+ * needs a dynamic-table entry.  `local: *` hides everything else, so an
+ * image consumer that imports any Window entry (all three Create
+ * overloads, Find, GetTopWindow*, ...) fails at load time instead of
+ * binding to a half-object.  WindowOption alone cannot construct a Window.
+ * The version node is `1.0`, matching the image libwm.
  *
- * The Create mangling is the std::__h build from native/wm/shadow, verified
- * byte-for-byte against the image symbol in spikes/p5d/README.md §10.2.
+ * The internal Create mangling is the std::__h build from native/wm/shadow,
+ * verified byte-for-byte against the image symbol in spikes/p5d/README.md
+ * §10.2; it is now local, not exported.
  */
 1.0 {
   global:
-    _ZN4OHOS5Rosen6Window6CreateERKNSt3__h12basic_stringIcNS2_11char_traitsIcEENS2_9allocatorIcEEEERNS_4sptrINS0_12WindowOptionEEERKNS2_10shared_ptrINS_14AbilityRuntime7ContextEEERNS0_7WMErrorERKNSF_INS0_11RSUIContextEEE;
     _ZN4OHOS5Rosen12WindowOptionC1Ev;
     _ZN4OHOS5Rosen12WindowOptionC2Ev;
     _ZN4OHOS5Rosen12WindowOption13SetWindowNameERKNSt3__h12basic_stringIcNS2_11char_traitsIcEENS2_9allocatorIcEEEE;

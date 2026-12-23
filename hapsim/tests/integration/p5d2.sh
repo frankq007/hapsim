@@ -2,17 +2,19 @@
 # P5-D2 acceptance: local libwm.z.so (route A) behind the D1 frame sink.
 #
 # Route A was chosen by the owner from spikes/p5d/README.md §10.  The local
-# library implements exactly one Window::Create overload plus the WindowOption
-# members the local facade calls; everything else is hidden by the version
-# script, so an image consumer fails at load time instead of binding to a
-# half-object.  The caller is our own facade, built from the same headers:
-# no image-prebuilt ACE/AbilityRuntime compatibility is promised (the image
-# and source vtables differ, see the ABI-DRIFT line below).
+# library implements one Window::Create overload for its own facade but does
+# not export it (the facade's call binds inside the same DSO); only the
+# WindowOption members that call path needs and the hapsim_wm_* entries are
+# in the dynamic table.  Everything else is hidden by the version script, so
+# an image consumer fails at load time instead of binding to a half-object.
+# The caller is our own facade, built from the same headers: no
+# image-prebuilt ACE/AbilityRuntime compatibility is promised (the image and
+# source vtables differ, see the ABI-DRIFT line below).
 #
 # This script is the hard gate for the whole batch:
 #   * main sysroot only: DT_NEEDED is exactly libc++.so/libutils.z.so/libc.so
-#   * export whitelist: exactly one Window::Create overload, no other Window
-#     entries, plus the HAPSIM facade symbols
+#   * export whitelist: no Window::Create export of any overload, no other
+#     Window entries, the WindowOption members and the HAPSIM facade symbols
 #   * local vtable baseline (506 entries / 503 function entries) and the
 #     committed image baseline (WindowSceneSessionImpl main group 692,
 #     SetPrivacyMode 108 vs source 88)
@@ -64,15 +66,35 @@ libace_compatible.z.so"; then
 fi
 printf '%s\n' "$needed" | sed 's/^/  NEEDED /'
 
-echo "== export whitelist (load-time fail-closed)"
+echo "== export whitelist (load-time fail-closed, no Window::Create)"
 exports=$(nm -D --defined-only "$wm_so" | awk '{print $NF}' | sed 's/@.*//' | sort -u)
-create_count=$(printf '%s\n' "$exports" | grep -c '^_ZN4OHOS5Rosen6Window6Create' || true)
-[ "$create_count" -eq 1 ] \
-    || fail "expected exactly one exported Window::Create overload, found $create_count"
-printf '%s\n' "$exports" | grep -qxF \
-    '_ZN4OHOS5Rosen6Window6CreateERKNSt3__h12basic_stringIcNS2_11char_traitsIcEENS2_9allocatorIcEEEERNS_4sptrINS0_12WindowOptionEEERKNS2_10shared_ptrINS_14AbilityRuntime7ContextEEERNS0_7WMErrorERKNSF_INS0_11RSUIContextEEE' \
-    || fail "the 5-argument Window::Create overload is not exported"
+# PM 2026-12-24 decision A: the facade calls Window::Create inside this same
+# DSO (an internal, link-time binding), so NO Create overload is exported.
+# Check the mangling prefix and the demangled name, so neither form slips by.
+create_count=$(printf '%s\n' "$exports" | grep -c '^_ZN4OHOS5Rosen6Window6CreateE' || true)
+[ "$create_count" -eq 0 ] \
+    || fail "expected no exported Window::Create overload, found $create_count"
+create_demangled=$(nm -DC --defined-only "$wm_so" | grep -c 'Window::Create' || true)
+[ "$create_demangled" -eq 0 ] \
+    || fail "the demangled dynamic table still exports Window::Create ($create_demangled)"
+# The deliberate surface stays: the five WindowOption members (WindowOption
+# alone cannot construct a Window) and the hapsim_wm_* facade.
+for required in \
+    '_ZN4OHOS5Rosen12WindowOptionC1Ev' \
+    '_ZN4OHOS5Rosen12WindowOptionC2Ev' \
+    '_ZN4OHOS5Rosen12WindowOption13SetWindowNameERKNSt3__h12basic_stringIcNS2_11char_traitsIcEENS2_9allocatorIcEEEE' \
+    '_ZN4OHOS5Rosen12WindowOption13SetWindowTypeENS0_10WindowTypeE' \
+    '_ZN4OHOS5Rosen12WindowOption13SetWindowModeENS0_10WindowModeE' \
+    hapsim_wm_create hapsim_wm_show hapsim_wm_destroy hapsim_wm_version; do
+    printf '%s\n' "$exports" | grep -qxF "$required" \
+        || fail "required export $required is missing"
+done
+# Exactly those nine symbols, nothing else.
+export_count=$(printf '%s\n' "$exports" | sed '/^$/d' | wc -l)
+[ "$export_count" -eq 9 ] \
+    || fail "expected exactly 9 exports (5 WindowOption + 4 hapsim_wm_*), found $export_count"
 for unwanted in \
+    '_ZN4OHOS5Rosen6Window6Create' \
     '_ZN4OHOS5Rosen6Window4FindERKNSt3__h12basic_string' \
     '_ZN4OHOS5Rosen6Window12GetTopWindow' \
     '_ZN4OHOS5Rosen22WindowSceneSessionImpl' \
@@ -81,11 +103,11 @@ for unwanted in \
         fail "the export whitelist leaked $unwanted"
     fi
 done
-# Every export must be one of the three deliberate families.
+# Every export must be one of the two deliberate families.
 while IFS= read -r sym; do
     [ -n "$sym" ] || continue
     case "$sym" in
-        _ZN4OHOS5Rosen6Window6Create*|_ZN4OHOS5Rosen12WindowOption*|hapsim_wm_*) ;;
+        _ZN4OHOS5Rosen12WindowOption*|hapsim_wm_*) ;;
         *) fail "unexpected exported symbol $sym" ;;
     esac
 done <<EOF
@@ -368,6 +390,11 @@ fi
 if grep -q 'HAPSIM-WM-FAIL' "$tmp/wm.log"; then
     fail "the happy path emitted a WM failure: $(grep 'HAPSIM-WM-FAIL' "$tmp/wm.log" | head -n1)"
 fi
+# The WM path reuses the D1 sink; a WM failure must surface as HAPSIM-WM-FAIL,
+# never as a D1 HAPSIM-FRAME-FAIL (runtime_shim contract).
+frame_fail=$(grep -c 'HAPSIM-FRAME-FAIL' "$tmp/wm.log" || true)
+[ "$frame_fail" -eq 0 ] \
+    || fail "the WM happy path emitted HAPSIM-FRAME-FAIL ($frame_fail times)"
 
 # Pixels: the same CPU raster the D1 gate proves, now reached through Show.
 hdr=$(header_len "$wm_frame")
@@ -383,6 +410,9 @@ run_engine "$tmp/wm-force.conf" "$tmp/wm2.log"
 [ "$code" -eq 0 ] || { tail -20 "$tmp/wm2.log"; fail "the forced wm rerun exited $code"; }
 cmp -s "$tmp/wm.first" "$wm_frame" || fail "two wm runs produced different frame bytes"
 wm_line "$tmp/wm2.log" DESTROY >/dev/null
+frame_fail=$(grep -c 'HAPSIM-FRAME-FAIL' "$tmp/wm2.log" || true)
+[ "$frame_fail" -eq 0 ] \
+    || fail "the forced WM rerun emitted HAPSIM-FRAME-FAIL ($frame_fail times)"
 
 echo "== typed failure: wm-create-failed (shim not on the library path)"
 run_engine_noshim "$wm_conf" "$tmp/wm-nolib.log"
@@ -429,6 +459,53 @@ grep -q 'WM-PROBE-SHOW-DESTROY-OK sink_calls=1 frame=7' "$tmp/probe.log" \
     || fail "the probe's happy path did not call the sink exactly once"
 grep -q 'WM-PROBE-SHOW-FAILED ok=1 detail=exists' "$tmp/probe.log" \
     || fail "the probe did not carry the sink failure detail"
+
+# Export surface: dlopen works, the deliberate symbols are there, and the
+# whole Window::Create family is unreachable through dlsym and .dynsym.
+grep -q 'WM-PROBE-EXPORT-FACADE-OK symbols=4' "$tmp/probe.log" \
+    || fail "the probe did not find the four hapsim_wm_* facade symbols"
+grep -q 'WM-PROBE-EXPORT-WINDOWOPTION-OK symbols=5 ok=1' "$tmp/probe.log" \
+    || fail "the probe did not find the five WindowOption members"
+grep -q 'WM-PROBE-EXPORT-CREATE-ABSENT dlsym=0 dynsym_family=0' "$tmp/probe.log" \
+    || fail "libwm.z.so still exposes a Window::Create overload (dlsym or .dynsym)"
+if grep -q 'WM-PROBE-EXPORT-CREATE-PRESENT' "$tmp/probe.log"; then
+    fail "the probe found an exported Window::Create overload"
+fi
+
+# Unimplemented overrides: real calls fail typed and print the event, so a
+# Hide/Resize mutation to WM_OK turns this red.
+grep -q 'HAPSIM-WM-UNIMPL method=Hide result=unsupported appStarted=false' "$tmp/probe.log" \
+    || fail "Hide did not print HAPSIM-WM-UNIMPL"
+grep -q 'HAPSIM-WM-UNIMPL method=Resize result=unsupported appStarted=false' "$tmp/probe.log" \
+    || fail "Resize did not print HAPSIM-WM-UNIMPL"
+grep -q 'WM-PROBE-UNIMPL-HIDE ok=1' "$tmp/probe.log" \
+    || fail "Hide did not return WM_ERROR_DEVICE_NOT_SUPPORT"
+grep -q 'WM-PROBE-UNIMPL-RESIZE ok=1' "$tmp/probe.log" \
+    || fail "Resize did not return WM_ERROR_DEVICE_NOT_SUPPORT"
+
+# Facade sanitization (defense in depth): a hostile instance/window name and
+# a hostile sink detail must lose spaces/`=`/controls in the display form.
+grep -q 'HAPSIM-WM-CREATE instance=bad_inst_evil window=win_name_x surface=frame-sink appStarted=false' \
+    "$tmp/probe.log" || fail "the facade did not sanitize a hostile instance/window name"
+grep -q 'HAPSIM-WM-FAIL reason=wm-show-failed detail=bad_detail_xy appStarted=false' \
+    "$tmp/probe.log" || fail "the facade did not sanitize a hostile sink detail"
+grep -q 'WM-PROBE-SANITIZE-CREATE-OK' "$tmp/probe.log" \
+    || fail "the hostile-name create case did not run"
+grep -q 'WM-PROBE-SANITIZE-DETAIL-OK raw_kept=1' "$tmp/probe.log" \
+    || fail "the hostile-detail case did not keep the raw task value"
+if grep -q 'HAPSIM-WM-CREATE instance=bad inst' "$tmp/probe.log"; then
+    fail "a raw space survived sanitization in the CREATE event"
+fi
+if grep -q 'appStarted=true' "$tmp/probe.log"; then
+    fail "a hostile value forged appStarted=true in the probe events"
+fi
+# The sanitized CREATE line still carries exactly one appStarted field.
+hostile_line=$(grep 'HAPSIM-WM-CREATE instance=bad_inst_evil' "$tmp/probe.log")
+[ "$(field_count "$hostile_line" appStarted)" -eq 1 ] \
+    || fail "the sanitized CREATE line lacks exactly one appStarted field"
+[ "$(field_value "$hostile_line" appStarted)" = false ] \
+    || fail "the sanitized CREATE line is not appStarted=false"
+
 grep -q 'WM-PROBE-OK' "$tmp/probe.log" || fail "wm_probe did not print its OK marker"
 
 echo "== appStarted stays false on every wm path"
