@@ -136,6 +136,54 @@ pixel() {
     od -An -v -tu1 -j "$2" -N 4 "$1" | tr -s ' ' | sed 's/^ //; s/ $//'
 }
 
+# Event lines are space-separated fields.  The frame path is sanitized, so it
+# contains no spaces; a first-match consumer must therefore see exactly one
+# hash=/appStarted= field.
+field_count() {
+    printf '%s\n' "$1" | tr ' ' '\n' | grep -c "^$2=" || true
+}
+field_value() {
+    printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p" | head -n 1
+}
+event_path() {
+    printf '%s\n' "$1" | sed -n 's/^HAPSIM-FRAME-WRITE path=\([^ ]*\) .*/\1/p'
+}
+frame_out_of() {
+    sed -n 's/^frame_out[[:space:]]*=[[:space:]]*//p' "$1"
+}
+# A FRAME-WRITE line must carry exactly one appStarted (false) and one hash
+# (the real file SHA-256), and a path= segment with no whitespace, control
+# characters or "=" that could be read as another field.
+check_frame_write() {
+    line=$1
+    file=$2
+    label=$3
+    [ -n "$line" ] || fail "$label: no HAPSIM-FRAME-WRITE line"
+    apps=$(field_count "$line" appStarted)
+    [ "$apps" -eq 1 ] || fail "$label: found $apps appStarted= fields: $line"
+    [ "$(field_value "$line" appStarted)" = false ] \
+        || fail "$label: appStarted is not false: $line"
+    hashes=$(field_count "$line" hash)
+    [ "$hashes" -eq 1 ] || fail "$label: found $hashes hash= fields: $line"
+    hash=$(field_value "$line" hash)
+    printf '%s' "$hash" | grep -qE '^[0-9a-f]{64}$' \
+        || fail "$label: hash is not 64 lowercase hex: $line"
+    # sha256sum prefixes the digest with "\" when the name has an escape; the
+    # injected/control paths exercise that, so strip it before comparing.
+    [ "$hash" = "$(sha256sum "$file" | cut -d' ' -f1 | sed 's/^\\//')" ] \
+        || fail "$label: event hash $hash != file sha256"
+    pseg=$(event_path "$line")
+    [ -n "$pseg" ] || fail "$label: no path= segment: $line"
+    if printf '%s' "$pseg" | LC_ALL=C grep -q '[[:space:][:cntrl:]=]'; then
+        fail "$label: path= was not sanitized: $pseg"
+    fi
+    if printf '%s' "$line" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+        fail "$label: event line contains a control character"
+    fi
+    printf '%s\n' "$line" | grep -q ' appStarted=false$' \
+        || fail "$label: line does not end in appStarted=false: $line"
+}
+
 echo "== switch off: conf and output are D0"
 plain_conf=$(make_conf p5d1-plain --with-arkui)
 if grep -qE '^frame_(out|size|format|force)' "$plain_conf"; then
@@ -259,6 +307,92 @@ tail -c 12 "$png" | grep -aq 'IEND' || fail "PNG has no IEND chunk"
 png_hash=$(grep 'HAPSIM-FRAME-WRITE ' "$tmp/png.log" | sed -n 's/.* hash=\([0-9a-f]*\).*/\1/p')
 [ "$png_hash" = "$(sha256sum "$png" | cut -d' ' -f1)" ] || fail "PNG hash mismatch"
 
+echo "== event-line path sanitization (injection counterexamples)"
+# --frame-out may contain spaces (only ${, CR/LF and surrounding whitespace are
+# rejected earlier).  Unquoted in the event line, a space would let the value
+# add a second appStarted= field, and a forged hash= would come first for a
+# naive consumer.  The shim must print the sanitized display form instead.
+inj_app_conf=$(make_conf p5d1-inj-app --with-arkui \
+    --frame-out 'f.rgba appStarted=true')
+run_engine "$inj_app_conf" "$tmp/inj-app.log"
+[ "$code" -eq 0 ] || { tail -20 "$tmp/inj-app.log"; fail "injection appStarted run exited $code"; }
+inj_app=$(frame_out_of "$inj_app_conf")
+[ -f "$inj_app" ] || fail "the appStarted injection frame was not written"
+inj_app_line=$(grep 'HAPSIM-FRAME-WRITE ' "$tmp/inj-app.log" || true)
+check_frame_write "$inj_app_line" "$inj_app" "injection appStarted"
+case "$(event_path "$inj_app_line")" in
+    *f.rgba_appStarted*) ;;
+    *) fail "appStarted injection path= is not sanitized: $inj_app_line" ;;
+esac
+# The failure line carries path= too: force detail=exists with the same shape
+# and require one appStarted field there as well.
+inj_fail_conf=$(make_conf p5d1-inj-fail --with-arkui \
+    --frame-out 'g.rgba appStarted=true')
+inj_fail=$(frame_out_of "$inj_fail_conf")
+mkdir -p "$(dirname "$inj_fail")"
+printf 'old\n' >"$inj_fail"
+run_engine "$inj_fail_conf" "$tmp/inj-fail.log"
+[ "$code" -eq 2 ] || { tail -20 "$tmp/inj-fail.log"; fail "injection failure run exited $code"; }
+grep -q 'HAPSIM-FRAME-FAIL reason=frame-sink-open-failed detail=exists ' "$tmp/inj-fail.log" \
+    || fail "the injection failure run did not hit detail=exists"
+inj_fail_line=$(grep 'HAPSIM-FRAME-FAIL ' "$tmp/inj-fail.log" || true)
+[ "$(field_count "$inj_fail_line" appStarted)" -eq 1 ] \
+    || fail "injection failure line has a second appStarted field: $inj_fail_line"
+[ "$(field_value "$inj_fail_line" appStarted)" = false ] \
+    || fail "injection failure line is not appStarted=false: $inj_fail_line"
+fail_path=$(printf '%s\n' "$inj_fail_line" | sed -n 's/.* path=\([^ ]*\) w=.*/\1/p')
+case "$fail_path" in
+    *g.rgba_appStarted*) ;;
+    *) fail "failure path= is not sanitized: $inj_fail_line" ;;
+esac
+
+zeros=0000000000000000000000000000000000000000000000000000000000000000
+inj_hash_conf=$(make_conf p5d1-inj-hash --with-arkui \
+    --frame-out "f.rgba hash=$zeros")
+run_engine "$inj_hash_conf" "$tmp/inj-hash.log"
+[ "$code" -eq 0 ] || { tail -20 "$tmp/inj-hash.log"; fail "injection hash run exited $code"; }
+inj_hash=$(frame_out_of "$inj_hash_conf")
+[ -f "$inj_hash" ] || fail "the hash injection frame was not written"
+inj_hash_line=$(grep 'HAPSIM-FRAME-WRITE ' "$tmp/inj-hash.log" || true)
+check_frame_write "$inj_hash_line" "$inj_hash" "injection hash"
+case "$(event_path "$inj_hash_line")" in
+    *f.rgba_hash_*) ;;
+    *) fail "hash injection path= is not sanitized: $inj_hash_line" ;;
+esac
+case "$(event_path "$inj_hash_line")" in
+    *"$zeros"*) fail "hash injection leaked 64 zeros through path=: $inj_hash_line" ;;
+esac
+
+# ESC/TAB in the requested name: conf escaping renders ESC as a literal
+# "\x1b" (the engine never sees a raw one), but TAB, DEL, C1 and U+2028 do
+# reach the sink, so the event line must show none of them.  Both files are
+# still written.
+ctrl_name=$(printf 'a\033[31mB.rgba')
+ctrl_conf=$(make_conf p5d1-inj-ctrl --with-arkui --frame-out "$ctrl_name")
+run_engine "$ctrl_conf" "$tmp/inj-ctrl.log"
+[ "$code" -eq 0 ] || { tail -20 "$tmp/inj-ctrl.log"; fail "ESC/TAB path run exited $code"; }
+ctrl_file=$(frame_out_of "$ctrl_conf")
+[ -f "$ctrl_file" ] || fail "the ESC/TAB path frame was not written"
+ctrl_line=$(grep 'HAPSIM-FRAME-WRITE ' "$tmp/inj-ctrl.log" || true)
+check_frame_write "$ctrl_line" "$ctrl_file" "ESC/TAB path"
+case "$(event_path "$ctrl_line")" in
+    *a_x1b_31mB.rgba) ;;
+    *) fail "ESC/TAB path= is not sanitized: $ctrl_line" ;;
+esac
+
+raw_name=$(printf 'a\tb\177c\302\235d\342\200\250e.rgba')
+raw_conf=$(make_conf p5d1-inj-raw --with-arkui --frame-out "$raw_name")
+run_engine "$raw_conf" "$tmp/inj-raw.log"
+[ "$code" -eq 0 ] || { tail -20 "$tmp/inj-raw.log"; fail "raw control path run exited $code"; }
+raw_file=$(frame_out_of "$raw_conf")
+[ -f "$raw_file" ] || fail "the raw control path frame was not written"
+raw_line=$(grep 'HAPSIM-FRAME-WRITE ' "$tmp/inj-raw.log" || true)
+check_frame_write "$raw_line" "$raw_file" "raw control path"
+case "$(event_path "$raw_line")" in
+    *abcde.rgba) ;;
+    *) fail "raw control path= is not sanitized: $raw_line" ;;
+esac
+
 echo "== security: existing file, --force, path escape, size bound"
 # Existing file is refused by default and left untouched.
 exist_conf=$(make_conf p5d1-exist --with-arkui --frame-out frame.rgba)
@@ -378,11 +512,26 @@ if [ -e "$tmp/data/run/p5d1-bigpng/big.png" ]; then fail "a failed PNG encode st
 if grep -q 'HAPSIM-FRAME-WRITE\|HAPSIM-ARKUI-PAGE-OK' "$tmp/bigpng.log"; then
     fail "a failed PNG encode still reported success"
 fi
+# Boundary of the final-file cap: 128x4088 gives raw_len 2,097,144 (under 2
+# MiB) but the framed PNG is 2,097,372 bytes (over 2 MiB).  The cap must be
+# checked on the file, not the stored-deflate payload.
+edge_conf=$(make_conf p5d1-pngedge --with-arkui --frame-out edge.png \
+    --frame-size 128x4088 --frame-format png)
+run_engine "$edge_conf" "$tmp/pngedge.log"
+[ "$code" -eq 2 ] || { tail -20 "$tmp/pngedge.log"; fail "png edge: expected exit 2, got $code"; }
+grep -q 'reason=png-encode-failed' "$tmp/pngedge.log" \
+    || fail "a final PNG over 2 MiB did not fail as png-encode-failed"
+if [ -e "$tmp/data/run/p5d1-pngedge/edge.png" ]; then
+    fail "a final PNG over 2 MiB still wrote a file"
+fi
 
 echo "== appStarted stays false on every path"
 for log in "$tmp/plain.log" "$tmp/rgba.log" "$tmp/pam.log" "$tmp/png.log" \
+    "$tmp/inj-app.log" "$tmp/inj-fail.log" "$tmp/inj-hash.log" "$tmp/inj-ctrl.log" \
+    "$tmp/inj-raw.log" \
     "$tmp/exist.log" "$tmp/esc.log" "$tmp/abs.log" "$tmp/link.log" \
-    "$tmp/badsize.log" "$tmp/baddraw.log" "$tmp/bigpng.log"; do
+    "$tmp/badsize.log" "$tmp/baddraw.log" "$tmp/bigpng.log" \
+    "$tmp/pngedge.log"; do
     if grep -q 'appStarted=true' "$log"; then
         fail "$log claims appStarted=true"
     fi

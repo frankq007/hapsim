@@ -2128,10 +2128,10 @@ P1–P3 已实现）：
 | `bootstrap-entry-missing` | 2 | **P4 起**：`main_module`/`main_function` 指向的模块或导出不存在，或导出不是函数；`bootstrapOnly=false`。P1–P3 与 P4 走同一入口；正常 P3 conf 有有效入口，因此正常验收不会产生该 token（entry-missing 由 fake VM 验收）。**真镜像限制**：`GetExportObjectFromOhmUrl` 对缺失具名导出会回退到默认/首个导出（实测 `main_function=main` 缺失时执行了 `other` 并报 `reason=ok`），所以该 token 只能由 fake VM 验收，`p3.sh` 只验证正常入口。**模块求值失败**（顶层 throw：Execute false + pending + 导出不可解析）与缺 record 在现有符号上不可区分，按先解析入口的优先级同样归此 token（exit 2、`bootstrapOnly=false`）；只有导出仍可解析而 Execute 返回失败才是 `bootstrap-failed` |
 | `runtime-stub` | 2 | host 构建无运行时 |
 | `internal-error` | 2 | OOM、getcwd、mkdir/chmod/unlink/lstat/opendir/rmdir/truncate/write、意外 flock 等内部失败 |
-| `frame-size-invalid` | 2 | **P5-D1**：`--frame-size`/conf `frame_size` 非法（非 `WxH`、任一边不在 `1..=4096`、`W*H > 2,097,152`）。CLI 与 launcher 各校验一次；launcher 输出 `HAPSIM-FRAME-FAIL reason=frame-size-invalid size=<raw> appStarted=false`，页面不执行 |
-| `frame-sink-open-failed` | 2 | **P5-D1**：帧文件打开/写入失败。`detail` 区分 `exists`（已有文件且未 `--force`）、`parent-escape`（路径含 `..`）、`outside-instance`（realpath 不在实例目录内，含符号链接逃逸）、`open`、`chmod`、`write`、`close`。失败时已打开的文件被 unlink，成功路径才打印 `HAPSIM-FRAME-WRITE` |
-| `raster-failed` | 2 | **P5-D1**：页面返回的 `draw` 串不可用（缺 `draw`、非字符串、超长、头/行解析失败、`size` 与请求尺寸不符、分配失败）。页面不被当作成功，无 `PAGE-OK` |
-| `png-encode-failed` | 2 | **P5-D1**：`--frame-format png` 编码超过 2 MiB 上限（stored deflate 输出上限，`HAPSIM_FRAME_MAX_PNG_BYTES`）。失败发生在打开文件之前，不落盘 |
+| `frame-size-invalid` | 2 | **P5-D1**：`--frame-size`/conf `frame_size` 非法（非 `WxH`、任一边不在 `1..=4096`、`W*H > 2,097,152`）。CLI 与 launcher 各校验一次；launcher 输出 `HAPSIM-FRAME-FAIL reason=frame-size-invalid size=<raw> appStarted=false`，页面不执行（sink 侧的纵深防御分支带 `detail=size-out-of-range`） |
+| `frame-sink-open-failed` | 2 | **P5-D1**：帧文件打开/写入失败。`detail` 是路径/打开类全集合：`empty-path`、`control-char-path`（路径含 CR/LF）、`parent-escape`（含 `..`）、`path-too-long`、`bad-basename`、`parent-unresolved`、`instance-unresolved`、`outside-instance`（realpath 不在实例目录内，含符号链接逃逸）、`exists`（已有文件且未 `--force`）、`open`、`chmod`、`write`、`close`。失败时已打开的文件被 unlink，成功路径才打印 `HAPSIM-FRAME-WRITE` |
+| `raster-failed` | 2 | **P5-D1**：页面返回的 `draw` 串不可用（缺 `draw`、非字符串、超长、头/行解析失败、`size` 与请求尺寸不符、分配失败）。`detail` 全集：`null-argument`、`draw-too-large`、`draw-header`、`draw-line-too-long`、`draw-frame`、`draw-size`、`draw-bg`、`draw-oom`、`draw-too-many-prims`、`draw-rect`、`draw-rect-color`、`draw-rect-bounds`、`draw-text`、`draw-text-color`、`draw-text-size`、`draw-text-hex`、`draw-op`、`size-mismatch`、`raster-oom`、`unknown-format`、`header-too-long`、`write-oom`。页面不被当作成功，无 `PAGE-OK` |
+| `png-encode-failed` | 2 | **P5-D1**：`--frame-format png` 编码后的**最终文件**（签名+IHDR+IDAT+IEND 全部 chunk）超过 2 MiB 上限（`HAPSIM_FRAME_MAX_PNG_BYTES`）；`detail` 为 `output-too-large` 或 `encode-oom`。失败发生在打开文件之前，不落盘 |
 
 **P5-D1 软件帧 sink 契约**（`--frame-out`，默认关闭；完整说明见
 §18.1 第 24 项）：绘制数据由页面 `arkuiRender()` 在 flush 结果里以
@@ -2157,7 +2157,14 @@ HAPSIM-FRAME-WRITE path=<abs> w=<W> h=<H> format=<rgba8|pam|png> frame=<N> hash=
 ```
 
 `frame` 与同次 `HAPSIM-FRAME-SINK-CALL` 相同，`hash` 是整个文件的
-SHA-256（两处可验）。文件 `O_WRONLY|O_CREAT|O_CLOEXEC|O_NOFOLLOW`、0600；
+SHA-256（两处可验）。`path=` 是**消毒后的展示形式**：与 bootstrap 的
+`sanitizeToken` 同一规则（去掉 C0/C1 控制字符，含 CR/LF/ESC/TAB/BS，与
+U+2028/U+2029；其余安全集 `[A-Za-z0-9._:@/+\-]` 之外的 code unit 替换为
+`_`；截到 64 个 UTF-16 code unit 后加 `...`），因此空格/`=`/引号不能向
+同一行再添 `appStarted=`/`hash=` 字段，消费方按空格分隔的**单字段**读取。
+`HAPSIM-FRAME-FAIL` 的 `path=` 同样消毒。真实落盘路径以 conf 的
+`frame_out` 与 realpath 后的目标为准，事件行不承担路径权威。文件
+`O_WRONLY|O_CREAT|O_CLOEXEC|O_NOFOLLOW`、0600；
 默认 `O_EXCL` 拒绝覆盖，`--frame-force` 才 `O_TRUNC`；输出路径按 realpath
 必须位于实例目录内。四种失败 token 见上表，CLI 侧尺寸/格式非法是
 参数错误（exit 2），`--frame-out` 无 `--with-arkui` 同理。成功与失败都
@@ -3486,11 +3493,19 @@ com.hapsim.fixture/
       （见 §7.13 的 `HAPSIMDRAW 1` 格式）；runtime shim 用
       `ObjectRef::Get` → `StringRef::ToString/Utf8Length/WriteUtf8` 取出，
       `native/framesink` 在 C 侧解析/光栅/写盘。JS 不碰 fs。实现细节：
-      1.1 的 `StringRef::WriteUtf8` 只序列化扁平串的第一段，所以 facade
-      用 `String.fromCharCode` 重建返回串（join/concat 会得到 ConsString，
-      在真实运行时上表现为只取到第一行）；shim 侧用 `calloc` 清零缓冲区
-      再用 `WriteUtf8`，因为 `Utf8Length` 可能多报一个字节且
-      `WriteUtf8` 不保证 NUL 结尾。两者都是实测得到的行为，写入
+      页面用多次 `+=` 拼 draw 串，得到真的 ConsString（TreeString）rope。
+      **本镜像运行时实测**：shim 的第一次调用 `Utf8Length` 内部走
+      `EcmaString::Flatten`（反汇编可见），`WriteUtf8` 也通过
+      `GetUtf8DataFlat`/`WriteToFlat` 完整序列化 TreeString；用固定大小
+      缓冲、完全不调 `Utf8Length` 的诊断仍收到全部字节。也就是说
+      “1.1 只写第一段”的旧说法对本运行时**不成立**。页面仍用
+      `String.fromCharCode` 重建为扁平串，作为对旧/变体运行时的可移植
+      防御；p5d1.sh 以该 rope 形状建页并断言整串到达（最后一行 `text`
+      必须落到像素上）。把扁平化换成 `return text` 的突变在本镜像是
+      **绿**（记录在案，不是门禁缺口：本运行时本来就完整序列化）。shim
+      侧用 `calloc` 清零缓冲区，因为 `Utf8Length` 返回 length+1（为 NUL
+      留位）且不同版本对 `WriteUtf8` 的终止符处理不一致；`calloc` 让
+      终止符始终确定。以上行为实测并写入
       `arkts/bootstrap/selftest.js` 与 p5d1.sh 的回归。
     - **最小布局规则**：Column 纵向堆叠，默认 padding=8、space=4，
       `Column({space,padding})` 可覆盖；Text 默认 fontSize=16，以
@@ -3498,9 +3513,13 @@ com.hapsim.fixture/
       `Text(v,{fontSize})` 可覆盖。明确不是 ArkUI 布局。
     - **输出与可验证性**：RGBA8+明文头 / PAM / PNG（引擎侧 stored
       deflate，PNG 为可选格式，未采用“CLI 侧 Rust + flate2”的建议，理由：
-      不加新依赖、与 PNG 失败 token 同处 C 侧）。文件名/大小/帧号/哈希
-      写在 `HAPSIM-FRAME-WRITE`；`hash` 是整个文件的 SHA-256，与
-      `sha256sum` 及两次运行的 `cmp` 一致。
+      不加新依赖、与 PNG 失败 token 同处 C 侧）。PNG 的 2 MiB 上限判在
+      **最终文件字节**（全部 chunk），不是裸 deflate 载荷。文件名/大小/
+      帧号/哈希写在 `HAPSIM-FRAME-WRITE`；`hash` 是整个文件的 SHA-256，
+      与 `sha256sum` 及两次运行的 `cmp` 一致。`path=` 经与 bootstrap
+      `sanitizeToken` 同规则的消毒（控制字符去掉、安全集外替换 `_`、截到
+      64 个 UTF-16 code unit），事件行按单字段读取；真实路径以 conf/
+      realpath 为准（见 §7.13 契约）。
     - **安全面**：尺寸每边 `1..=4096`、总像素 `<=2,097,152`（RGBA 分配
       上限 8 MiB，乘法不溢出）；输出路径 realpath 必须落在实例目录内
       （拒绝 `..`、绝对路径、符号链接逃逸）；默认 `O_EXCL` 拒绝已有文件，

@@ -508,7 +508,13 @@ static unsigned char *png_encode(const unsigned char *px, int W, int H,
     size_t row = (size_t)W * 4;
     /* row + filter byte, no overflow for the validated dimensions */
     size_t raw_len = (size_t)H * (row + 1);
-    if (raw_len > HAPSIM_FRAME_MAX_PNG_BYTES) {
+    size_t blocks = (raw_len + 65534) / 65535;
+    size_t zlen = 2 + raw_len + blocks * 5 + 4;
+    /* Cap the final file, not just the stored-deflate payload: chunk framing
+     * (signature, IHDR, IDAT, IEND with CRCs) adds ~70 bytes, so checking
+     * raw_len alone would let the file exceed HAPSIM_FRAME_MAX_PNG_BYTES. */
+    size_t total = 8 + (12 + 13) + (12 + zlen) + (12 + 0);
+    if (total > HAPSIM_FRAME_MAX_PNG_BYTES) {
         set_detail(detail, detail_cap, "output-too-large");
         return NULL;
     }
@@ -523,9 +529,6 @@ static unsigned char *png_encode(const unsigned char *px, int W, int H,
         memcpy(dst + 1, px + (size_t)y * row, row);
     }
 
-    size_t blocks = (raw_len + 65534) / 65535;
-    size_t zlen = 2 + raw_len + blocks * 5 + 4;
-    size_t total = 8 + (12 + 13) + (12 + zlen) + (12 + 0);
     unsigned char *png = malloc(total);
     if (png == NULL) {
         free(raw);

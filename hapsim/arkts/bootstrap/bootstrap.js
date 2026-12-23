@@ -736,11 +736,21 @@ export function main(args) {
             for (var i = 0; i < rootNode.children.length; i++) {
                 y += layoutNode(rootNode.children[i], 0, y, lines);
             }
-            var text = lines.join("\n") + "\n";
-            /* The 1.1 StringRef WriteUtf8 only serializes a flat string's first
-             * slice, so a join/concat rope would arrive truncated at the first
-             * line.  Rebuild it through fromCharCode so the value handed to
-             * the shim is a flat SeqString. */
+            /* Build with repeated += so the value is a real ConsString rope,
+             * not an already-flat join result.  Measured on this image: the
+             * shim's first call, Utf8Length, flattens via EcmaString::Flatten,
+             * and WriteUtf8 serializes a TreeString too (a fixed-size
+             * diagnostic with no Utf8Length call still received every byte);
+             * older 1.1 runtimes reportedly wrote only the first slice.
+             * Rebuild through fromCharCode as a portable guard; p5d1 builds
+             * the page this way and asserts the whole string arrives (the
+             * last text line has to reach the pixels). */
+            var text = "";
+            for (var j = 0; j < lines.length; j++) {
+                text += lines[j] + "\n";
+            }
+            /* Rebuild it through fromCharCode so the value handed to the shim
+             * is a flat SeqString even on a runtime that would truncate. */
             var codes = [];
             for (var i = 0; i < text.length; i++) {
                 codes.push(text.charCodeAt(i));

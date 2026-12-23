@@ -252,6 +252,92 @@ static char *page_draw_list(void *vm, uintptr_t ret_val, const DrawSymbols *sym,
     return buf;
 }
 
+/* Decode one UTF-8 sequence, stopping at NUL.  An invalid or truncated
+ * sequence yields U+FFFD and consumes one byte, matching how a JS string
+ * would expose undecodable input (one replacement code unit). */
+static size_t utf8_next(const unsigned char *s, unsigned int *cp)
+{
+    unsigned char b = s[0];
+    if (b < 0x80) {
+        *cp = b;
+        return 1;
+    }
+    size_t need;
+    unsigned int v;
+    if ((b & 0xe0) == 0xc0) {
+        need = 1;
+        v = b & 0x1fu;
+    } else if ((b & 0xf0) == 0xe0) {
+        need = 2;
+        v = b & 0x0fu;
+    } else if ((b & 0xf8) == 0xf0) {
+        need = 3;
+        v = b & 0x07u;
+    } else {
+        *cp = 0xfffdu;
+        return 1;
+    }
+    for (size_t k = 1; k <= need; k++) {
+        unsigned char c = s[k];
+        if (c == 0 || (c & 0xc0) != 0x80) {
+            *cp = 0xfffdu;
+            return 1;
+        }
+        v = (v << 6) | (c & 0x3fu);
+    }
+    *cp = v;
+    return need + 1;
+}
+
+/* The safe set from bootstrap.js's TOKEN_UNSAFE: [^A-Za-z0-9._:@/+\-]. */
+static int event_path_safe(unsigned int cp)
+{
+    return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') ||
+           (cp >= '0' && cp <= '9') || cp == '.' || cp == '_' || cp == ':' ||
+           cp == '@' || cp == '/' || cp == '+' || cp == '-';
+}
+
+/* The frame output path is the one caller-supplied value on a
+ * HAPSIM-FRAME-* event line, and those lines are machine-parsed.  Apply the
+ * same rules as the bootstrap's sanitizeToken (arkts/bootstrap/bootstrap.js):
+ * drop C0/C1 (including CR/LF/ESC/TAB/BS) and U+2028/U+2029; replace every
+ * other code unit outside the safe set with "_" (so a space or "=" cannot add
+ * a second appStarted=/hash= field); cap at 64 UTF-16 code units plus "..."
+ * without splitting a surrogate pair.  The result is a display form: the
+ * authoritative on-disk path is the conf value and the realpath'd target. */
+#define EVENT_PATH_MAX 64
+static void sanitize_event_path(const char *in, char *out, size_t cap)
+{
+    const unsigned char *p = (const unsigned char *)(in != NULL ? in : "");
+    size_t n = 0;
+    unsigned int units = 0;
+    int truncated = 0;
+    if (cap == 0)
+        return;
+    while (*p != 0) {
+        unsigned int cp;
+        p += utf8_next(p, &cp);
+        if (cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f) || cp == 0x2028 ||
+            cp == 0x2029)
+            continue;
+        int safe = cp < 0x80 && event_path_safe(cp);
+        unsigned int need = cp > 0xffff ? 2u : 1u;
+        if (units + need > EVENT_PATH_MAX || n + need + 4 > cap) {
+            truncated = 1;
+            break;
+        }
+        for (unsigned int k = 0; k < need; k++)
+            out[n++] = safe ? (char)cp : '_';
+        units += need;
+    }
+    if (truncated) {
+        out[n++] = '.';
+        out[n++] = '.';
+        out[n++] = '.';
+    }
+    out[n] = '\0';
+}
+
 static const char *frame_status_reason(HapsimFrameStatus st)
 {
     switch (st) {
@@ -344,6 +430,11 @@ static HapsimRuntimeResult run_page_entry(
             .format = config->frame_format,
             .force = config->frame_force,
         };
+        /* Both FRAME-FAIL and FRAME-WRITE carry the path; print the sanitized
+         * display form on both so neither line can gain a field. */
+        char path_display[80];
+        sanitize_event_path(config->frame_out, path_display,
+                            sizeof(path_display));
         char hash[65] = "";
         char detail[128] = "";
         long frame_no = 0;
@@ -356,12 +447,12 @@ static HapsimRuntimeResult run_page_entry(
             if (detail[0] != '\0')
                 printf("HAPSIM-FRAME-FAIL reason=%s detail=%s path=%s w=%d h=%d"
                        " appStarted=false\n",
-                       why, detail, config->frame_out, config->frame_w,
+                       why, detail, path_display, config->frame_w,
                        config->frame_h);
             else
                 printf("HAPSIM-FRAME-FAIL reason=%s path=%s w=%d h=%d"
                        " appStarted=false\n",
-                       why, config->frame_out, config->frame_w, config->frame_h);
+                       why, path_display, config->frame_w, config->frame_h);
             switch (st) {
             case HAPSIM_FRAME_SIZE_INVALID:
                 return HAPSIM_RUNTIME_FRAME_SIZE_INVALID;
@@ -378,7 +469,7 @@ static HapsimRuntimeResult run_page_entry(
         const char *fmt_label = strcmp(fmt, "rgba") == 0 ? "rgba8" : fmt;
         printf("HAPSIM-FRAME-WRITE path=%s w=%d h=%d format=%s frame=%ld"
                " hash=%s appStarted=false\n",
-               config->frame_out, config->frame_w, config->frame_h, fmt_label,
+               path_display, config->frame_w, config->frame_h, fmt_label,
                frame_no, hash);
     }
 

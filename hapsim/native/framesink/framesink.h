@@ -27,8 +27,8 @@
  * (W*H*4 bytes) and is checked by both the CLI and the engine:
  *   - each dimension 1..4096 (no multiply overflow, no absurd lines)
  *   - W*H <= 2,097,152 pixels (8 MiB of RGBA8).
- * A PNG (stored deflate, see below) is additionally capped at 2 MiB; larger
- * frames must use rgba or pam. */
+ * A PNG (stored deflate, see below) is additionally capped at 2 MiB total
+ * file bytes (all chunks); larger frames must use rgba or pam. */
 #define HAPSIM_FRAME_MAX_DIM 4096
 #define HAPSIM_FRAME_MAX_PIXELS 2097152u
 #define HAPSIM_FRAME_MAX_PNG_BYTES 2097152u

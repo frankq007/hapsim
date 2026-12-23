@@ -180,12 +180,17 @@ that needs a deferred global fails at execution (`ReferenceError` → typed
     on this side; the sink draws the 95 printable ASCII glyphs from an 8×8
     bitmap font, and a non-ASCII codepoint is a `HAPSIM-WARN
     frame-text-non-ascii` plus a placeholder block.
-11. **Flat string required.** The 1.1 `StringRef::WriteUtf8` only serializes
-    the first slice of a ConsString, and `Array.join` + concat produces one;
-    the draw list is therefore rebuilt through `String.fromCharCode` before
-    it is returned.  The shim also zero-fills its extraction buffer because
-    `Utf8Length` can report one byte beyond the content.
+11. **Rope built, then flattened anyway.** The draw list is built with
+    repeated `+=`, i.e. a real TreeString/ConsString.  Measured on this
+    image, both `StringRef::Utf8Length` (it calls `EcmaString::Flatten`) and
+    `WriteUtf8` serialize the whole rope, so the old "first slice only"
+    claim does not hold here.  The `String.fromCharCode` rebuild is kept as
+    a portable guard for older or variant runtimes; `p5d1.sh` builds the
+    page with this rope and asserts the last `text` line reaches the pixels.
+    The shim also zero-fills its extraction buffer because `Utf8Length`
+    returns length+1 and terminator handling differs across versions.
 12. **PNG is engine-side, stored deflate.** The optional PNG format is
     encoded in `native/framesink` with a stored (uncompressed) deflate stream
-    and a hard 2 MiB cap, rather than in Rust with a vendored `flate2`: no new
-    dependency, and the encode failure stays next to the other sink failures.
+    and a hard 2 MiB cap on the final file (all chunks), rather than in Rust
+    with a vendored `flate2`: no new dependency, and the encode failure stays
+    next to the other sink failures.

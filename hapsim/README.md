@@ -83,7 +83,7 @@ tools/                                  tools/
 | [tests/integration/p3.sh](tests/integration/p3.sh) | P3 验收：镜像 ArkVM 执行 bootstrap，逐个查询 53 个注册项，断言 2 个手写 SA 与 stub 划分（`window_manager` 同时断言 `id=9000` 和 `name`） |
 | [tests/integration/p5.sh](tests/integration/p5.sh) | P5-A/P5-B/P5-C 验收：A0 镜像 `_ZTV` 两组与本地 `_ZTV8LocalSAM` 各 40 槽对比（含 A/B 基线篡改与本地末尾两 virtual 对调的负例）、真实镜像下 shim 前置注入与顺序、P3 bootstrap、eager binding、PreConnect 拦截、framework 经镜像 vtable 调用本地代理（B2）、SA 注册/引用计数/注销/broker -38、off 回退、防自递归、parcel/句柄/fd/分发/注册表/身份/trace、坏真实库 fail-closed 与 engine 映射 |
 | [tests/integration/p5d0.sh](tests/integration/p5d0.sh) | P5-D0 验收（真实镜像 1.1 运行时）：`--with-arkui` 的开关开/关 conf 与输出、构建期 `LOCAL_EXPORT` manifest 与 abc 导出逐行一致、facade 安装、`HAPSIM-VIEW-TREE`（Column>Text/"hello"）、`HAPSIM-FRAME-SINK-CALL`、`PAGE-OK`、树先于 sink、`appStarted=false`；page-missing/invalid/entry-missing/failed 四种类型化失败（exit 2、失败不打印成功事件）；manifest 为唯一导出真相源的反例（字符串表条目 `initialRender`/`hello`/`ViewPU` 必须 `page-entry-missing` 且无 PAGE-OK；manifest 缺失/不可解析分别 `page-invalid detail=manifest-missing`/`manifest-parse`；manifest 与 abc 不匹配——去掉 `arkuiRender` 行、换成另一个 abc 的 manifest、manifest 声称 abc 没有的名字、manifest 加一行 `Render`（只是 abc 字符串里的子串）——都 `page-entry-missing`）；64/128 长名与非 ASCII 名经同一 build.sh 生成的 manifest 必须命中；顶层 `ViewPU` 已占用的 abc → `facade-init`/`bootstrap-failed` exit 1 |
-| [tests/integration/p5d1.sh](tests/integration/p5d1.sh) | P5-D1 验收（真实镜像 1.1 运行时）：开关关闭时与 D0 逐字节一致（无 frame conf 键、无 `HAPSIM-FRAME-*`、facade/tree/sink/PAGE-OK 原样），`--frame-out` 无 `--with-arkui` 是 CLI 错误；RGBA8 文件的头/精确大小/0600、`HAPSIM-FRAME-WRITE` 的 frame 号与 `HAPSIM-FRAME-SINK-CALL` 一致、hash==文件 SHA-256、两次运行 `cmp` 相同；像素采样（四角不透明白底、Text 区 'h' 字形黑像素、顶部带无墨）；PAM/PNG（签名/IEND/hash）；安全面（已存在文件默认拒绝且不改内容、`--force` 覆盖、`..`/绝对路径/符号链接逃逸、每边 4096 与 2,097,152 像素上限）；四种类型化失败各一（`frame-size-invalid`/`frame-sink-open-failed`/`raster-failed`/`png-encode-failed`，exit 2、无 PAGE-OK/FRAME-WRITE）；全部 `appStarted=false` |
+| [tests/integration/p5d1.sh](tests/integration/p5d1.sh) | P5-D1 验收（真实镜像 1.1 运行时）：开关关闭时与 D0 逐字节一致（无 frame conf 键、无 `HAPSIM-FRAME-*`、facade/tree/sink/PAGE-OK 原样），`--frame-out` 无 `--with-arkui` 是 CLI 错误；RGBA8 文件的头/精确大小/0600、`HAPSIM-FRAME-WRITE` 的 frame 号与 `HAPSIM-FRAME-SINK-CALL` 一致、hash==文件 SHA-256、两次运行 `cmp` 相同；像素采样（四角不透明白底、Text 区 'h' 字形黑像素、顶部带无墨）；PAM/PNG（签名/IEND/hash）；安全面（已存在文件默认拒绝且不改内容、`--force` 覆盖、`..`/绝对路径/符号链接逃逸、每边 4096 与 2,097,152 像素上限）；四种类型化失败各一（`frame-size-invalid`/`frame-sink-open-failed`/`raster-failed`/`png-encode-failed`，exit 2、无 PAGE-OK/FRAME-WRITE）；事件行 `path=` 注入反例（`--frame-out 'f.rgba appStarted=true'`、`'f.rgba hash=<64 个 0>'` 与 ESC/TAB 文件名：各自仍只有**一个** `appStarted=false`、**一个**等于文件 SHA-256 的 `hash=`，`path=` 无空白/控制字符/`=`）；全部 `appStarted=false` |
 | [tests/integration/run-all.sh](tests/integration/run-all.sh) | P1–P3 一条命令全跑：cargo test、engine selftest、bootstrap selftest（缺 node 则 exit 2）、P1/P2、P3、P5-D0、P5-D1；缺镜像 sysroot 时 P3 不运行，打印 `HAPSIM-P1-P3-SKIPPED` 并以 exit 2 结束（显式 `HAPSIM_ALLOW_P3_SKIP=1` 时 exit 0；两种情况都不打印 OK，见下）；另跑 P5 软门：按 p5.sh 的真实前置（loader、p06 闭包或镜像包、OHOS_SRC 头文件目录）判定，可跑则执行 p5.sh，否则 stderr 打印 `HAPSIM-P5-SKIPPED reason=…` 且默认 exit 2（`HAPSIM_ALLOW_P5_SKIP=1` 才 exit 0，均不打印 OK） |
 | [arkts/bootstrap/](arkts/bootstrap/) | `bootstrap.js`/`selftest.js` 与 `hapsim-bootstrap.abc`：ES module 导出 `main(args)`；SamgrHost + 53 个注册项（2 个手写 SA + 51 个空壳） |
 | [spikes/p0/](spikes/p0/) | P0/P0.5 演示：执行 `.abc`；`hap_host` 按 `@bundle:` 记录执行 HAP 的 `ets/modules.abc` |
@@ -1062,19 +1062,31 @@ HAPSIM-FRAME-WRITE path=/…/frame.rgba w=320 h=240 format=rgba8 frame=1 hash=<s
 ```
 
 `frame=` 与同次 `HAPSIM-FRAME-SINK-CALL` 一致，`hash` 是整个文件的
-SHA-256（`sha256sum` 可复核）。文件以 `O_WRONLY|O_CREAT|O_CLOEXEC|
+SHA-256（`sha256sum` 可复核）。`path=` 是消毒后的展示形式（与 bootstrap
+`sanitizeToken` 同规则：去掉 C0/C1 控制字符含 CR/LF/ESC/TAB/BS 与
+U+2028/2029，安全集外替换 `_`，截到 64 个 UTF-16 code unit 后加 `...`），
+所以带空格的 `--frame-out` 也不能在同一行添第二个 `appStarted=`/`hash=`
+字段；消费方按空格分隔的单字段读取，真实路径以 conf/realpath 为准。
+文件以 `O_WRONLY|O_CREAT|O_CLOEXEC|
 O_NOFOLLOW`、0600 打开；默认 `O_EXCL` 拒绝覆盖已有文件（`--frame-force`
 才 `O_TRUNC`）。输出路径按 **realpath** 必须落在实例目录内：`..`、绝对
 路径、实例内指向外部的符号链接都被拒绝；尺寸上限每边 4096、总像素
 2,097,152。
 
+**诚实边界（TOCTOU）**：包含性以 realpath 为准，父目录链在 realpath 与
+`open` 之间不做原子保证；该边界成立的前提是实例目录属主唯一（launcher
+将其建成 0700）。D2/D3 若放宽实例目录权限，此项必须重新评估，否则会
+静默变成真实漏洞。
+
 **类型化失败**（全部 exit 2、`appStarted=false`、不打印成功事件）：
 `frame-size-invalid`（尺寸非法，CLI 与 launcher 各校验一次）、
-`frame-sink-open-failed`（已存在/逃逸/打开/写入/权限，detail 区分
-`exists`/`parent-escape`/`outside-instance`/`open`/`write`/`chmod`/
-`close`）、`raster-failed`（坏绘制表/尺寸不符/分配失败）、
-`png-encode-failed`（PNG 编码超过 2 MiB 上限）。window/UIContent/真实
-RS 仍是 D2/D3；`appStarted` 口径不变。验收：
+`frame-sink-open-failed`（路径/打开/写入类，detail 全集
+`empty-path`/`control-char-path`/`parent-escape`/`path-too-long`/
+`bad-basename`/`parent-unresolved`/`instance-unresolved`/
+`outside-instance`/`exists`/`open`/`chmod`/`write`/`close`，
+见 DESIGN §7.13 表）、`raster-failed`（坏绘制表/尺寸不符/分配失败）、
+`png-encode-failed`（**最终 PNG 文件**超过 2 MiB，含全部 chunk）。
+window/UIContent/真实 RS 仍是 D2/D3；`appStarted` 口径不变。验收：
 `tests/integration/p5d1.sh`。
 
 ## 一句话架构
