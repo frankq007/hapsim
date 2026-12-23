@@ -1697,10 +1697,34 @@ glClear glClearColor glFinish glFlush glViewport        # 14 个
 
 ```text
 $ find .work/sysroot-p06 -name '*.so' | wc -l
-439
-$ find .work/sysroot-p06 -name '*.so' -printf '%s\n' | awk '{s+=$1} END{printf "%d %.2f MiB\n",s,s/1048576}'
-283089001 269.97 MiB
+439                       # .so 名条目 = 387 常规文件 + 52 符号链接
+$ find .work/sysroot-p06 -name '*.so' -type f | wc -l
+387
+$ find .work/sysroot-p06 -name '*.so' -type l | wc -l
+52
+$ find .work/sysroot-p06 -name '*.so' -type f -printf '%s\n' \
+    | awk '{s+=$1} END{printf "%d B = %.2f MiB\n",s,s/1048576}'
+283087048 B = 269.97 MiB
+$ find .work/sysroot-p06 -type f | wc -l
+389
+$ find .work/sysroot-p06 -type f -printf '%s\n' \
+    | awk '{s+=$1} END{printf "%d B = %.2f MiB\n",s,s/1048576}'
+284796228 B = 271.60 MiB
+$ du -sb .work/sysroot-p06
+284851429                # = 271.66 MiB（du 含目录项开销）
 ```
+
+口径说明（避免与 §11 的“388 so / 271.3 MiB”矛盾）：
+
+- **439 是 `.so` 名条目数，不是常规文件数**：其中 387 个常规文件、52 个
+  符号链接。`find … -printf '%s'` 对符号链接打印的是链接目标字符串长度，
+  所以只能用 `-type f` 求文件实测大小（283,087,048 B = 269.97 MiB）。
+- **§11 的 388 个 so** 是另一口径：`find -type f -name '*so*'` = 387 个
+  `.so` 常规文件 + 加载器 `system/lib/ld-musl-x86_64.so.1` = 388；它**不含**
+  52 个符号链接。**§11 的 271.3 MiB** 是 ACE 全镜像闭包 284.5 MB 的 MiB
+  表示（`284.5e6/1048576 = 271.3`），不是本目录的 `du`（271.66 MiB）。
+- 本节统一用两种单位并标明：**目录/文件实测用 MiB（二进制）**；
+  `extract_sysroot.py closure` 的输出用十进制 **MB**（§13.1.5/§13.2）。
 
 关键项（`find … -name <n> -printf '%p(%s)\n'`）：
 
@@ -1735,7 +1759,7 @@ $ readelf -d "$P06/system/lib64/platformsdk/libace_compatible.z.so" | grep -c NE
 $ # 主 sysroot 逐项判存（含 platformsdk/chipset-*/ndk）
 missing = 105
 $ # 105 项的 p06 解析大小合计
-87556872 bytes = 83 MiB
+87,556,872 B = 83.5 MiB      # 32.5（图形 8 项）+ 51.0（其它 97 项）
 $ # 105 项是否都在 p06：not_in_p06=0
 $ python3 -I tools/image/extract_sysroot.py closure --images "$IMG" \
     --root /system/lib64/platformsdk/libace_compatible.z.so | tail -1
@@ -1760,14 +1784,15 @@ $ python3 -I tools/image/extract_sysroot.py closure --images "$IMG" \
  1579720 libapp_manager.z.so              1567792 libappkit_native.z.so
 ```
 
-“最小集”是否现实：**只让 ACE 加载**，补 105 个直接 NEEDED（83 MiB）即可
-（它们全在 p06）；但完整解析闭包是 440 文件/284.5 MiB，而且**加载成功 ≠
-能出帧**：仍缺 render_service 服务端、composer、GLES 实现（§13.1.2/13.1.4）。
-把这份 284.5 MiB 闭包变成 P3/P5-D0/D1 的硬依赖，会直接破坏“硬门禁只在主
-sysroot”的既定口径。另：ACE 从镜像 `libwm` import 24 个符号，而 D2 本地
-`libwm` 只提供其中 4/17 个 Window/WindowOption 符号（§11.3e），所以 O2/O3
-还要么加载 p06 真实 `libwm`（216-lib/111.7 MiB 闭包），要么把头文件对齐到
-7.0.0.130 再扩本地库。
+“最小集”是否现实：**只让 ACE 加载**，补 105 个直接 NEEDED（83.5 MiB）即可
+（它们全在 p06）；但完整解析闭包是 440 文件/284.5 MB（=271.3 MiB），而且
+**加载成功 ≠ 能出帧**：仍缺 render_service 服务端、composer、GLES 实现
+（§13.1.2/13.1.4）。把这份 284.5 MB（271.3 MiB）闭包变成 P3/P5-D0/D1 的
+硬依赖，会直接破坏“硬门禁只在主 sysroot”的既定口径。另：ACE 从镜像
+`libwm` import 24 个符号，而 D2 本地 `libwm` 只提供其中 4/17 个
+Window/WindowOption 符号（§11.3e），所以 O2/O3 还要么加载真实 `libwm`
+（**全镜像闭包 268 文件/126.1 MB**；§10.2 的 216 so/111.7 MiB 是 p06 内
+解析口径，不是全镜像口径），要么把头文件对齐到 7.0.0.130 再扩本地库。
 
 #### 13.1.6 ACE 渲染面是否有可拦截的稳定客户端入口
 
@@ -1791,6 +1816,12 @@ $ nm -D -u "$ace" | grep -c '@1.0'
 `RenderThread` 1；`RenderServiceClient`/`RosenRenderEngine`/`RSIPC` 均为 0
 （ACE 不直接用这些名字；`RSRenderServiceClient` 定义在
 `librender_service_base.z.so`）。
+
+**口径说明**：上面的类计数来自 `nm -D`（**含 ACE 自己定义的符号**，例如
+`PipelineContext` 734 是 ACE 内的定义，不是“未定义数”）；而 485/156/24 是
+`nm -D -u`（**未定义**）里分别由 `librender_service_client` /
+`librender_service_base` / 真实 `libwm` 解析的数量。两者分母不同，不能把
+734 读成“ACE 缺 734 个 PipelineContext 符号”。
 
 **候选入口 1（证据最强）：SA 10 的 IPC 边界。** ACE 的渲染客户端经
 `librender_service_client`/`librender_service_base` 拿 RS 服务：
@@ -1924,10 +1955,18 @@ Emulator [-start <name> [-instancePath <path> -imageRoot <path> -bootMode <mode>
          [-stop <name>] [-list [-details]] [-version]
 ```
 
-构成：`~/.Huawei/Emulator/deployed/phone7/` 是 qcow2 覆盖层；base image 在
-`~/Library/Huawei/Sdk/system-image/HarmonyOS-7.0.1/phone_all_x86/`
-（`system.img` 3.5G ext2 等，`docs/RUNTIME-FROM-IMAGE.md` §3）。`phone7.ini`
-指向实例目录，`isRunning=false`。
+构成：`~/.Huawei/Emulator/deployed/phone7/` 是 qcow2 覆盖层（`system.img.qcow2`、
+`vendor.img.qcow2`、`userdata.img.qcow2` 等），另有实例描述 `config.ini`
+（`os.osVersion=HarmonyOS 7.0.0(26.0.1)`、`os.apiVersion=26.0.1`、
+`os.softwareVersion=7.0.0.130`、`hw.cpu.arch=x86_64`）与
+`hardware-qemu.ini`（`hmVersion=7.0.0.130`、`hw.ramSize=4096`）。base image
+在 `~/Library/Huawei/Sdk/system-image/HarmonyOS-7.0.1/phone_all_x86/`
+（`system.img` 3.5G ext2 等，`docs/RUNTIME-FROM-IMAGE.md` §3）。
+
+注意：**实例目录里没有 `phone7.ini`**；同名文件在上一级
+`~/.Huawei/Emulator/deployed/phone7.ini`，内容只有一行 `path=…/phone7`。
+`isRunning=false` 取自 `-list -details` 的 JSON 字段（上面精简输出里写作
+`running false`；原始键名是 `isRunning`），不是来自实例目录里的 ini。
 
 **能否起来（未验证，给证据边界）**：
 
@@ -1955,16 +1994,17 @@ Emulator [-start <name> [-instancePath <path> -imageRoot <path> -bootMode <mode>
 
 | # | 路线 | 依赖闭包/体积 | 本机能否跑（证据） | 工程量 | 硬门禁/p06 | fail-closed | 退路 |
 |---|---|---|---:|---|---|---|---|
-| O1 | 全真实：p06 + 真 render_service + 软件 GPU | p06 440/284.5 MiB + RS 222/97.9 MiB + 服务/合成 | **不可行**：无软件 GPU；dgles 只连 teleport；p06 无 RS 服务 | 12–24 周（且须先有软件 GLES） | 破坏（p06 硬依赖） | 弱 | O2/O4 |
-| O2 | 真 ACE + 假 RS（本地渲染面） | p06 440/284.5 MiB + 真 libwm 216/111.7 MiB 或窗口头对齐；**仍缺 GLES** | **未证**：SA10 拦截点实测存在；EGL 14 个 import 未解；窗口 ABI 已 SIGSEGV | 15–30+ 周 | 破坏（p06 硬依赖） | 中（我方假 RS 可类型化；ACE 侧静默 null/崩溃） | O4/O5 |
+| O1 | 全真实：p06 + 真 render_service + 软件 GPU | ACE 全镜像闭包 440 文件/284.5 MB（p06 已有 387 `.so`/269.97 MiB）+ RS 222 文件/97.9 MB + 服务/合成 | **不可行**：无软件 GPU；dgles 只连 teleport；p06 无 RS 服务 | 12–24 周（且须先有软件 GLES） | 破坏（p06 硬依赖） | 弱 | O2/O4 |
+| O2 | 真 ACE + 假 RS（本地渲染面） | ACE 全镜像闭包 440 文件/284.5 MB（p06 已有 387 `.so`/269.97 MiB）+ 真 libwm 全镜像闭包 268 文件/126.1 MB（§10.2 的 216 so/111.7 MiB 是 p06 内口径）或窗口头对齐；**仍缺 GLES** | **未证**：SA10 拦截点实测存在；EGL 14 个 import 未解；窗口 ABI 已 SIGSEGV | 15–30+ 周 | 破坏（p06 硬依赖） | 中（我方假 RS 可类型化；ACE 侧静默 null/崩溃） | O4/O5 |
 | O3 | 真 ACE + 本地 WMS + 真 RS | O2 + WMS（镜像缺，须自建）+ composer/GPU | **不可行**：WMS 全分区缺失 + GPU 缺失 | 30–60+ 周 | 破坏（p06 硬依赖） | 弱 | O2/O4 |
 | O4 | 换环境：本机模拟器跑真实 HAP | 产品零新增；用已装 emulator + images + hdc | **工具可跑，VM 启动未验证**；GPU host 路径未证 | 0.5–1 周（验证）；若 host GPU 阻塞 1–3 周迁移 | 不破坏（产品不变） | N/A（外部 oracle） | O5/O2 |
 | O5 | 真机录制 + 本机确定性回放 | 录制 fixture（体积待测）；回放复用 `native/framesink` | 回放可行（p06 spike 已证）；录制依赖 O4 | 2–6 周 | 保持（主 sysroot；无 p06 运行时依赖） | 强（确定性 + 类型化） | O4/O2 |
 
 #### O1 全真实（p06 + 真 render_service + 软件 GPU）
 
-- **依赖闭包**：p06 440 文件/284.5 MiB；render_service 的 NEEDED 闭包 222
-  文件/97.9 MiB（与 p06 有重叠）；再加 `/system/bin/render_service`、
+- **依赖闭包**：ACE 全镜像闭包 440 文件/284.5 MB（=271.3 MiB；p06 已有 387
+  个 `.so` 常规文件/269.97 MiB）；render_service 的 NEEDED 闭包 222
+  文件/97.9 MB（=93.4 MiB，与 p06 有重叠）；再加 `/system/bin/render_service`、
   `librender_service.z.so`、`libcomposer.z.so`、`libdisplay_composer_hdi_impl_1.5`、
   `libvsync`、`libcreate_pixelmap_surface`。总量会超过 350 MiB，且需要把
   p06/镜像服务变成硬依赖。
@@ -1997,7 +2037,8 @@ Emulator [-start <name> [-instancePath <path> -imageRoot <path> -bootMode <mode>
      `libEGL_impl.so`，p06 没有该实现，镜像唯一实现是 teleport-only 的
      `libdgles`。假 RS 不会消掉这条依赖，**未证明**有绕开 EGL 的首帧路径。
   2. **窗口**：D2 本地 `Window` 传给镜像 ACE 已实测 SIGSEGV（slot 108 vs 88）；
-     要么加载 p06 真实 `libwm`（216-lib/111.7 MiB），要么把窗口头固定到
+     要么加载真实 `libwm`（全镜像闭包 268 文件/126.1 MB；§10.2 的
+     216-lib/111.7 MiB 是 p06 内解析口径），要么把窗口头固定到
      7.0.0.130 并扩本地库到 ACE 需要的 24 个符号。
   3. **页面运行时**：镜像 ACE 面向 static ArkTS/etsstdlib，与 D0 的 1.1
      JSNApi + 手写 facade 不是一条链；要用真实页面还得先解决页面输入。
