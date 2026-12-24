@@ -214,9 +214,10 @@ RUN OPTIONS
   --device-id ID        exact hdc target to use; without it exactly one
                         target is required (requires --via-emulator)
   --hilog-tag TAG       hilog tag collected by the emulator path (default
-                        HAPSIM_O4).  TAG must match [A-Za-z0-9_.-]+ because it
-                        travels inside hdc's single remote-shell argument
-                        (requires --via-emulator)
+                        HAPSIM_O4).  TAG must match [A-Za-z0-9_.-]+ and must
+                        not start with '-' (guest hilog reads -r/-x/--help as
+                        its own options).  It travels inside hdc's single
+                        remote-shell argument (requires --via-emulator)
   --evidence-dir DIR    evidence output; default <instance>/evidence.  A
                         relative DIR is under the instance dir and must stay
                         inside it (requires --via-emulator)
@@ -1133,7 +1134,8 @@ fn validate_emulator_flags(parsed: &ParsedRun) -> Result<()> {
         if !hapsim_run::emulator::is_hilog_tag(tag) {
             return Err(Error::usage(format!(
                 "--via-emulator: --hilog-tag '{tag}' must match [A-Za-z0-9_.-]+ \
-                 (the tag travels inside hdc's remote-shell argument)"
+                 and must not start with '-' (guest hilog reads -r/-x/--help \
+                 as options)"
             )));
         }
     }

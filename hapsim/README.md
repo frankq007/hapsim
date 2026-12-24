@@ -1155,7 +1155,7 @@ hapsim run com.hapsim.o4demo \
 | `--via-emulator` | off | 模拟器路径；与 `--with-arkui`/`--with-wm`/`--with-etsstdlib`/`--frame-*`/`--trace-sa`/`--config-only`/`--dry-run` 互斥，且要求 `--hap` |
 | `--emulator-dir DIR` | `$HOME/Huawei/Emulator` | hdc 推导根（仅在 `--via-emulator` 下可用） |
 | `--device-id ID` | 恰好一个 target | 指定 hdc target；不猜设备 |
-| `--hilog-tag TAG` | `HAPSIM_O4` | 采证的 hilog tag；`^[A-Za-z0-9_.-]+$`，非法值在 hdc 前 exit 2（仅在 `--via-emulator` 下可用） |
+| `--hilog-tag TAG` | `HAPSIM_O4` | 采证的 hilog tag；`^[A-Za-z0-9_.-]+$` 且首字符不得为 `-`（guest hilog 会把 `-r`/`-x`/`--help` 当选项），非法值在 hdc 前 exit 2（仅在 `--via-emulator` 下可用） |
 | `--evidence-dir DIR` | `<instance>/evidence` | 证据目录；规范化后必须留在实例根内 |
 | `--hdc PATH` | `$HAPSIM_HDC` → SDK 路径 → `PATH` | hdc 覆盖（仅在 `--via-emulator` 下可用） |
 

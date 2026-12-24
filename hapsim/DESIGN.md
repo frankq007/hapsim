@@ -3782,7 +3782,8 @@ engine 字段。
 
 - 子进程一律 `std::process::Command` 的 argv 数组，绝不拼 host shell；
 - hdc 唯一的远程 shell 参数只由固定常量与匹配 `^[A-Za-z0-9_.]+$` 的
-  bundle/module/ability、匹配 `^[A-Za-z0-9_.-]+$` 的 hilog tag 组成；
+  bundle/module/ability、匹配 `^[A-Za-z0-9_.-]+$` 且首字符非 `-` 的 hilog tag
+  组成；
   device id 匹配 `^[A-Za-z0-9_.:-]+$`；
   guest 临时路径是固定常量，用户文本永不进入 guest shell；
 - evidence 目录按词法规范化后必须留在实例根内；逐级 `lstat`，目录须为
@@ -3798,7 +3799,8 @@ engine 字段。
 guest JSON 路径 `uitest dumpLayout`）之后，用 `hilog -x -T <tag>` 抓
 hilog；tag 默认 `HAPSIM_O4`（O4 demo 的 tag，保持兼容），非 O4 应用可用
 `--hilog-tag TAG` 覆盖为自己的 tag（只在 `--via-emulator` 下可用，字符集
-如上；非法值在任何 HAP 读取/hdc 调用之前以 usage error、exit 2 拒绝）。
+如上且首字符不得为 `-`（guest hilog 会把 `-r`/`-x`/`--help` 当自己的选项）；
+非法值在任何 HAP 读取/hdc 调用之前以 usage error、exit 2 拒绝）。
 该 tag 同时写入 JSON 的 `hilogTag`，因此默认值与显式值可以从文档区分。
 hilog 允许为空并照常写文件（`hilogLines=0`）。
 

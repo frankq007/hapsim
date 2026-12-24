@@ -260,7 +260,7 @@ hapsim run <bundle> --hap <signed.hap> --via-emulator   [--emulator-dir DIR] [--
 | `--via-emulator` | off | 走模拟器执行路径；**不启动 engine** |
 | `--emulator-dir DIR` | `$HOME/Huawei/Emulator` | hdc 推导根；只在 `--via-emulator` 下可用 |
 | `--device-id ID` | 无 | 指定唯一 hdc target；不给时必须恰好一个 |
-| `--hilog-tag TAG` | `HAPSIM_O4` | 采证的 hilog tag；只在 `--via-emulator` 下可用。TAG 必须匹配 `^[A-Za-z0-9_.-]+$`（非空；它进入 hdc 的单个 remote-shell 参数，所以不允许空格/分号/引号/`$` 等），非法值在任何 HAP 读取/hdc 调用前以 usage error、exit 2 拒绝 |
+| `--hilog-tag TAG` | `HAPSIM_O4` | 采证的 hilog tag；只在 `--via-emulator` 下可用。TAG 必须匹配 `^[A-Za-z0-9_.-]+$` 且首字符不得为 `-`（guest 的 hilog 会把 `-r`/`-x`/`--help` 当自己的选项，采到错内容；非空；它进入 hdc 的单个 remote-shell 参数，所以不允许空格/分号/引号/`$` 等），非法值在任何 HAP 读取/hdc 调用前以 usage error、exit 2 拒绝 |
 | `--evidence-dir DIR` | `<instance>/evidence` | 证据目录；相对路径按实例目录解析，词法规范化后必须留在实例根内 |
 | `--hdc PATH` | 见 7.2 | 测试/产品 hook；只在 `--via-emulator` 下可用 |
 
@@ -300,7 +300,7 @@ HAP 预检（既有 hapsim_hap::preflight，hap-* 错误契约不变）
   → snapshot_display + file recv          （screenshot.png）
   → uitest dumpLayout + file recv         （uitree.json，JSON 必须可解析）
   → hilog -x -T <tag>                     （hilog.txt，允许为空；tag 默认
-    HAPSIM_O4，--hilog-tag 覆盖）
+    HAPSIM_O4，--hilog-tag 覆盖；首字符不得为 `-`）
   → 清理 guest 临时文件（best-effort）     [COLLECT]
 ```
 
@@ -404,7 +404,9 @@ best-effort `aa force-stop`：`install -r` 可能仍在拆除旧进程，紧接�
 - 同一 device 上请串行运行 `run --via-emulator`：guest 临时文件
   （`GUEST_PNG`/`GUEST_UITREE`/`GUEST_READY`）是固定常量，不支持并发。
 - `hilog.txt` 用 `hilog -x -T <tag>` 采集，tag 默认 `HAPSIM_O4`（O4 demo
-  的 tag，保持兼容）；非 O4 应用可用 `--hilog-tag TAG` 覆盖。tag 不匹配
+  的 tag，保持兼容）；非 O4 应用可用 `--hilog-tag TAG` 覆盖。tag 须匹配
+  `^[A-Za-z0-9_.-]+$` 且首字符不得为 `-`（guest hilog 会把 `-r`/`-x`/
+  `--help` 当自己的选项）。tag 不匹配
   应用日志时文件为空但合法（`hilogLines=0`）。需要多个 tag 或更细的抓取
   窗口时仍可由上层脚本另行抓取（例：`tools/apps/complex/e2e.sh` 另抓早/
   晚期快照）。同一 device 串行的要求不因 tag 可配而改变。
