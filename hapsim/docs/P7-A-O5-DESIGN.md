@@ -1,8 +1,8 @@
 # P7-A（O5 第一段）设计：真 ACE 录制 + 主机确定性回放
 
-状态：**设计（本批只写文档，不实现、不新增 CLI、不改门禁）**。
-owner 2026-12-24 裁决做 O5；本文件覆盖第一段（录制 + 回放契约与验收方案），
-竖切在本设计确认后另立 item 执行。
+状态：**已批准并开始实现（2026-12-24 PM 批准，10 条默认值全部采纳，两处修正见
+§4.2/§4.3/§9 Q7 与 §2/§4.4）**。owner 2026-12-24 裁决做 O5；本文件覆盖
+第一段（录制 + 回放契约与验收方案），竖切在 P7-A item 执行。
 
 本文引用现有行为只做**只读核对**：契约以 [DESIGN.md](../DESIGN.md) 为准，
 能力边界以 [README.md](../README.md) 为准，模拟器证据见
@@ -40,6 +40,7 @@ fixture 的完整性与材料化的确定性，不是 hapsim 自己在进程内�
 | 采集 | 复用现有 `snapshot_display -i <id> -f <guest> -t png`（`tools/emulator/screenshot.sh`）经 `hdc file recv` 取回；按步骤边界各采一帧 | 与 O4 已验证路径一致，不引入新采集器 |
 | 归一化 | 解码 guest PNG → 裁到**应用窗口区域**（由该步 UITree 根节点 `bounds` 得出）→ 按固定遮罩列表打码易变区域 → 以 **D1 帧 sink 的 PNG 剖面**重编码 | 见 §3；只有归一化后两遍录制才可能逐字节一致 |
 | 文件 | `frames/<seq4>-<step>.png`，`<seq4>` 从 `0001` 起、与 manifest 顺序一致 | 顺序可从文件名复核 |
+| 回放格式 | 回放重建的帧**必须与 D1 帧 sink 同格式同命名**（RGBA8/PAM/PNG + `frames/<seq4>-<step>.<ext>`），即使回放不链接 engine 的 C sink | 现有 `png_sample.py`/`sha256sum`/`cmp`/D1 证据检查与视觉检查直接可用 |
 | 元数据 | 每帧记 `sha256`（整文件）、`w`/`h`（归一化后）、`crop`（相对设备屏幕的裁切矩形）、`maskRects`（该帧实际应用的遮罩） | 回放与审计都需要可复算 |
 | 帧号/时间戳 | manifest 记 `seq` 与相对时间 `tMs`（相对录制开始，**允许变化，不进逐字节一致要求**） | 时间戳不是证据本体 |
 | 兼容 | PNG 剖面固定为：8-bit、colour type 6（RGBA）、非交错、逐行 filter=None、stored deflate（`0x78 0x01`）、只含 IHDR/IDAT/IEND、无附属 chunk | 与 `native/framesink` 的 PNG 输出完全同构（见 `native/framesink/framesink.c` PNG 段），现有 `png_sample.py`/`sha256sum`/`cmp` 可直接读 |
@@ -65,6 +66,9 @@ complex 的完整设备帧（约 1256×2760）超出该像素上限，因此**�
   证明 UI 刷新与异步（`setTimeout(1000)`）会让相邻 dump 不同。
 - **canonical**：与 `tools/apps/complex/verify_p6.py --canon` 同一口径：
   每节点一行 `id|type|text`，按文档序，**排除 bounds、状态栏文本与时钟**。
+  为把该口径做成通用规则，canonical 只收录 `attributes.id` 非空的节点
+  （complex 的 `p6_*` 节点恰好就是这一集合，因此与 `verify_p6.py --canon`
+  输出一致）；匿名布局节点、状态栏与时钟因此不会进入比对本体。
   原始 JSON 一并保存（审计/调试），canonical 文本单独保存（比对本体）。
 - 存储：`uitree/<seq4>-<step>.json`（原始）与 `.canon.txt`（canonical），
   两者都记 sha。
@@ -78,6 +82,10 @@ complex 的完整设备帧（约 1256×2760）超出该像素上限，因此**�
   相对时间 `tMs`；并附该步 UITree 的 canonical sha，便于把“点了哪里”与
   “当时的树”绑死。
 - 存储：`input/events.json`（单一文件，按 `seq` 有序）。
+- **确定性取舍**：`tMs` 是允许变化项（§3.1），而 `input/events.json`
+  必须两遍逐字节一致（§3.2），所以 `tMs` 不写进 `input/events.json`，
+  改记在易变的 `record-info.json`（按事件 `seq` 索引）。`events.json`
+  只保留 kind/坐标/时长/顺序/canonical sha 这些确定字段。
 - 作用：回放**不注入输入**（主机无 UI）；事件序列是**证据**，让审计者/
   再录制者能用真模拟器复现同一交互链。是否允许回放“假装”消费事件见
   §2；本设计规定回放只校验事件序列的完整性与与步骤的对应关系。
@@ -146,17 +154,21 @@ complex 的完整设备帧（约 1256×2760）超出该像素上限，因此**�
      `manifest.finalState`。
 - 产出：在 `--out <dir>`（默认 fixture 目录下 `replay/`，已存在则拒绝
   覆盖，除非显式 `--force`）写：
-  - `frames/`：按 `--frame-format rgba|pam|png`（默认 `png`）重建。
+  - `frames/`：按 `--frame-format rgba|pam|png`（默认 `png`）重建，
+    文件名/编号与录制完全一致（`<seq4>-<step>.<ext>`）。
     `png` 与录制剖面完全同构，因此**与录制的帧文件逐字节相同**；
-    `rgba`/`pam` 与 D1 sink 同格式，现有帧工具可读；
+    `rgba`/`pam` 用与 D1 sink 相同的头与像素布局（`HAPSIMFRAME 1`
+    RGBA8/PAM `RGB_ALPHA`），现有帧工具可直接读。
   - `uitree/`：canonical 文本（原始 JSON 可选复制）；
   - `replay.json`：每步校验结果、输入 sha、输出 sha、`exitCode`、
     失败时 `failureReason`/`failureDetail`（消毒后）；
   - `SHA256SUMS`。
-- 与 D1 帧 sink 的兼容：回放**复用其文件剖面与上限**（同一 PNG 编码
-  剖面、同一尺寸/像素/2 MiB 上限、整文件 SHA-256 口径），但**不链接或
-  依赖** engine 的 C sink；回放侧是纯数据材料化。这样既有
-  `png_sample.py`/`sha256sum`/`cmp`/D1 证据检查可直接读回放产物。
+- **D1 兼容是格式兼容，不是链接**：回放产物帧必须与 D1 帧 sink **同格式
+  同命名**（RGBA8/PAM/PNG、`frames/<seq4>-<step>.<ext>`、PNG 同一
+  stored-deflate 剖面、同一尺寸/像素/2 MiB 上限、整文件 SHA-256 口径），
+  这样现有 `png_sample.py`/`sha256sum`/`cmp`/D1 证据检查与视觉检查可以
+  直接读回放产物；但回放**不链接、不加载、不依赖** engine 的 C sink
+  （`native/framesink`）或 sysroot，回放侧是纯 Rust 数据材料化。
 
 回放**不声明**“重跑了应用”：它只重建并校验录制材料。
 
@@ -206,7 +218,7 @@ complex 的完整设备帧（约 1256×2760）超出该像素上限，因此**�
 
 ---
 
-## 4. 契约（提案，待 PM 确认）
+## 4. 契约（2026-12-24 PM 批准；两处修正见 4.2/4.3 与 §9 Q7）
 
 ### 4.1 CLI 形态
 
@@ -278,15 +290,20 @@ hostile 路径/详情不得注入空格或第二行。
 | 码 | 语义 |
 |---:|---|
 | 0 | 成功（record 完整写出并自校验；replay 全部校验通过） |
-| 1 | **校验失败**：sha/顺序/终态不一致（内容问题，输入本身可信） |
-| 2 | **不可信输入/配置/用法**：坏 manifest、schema/上限、逃逸路径、bundle 不符、参数错误 |
-| 3 | **缺依赖**（仅 record）：emulator/hdc/uitest/CLI 工具缺失（与 `tools/emulator/*.sh` 的 rc 3 对齐） |
+| 1 | **校验/一致性失败**：sha/顺序/终态不一致（内容问题，输入本身可信）；录制两遍不一致也是 1 |
+| 2 | **用法与不可信输入/配置/环境**：坏 manifest、schema/上限、逃逸路径、bundle 不符、输出已存在、参数错误；record 的配置/环境类失败（缺 hdc/emulator/uitest 等）也归 2 |
 | 124 | `--timeout` 到期（record 沿用现有超时语义） |
 
+> **exit 3 不复用（PM 2026-12-24 裁决）**：退出码 3 在引擎契约里专指
+> 「ArkTS 运行时初始化失败（panda::JSNApi）」（§7.13），record/replay
+> 一律不使用 3。原先“3 = 缺依赖”的提案作废：record 的缺 hdc/emulator/
+> uitest 属于**配置/环境**，与 §19 的 `config` 一致归 **2**；校验/一致性
+> 失败归 **1**。这样三档语义与 §19 完全同构，且不会把“缺依赖”误报成
+> ArkTS 运行时失败。
+
 > 与 §19 的关系：`--via-emulator` 现有的 1(设备/安装/启动/采集) 与
-> 2(配置/环境) 不变；record 把“设备类失败”仍报 1，把“工具缺失”单列为 3，
-> 把“校验类失败”也放 1。若 PM 要求完全复用 §19 的三档，可把 3 并入 2，
-> 但会失去“缺依赖 vs 坏输入”的区分（见第 9 节问题 7）。
+> 2(配置/环境/hdc 缺失) 不变；record 沿用同一映射（设备类 1、配置/环境
+> 2），replay 的校验不一致为 1、不可信输入/用法为 2。
 
 ### 4.4 证据目录结构
 
@@ -314,10 +331,16 @@ hostile 路径/详情不得注入空格或第二行。
 ```text
 <out>/
   replay.json                   0600  每步校验结果 + 输出 sha + exitCode
-  frames/0001-01-home-initial.png     （或 .rgba/.pam）
+  frames/0001-01-home-initial.png     （或 .rgba/.pam；与 D1 帧 sink 同格式同命名）
   uitree/0001-01-home-initial.canon.txt
   SHA256SUMS
 ```
+
+回放帧与 D1 帧 sink **同格式同命名**但**不链接 engine**：`png` 用 D1 的
+stored-deflate 剖面（8-bit RGBA、filter=None、仅 IHDR/IDAT/IEND），
+`rgba` 用 `HAPSIMFRAME 1` 头（`frame=` 取该步 `seq`），`pam` 用
+`P7 ... TUPLTYPE RGB_ALPHA` 头；文件名仍是 `frames/<seq4>-<step>.<ext>`。
+因此 `png_sample.py`、`sha256sum`、`cmp` 与 D1 证据检查可原样读取。
 
 **与现有 `--via-emulator` 证据布局的关系**：`run/e2e/evidence` 的语义
 不变——产品仍写 `<instance>/evidence/` 三件套，`--json` 文档字段不变。
@@ -496,9 +519,10 @@ tests/integration/run-all.sh           # p7a-replay 在列
 6. **device id 脱敏**：推荐**只存 `deviceIdSha256`**（不存原文），并把
    `deviceIdSha256` 放 `record-info.json`（不属于逐字节一致项）。理由：
    身份可追溯但不泄露原始 UDID，且不破坏 manifest 的确定性。
-7. **退出码 3 是否保留**：推荐**保留 3 = 缺依赖**（对齐
-   `tools/emulator/*.sh` 的 rc 3），与 2（坏输入）区分；若要求与 §19
-  完全同构，可并入 2，但会降低诊断性。
+7. **退出码 3 是否保留**：**已裁决（PM 2026-12-24）：不保留**。3 专指
+   ArkTS 运行时初始化失败，record/replay 一律不用 3；配置/环境/缺依赖
+   归 2，校验/一致性失败归 1（见 §4.3）。这保留“缺依赖 vs 坏输入”的
+   诊断性，同时不改引擎退出码语义。
 8. **日志是否参与入库**：推荐**入库但标注为环快照、可不逐字节一致**，
    并对每步设 4 MiB/20000 行上限 + 显式截断标记。理由：日志是重要证据，
    但不适合做确定性断言。
