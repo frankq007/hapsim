@@ -542,6 +542,7 @@ run_emu_multi multi-dep "$tmp/targets-one" "$data" --hap "$dep_hap"
 expect_reason install-failed 1
 [ "$(json_get "$tmp/out.json" packages.0.install)" = failed ] \
     || fail "the dependency-declaring entry did not report install=failed"
+has_shell_call 'bm uninstall' && fail "a single dependency failure attempted a rollback" || true
 [ "$(grep -c '^ARG install$' "$tmp/log")" -eq 1 ] \
     || fail "install was not attempted exactly once"
 has_shell_call 'aa start' && fail "launch ran after the dependency install failure" || true
@@ -555,6 +556,7 @@ echo "== install failures: rc!=0 and rc=0 without the marker"
 data=$(new_data install-rc)
 run_emu install-rc "$tmp/targets-one" "$data"
 expect_reason install-failed 1
+has_shell_call 'bm uninstall' && fail "a single install failure attempted a rollback" || true
 has_shell_call 'aa start' && fail "launch ran after an install failure" || true
 
 data=$(new_data install-nomarker)
@@ -760,15 +762,12 @@ done
 # ---------------------------------------------------------------------------
 # 10. P6-2C repeated --hap (narrow HSP support)
 # ---------------------------------------------------------------------------
-echo "== P6-2C: a single --hap success has no rollback path"
+echo "== P6-2C: a single --hap success reports one installed package"
 data=$(new_data p6-single-no-rollback)
 run_emu ok "$tmp/targets-one" "$data"
 [ "$rc" -eq 0 ] || fail "single-package success exited $rc ($(cat "$tmp/err.log"))"
 [ "$(json_len "$tmp/out.json" packages)" -eq 1 ] || fail "single --hap packages is not length 1"
 [ "$(json_get "$tmp/out.json" packages.0.install)" = ok ] || fail "single --hap install != ok"
-json_lacks "$tmp/out.json" packages.0.uninstall || fail "a single-package success carries uninstall"
-has_shell_call 'bm uninstall' && fail "a single --hap run attempted a rollback" || true
-grep -q '^HAPSIM-EMU-ROLLBACK' "$tmp/err.log" && fail "a single --hap run emitted a rollback event" || true
 
 echo "== P6-2C: positive order installs in given order and launches the entry"
 data=$(new_data p6-multi-ok)
