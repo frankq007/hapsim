@@ -7,7 +7,8 @@
 本文引用现有行为只做**只读核对**：契约以 [DESIGN.md](../DESIGN.md) 为准，
 能力边界以 [README.md](../README.md) 为准，模拟器证据见
 [O4-EMULATOR.md](O4-EMULATOR.md)。**本文不新增已定契约**；第 4 节的
-CLI/事件/退出码是**待 PM 确认的提案**，第 9 节列出需要拍板的点。
+CLI/事件/退出码已按 2026-12-24 PM 裁决修正（exit 3 不复用；回放帧
+D1 兼容），第 9 节记录拍板结果。
 
 ---
 
@@ -70,8 +71,9 @@ complex 的完整设备帧（约 1256×2760）超出该像素上限，因此**�
   （complex 的 `p6_*` 节点恰好就是这一集合，因此与 `verify_p6.py --canon`
   输出一致）；匿名布局节点、状态栏与时钟因此不会进入比对本体。
   原始 JSON 一并保存（审计/调试），canonical 文本单独保存（比对本体）。
-- 存储：`uitree/<seq4>-<step>.json`（原始）与 `.canon.txt`（canonical），
-  两者都记 sha。
+- 存储：`uitree/<seq4>-<step>.json`（原始）与 `.canon.txt`（canonical）。
+  canonical 记 sha 并进 manifest；原始 dump 含易变窗口 id，manifest 只记
+  其路径，sha 可选（见 §1.5），仍由 `SHA256SUMS` 覆盖。
 
 ### 1.3 (c) 输入事件序列
 
@@ -96,10 +98,16 @@ complex 的完整设备帧（约 1256×2760）超出该像素上限，因此**�
   `--hilog-tag HAPSIM_P6`），与产品 `hilog.txt` 同一来源。
 - 过滤范围：**仅目标 tag**（不抓全量日志）。
 - 截断策略：每步日志设上限（建议单文件 ≤ 4 MiB、≤ 20000 行）；触顶时
-  在文件尾写显式标记 `HAPSIM-RECORD-LOG-TRUNCATED` 且 manifest 记
-  `truncated=true`，**不静默丢**。日志**不参与逐字节一致**（时序/系统
-  噪声易变），只要求“可解析、可追溯、截断可见”。
-- 存储：`logs/<seq4>-<step>.hilog.txt`。
+  在文件尾写显式标记 `HAPSIM-RECORD-LOG-TRUNCATED`，**不静默丢**。日志
+  **不参与逐字节一致**（时序/系统噪声易变），只要求“可解析、可追溯、
+  截断可见”。
+- 存储：`logs/<seq4>-<step>.hilog.txt`，摘要进 `SHA256SUMS`。
+- **实现注记（2026-12-24）**：因为 §1.5 要求 `manifest.json` 两遍逐字节
+  一致，而日志恰恰被豁免，manifest 的 `steps[]` **不写入日志路径/sha/
+  truncated**（否则日志噪声会污染 manifest 身份）。日志仍完整落盘并由
+  `SHA256SUMS` 覆盖；回放把 `logs/` 当作可选审计证据，不因未被 manifest
+  引用而报 `asset-extra`。手工构造、确实引用了日志的 fixture 仍会被回放
+  逐项校验（入库合成 fixture 即如此）。
 
 ### 1.5 (e) 环境 manifest（拆分：稳定身份 + 易变记录）
 
@@ -113,8 +121,12 @@ complex 的完整设备帧（约 1256×2760）超出该像素上限，因此**�
      system image `{apiVersion,abi,version,sha256}`、profile 相对路径与 sha；
    - `recordScript` 相对路径与 sha；
    - `deviceSize`（如 `[1256,2760]`）与 `maskRects`（固定遮罩列表）；
-   - `steps[]`：`seq`、`id`、帧路径+sha+w/h/crop+mask、UITree 两份路径+sha、
-     日志路径+sha+truncated、输入引用；
+   - `steps[]`：`seq`、`id`、帧路径+sha+w/h/crop+mask、UITree 路径、
+     canonical 路径+sha、输入引用。原始 dump 路径进 manifest，但其 sha
+     **可选**：真实 dump 含窗口 id（`hashcode`/`hierarchy`/`hostWindowId`
+     随启动变化），写入 sha 会破坏 manifest 的逐字节一致；canonical 已
+     去掉这些字段，因此 canonical sha 必填。手工 fixture 可带
+     `rawSha256`，回放会额外校验它；
    - `limits`：本 fixture 声明的解析上限（见 §5）；
    - `finalState`：最后一步的 canonical sha 与最后一帧 sha。
    - **不含**墙钟时间、原始 device id、主机名、耗时。

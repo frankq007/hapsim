@@ -2355,6 +2355,10 @@ HAPSIM-RUN exit status= instance= conf= runtime= appStarted= bootstrapOnly= [rea
 | 3 | ArkTS 运行时初始化失败（panda::JSNApi）（缺 JSNApi 符号、`CreateJSVM` 失败）；是 **2 的诊断子码**，agent 一律按“无法启动”处理 |
 | 124 | `--timeout` 到期 |
 
+> O5 `record`/`replay` 是 CLI 子命令、不是 engine 路径：退出码见 §19
+> 「O5 录制/回放」的 0/1/2/124，**exit 3 不复用**，上表的 3 仍专指
+> ArkTS 运行时初始化失败。
+
 **终态状态（P1–P3 已实现）**：CLI 建一根私有管道并把写端作为 fd 3 交给
 engine；engine 在**每条退出路径**（含 `hapsim_die`）向 fd 3 写且只写一行：
 
@@ -4244,3 +4248,80 @@ P6-2C 多包正序/缺包/反序 WARN/反序回滚/角色与 bundle 拒绝）；
 `HAPSIM-EMU-SKIPPED reason=…` + exit 2，`HAPSIM_ALLOW_EMU_SKIP=1` 才
 exit 0；前置存在时必须真跑通过）。产品细节与限制见
 [docs/O4-EMULATOR.md](docs/O4-EMULATOR.md) §7。
+
+**O5 录制/回放（P7-A，2026-12-24）**
+
+P7-A 在 §19 的设备路径上增加一个**独立产物**：`record` 把真实模拟器上的
+归一化帧、UITree、输入事件、日志切片和环境身份写成可入库的 fixture；
+`replay` 在主机上不启模拟器、不读 p06/sysroot、不链接 engine，按 manifest
+逐项校验后以同格式重建。诚实边界：**“真”发生在录制时**；replay 证明的是
+fixture 完整性与材料化的确定性，不是 hapsim 在进程内重跑 ACE。
+`appStarted=false` 不变，模拟器依赖不进硬门禁。
+
+```text
+hapsim record --via-emulator --out <new-dir> [--bundle <name>] [--hap <file>]...
+             [--hdc <path>] [--device-id <id>] [--hilog-tag <tag>]
+             [--profile <file>] [--steps <script|none>] [--json]
+hapsim replay --bundle <name> --manifest <file> [--out <dir>]
+             [--frame-format rgba|pam|png] [--force] [--json]
+```
+
+- `record` 只在 `--via-emulator` 下存在；`--out` 必须是新目录
+  （`O_EXCL`/已存在即拒绝），目录 0700、文件 0600。
+- `replay` 不需要设备或 HAP；manifest 是唯一输入，`--bundle` 只做一致性
+  绑定。资产路径必须是相对路径，逐级 `lstat` 拒符号链接，按
+  “词法拼接 + realpath 包含”限制在 manifest 目录子树内。
+- 回放帧与 D1 帧 sink **同格式同命名**（RGBA8/PAM/PNG、
+  `frames/<seq4>-<step>.<ext>`），但不链接 engine；现有
+  `png_sample.py`/`sha256sum`/`cmp`/D1 证据检查与视觉检查可直接使用。
+- 校验顺序 fail-closed：manifest 自身（JSON/schema/上限）→ `--bundle`
+  绑定 → `SHA256SUMS`（若存在）→ 逐帧 sha/尺寸/D1 PNG 剖面（解压长度
+  不得超声明）→ 原始 UITree 与 canonical（现算再比对）→ `seq` 连续唯一
+  → 输入 → 终态 → 多余文件。输出先写临时目录，全部通过后原子 rename，
+  失败不留半成品。
+
+事件（stderr）：
+
+```text
+HAPSIM-RECORD-START bundle= out= hap_sha256= device_sha256=
+HAPSIM-RECORD-STEP seq=1 id=01-home-initial frame=1 w=320 h=240 sha256=<hex> ui_sha256=<hex>
+HAPSIM-RECORD-INPUT seq=2 kind=click id=p6_home_tap x=628 y=885 duration_ms=0
+HAPSIM-RECORD-LOG seq=1 lines=42 truncated=0
+HAPSIM-RECORD-DONE steps=2 frames=2 out= manifest_sha256=<hex>
+HAPSIM-RECORD-FAIL reason=<token> detail=<sanitized>
+HAPSIM-REPLAY-START bundle= manifest= manifest_sha256=<hex>
+HAPSIM-REPLAY-FRAME seq=1 sha256=<hex> ok
+HAPSIM-REPLAY-UITREE seq=1 canon_sha256=<hex> ok
+HAPSIM-REPLAY-DONE steps=2 frames=2 out= report_sha256=<hex>
+HAPSIM-REPLAY-FAIL reason=<token> detail=<sanitized>
+```
+
+日志切片超过行数上限时截断，并在日志文件内追加
+`HAPSIM-RECORD-LOG-TRUNCATED` 标记（`HAPSIM-RECORD-LOG` 的 `truncated=1`）。
+
+| 侧 | reason | 含义 |
+|---|---|---|
+| record | `hdc-missing` / `emulator-not-running` / `device-ambiguous` / `install-failed` / `launch-failed` / `collect-failed` / `evidence-dir-invalid` / `config` | 沿用 §19 |
+| record | `record-out-exists` | 输出目录已存在（不覆盖） |
+| record | `record-unstable` | 稳定窗口内 UITree 不收敛 |
+| record | `record-divergent` | 两遍录制首个不一致资产 |
+| record | `record-too-many-steps` / `record-frame-too-large` | 触及步数/帧上限 |
+| record | `record-app-not-allowed` | 不在允许录制的 app 白名单 |
+| replay | `manifest-missing` / `manifest-invalid` | 缺失 / JSON、schema 或上限失败 |
+| replay | `bundle-mismatch` | `--bundle` 与 manifest 不符 |
+| replay | `asset-missing` / `asset-extra` | 缺失 / 多出未被引用资产 |
+| replay | `asset-unsafe-path` | 绝对路径、`..`、符号链接、反斜杠、盘符、NUL |
+| replay | `asset-sha-mismatch` / `sha256sums-invalid` | `SHA256SUMS` 摘要不符 / 清单非法 |
+| replay | `frame-sha-mismatch` / `uitree-sha-mismatch` / `canon-mismatch` | 内容校验失败 |
+| replay | `frame-order` | 重复/跳号/乱序 |
+| replay | `frame-size-invalid` / `frame-decode-failed` | 尺寸超限 / PNG 解码失败或超声明 |
+| replay | `uitree-invalid` / `input-invalid` / `log-invalid` | 树/输入/日志格式或引用失败 |
+| replay | `final-state-mismatch` | 末步 canonical/帧 sha 与 `finalState` 不符 |
+| replay | `out-exists` / `write-failed` | 输出已存在（无 `--force`）/ 写失败 |
+
+退出码：0 成功；1 内容校验/一致性失败（sha 或终态不一致，含两遍录制
+不一致）；2 用法与不可信输入/配置/环境（坏 manifest、schema/上限、
+重复/跳号 `seq`、逃逸路径、bundle 不符、输出已存在，以及 record 的缺
+hdc/emulator/uitest 等）；124 record 超时。**exit 3 不复用**：3 在 §7.13
+专指 ArkTS 运行时初始化失败（panda::JSNApi），record/replay 一律不以 3
+退出。

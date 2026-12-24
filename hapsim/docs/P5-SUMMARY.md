@@ -136,8 +136,9 @@ shim 的诚实边界：它只拦截不实现，ABI 只是“调用不崩”的�
 
 ### 测试计数（README 为单一来源）
 
-- workspace `cargo test`：**241 = 216 单元 + 25 CLI 黑盒契约**
-  （[README.md](../README.md)「状态」表）。P6-2C 新增 6 个单元：预检模式
+- workspace `cargo test`：**266 = 241 单元 + 25 CLI 黑盒契约**
+  （[README.md](../README.md)「状态」表；P7-A 后。P6 结束时为
+  241 = 216 + 25）。P6-2C 新增 6 个单元：预检模式
   1、多包编排/角色/回滚 3、CLI 重复 `--hap` 与角色错误 2；P6-2B follow-up
   新增 1 个（`module.dependencies[].moduleName` 白名单）。
   复核 `cargo test --workspace` 为 241，与 README 一致（`P6-2A` 时为 216，
@@ -150,7 +151,8 @@ shim 的诚实边界：它只拦截不实现，ABI 只是“调用不崩”的�
   单测与 2 个 `hapsim-hap` 回归单测，235 → 241 = 216 + 25）。
   P6-J 文档批按 `247c1b4` 离线复跑 `cargo test --workspace --locked`
   仍为 **241（216 + 25）**；P6-I 只改 CLI 文案/tool/门禁脚本，未新增
-  cargo 测试目标。
+  cargo 测试目标。P7-A 新增 `hapsim-o5` 22 个单测与 `o5record` 3 个
+  单测（录制/回放契约），241 → **266 = 241 + 25**，CLI 黑盒契约数不变。
 - native shim 宿主语义：**198 checks** + runtime-shim 事件消毒 **9 checks**
   （同一 `native/shims/tests/run.sh`；后者直接调用
   `hapsim_sanitize_event_path`，见 [README.md](../README.md)「P5-A/P5-B/P5-C

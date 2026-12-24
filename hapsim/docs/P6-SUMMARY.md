@@ -325,12 +325,13 @@ DEFLATE、路径/符号链接/尺寸/总量限制、`module.json`/`config.json` 
 
 ## 4. 数字与复现
 
-README 是数字的单一事实源。本文按 `247c1b4` 在 2026-12-24 实跑复核，
-结果与 README 一致：
+README 是数字的单一事实源。P6 各项按 `247c1b4` 在 2026-12-24 实跑复核；
+`cargo test` 一行在 P7-A 后按当前 HEAD 复跑（见括号注），其余栏仍是
+P6 的实跑结果：
 
 | 项 | 实跑结果 | 命令 |
 |---|---|---|
-| workspace `cargo test` | **241 = 216 单元 + 25 CLI 黑盒**（离线、`--locked`） | `CARGO_NET_OFFLINE=true cargo test --workspace --locked` |
+| workspace `cargo test` | **266 = 241 单元 + 25 CLI 黑盒**（离线、`--locked`；P6 结束时为 241 = 216 + 25，P7-A 新增 `hapsim-o5` 22 + `o5record` 3 个单测） | `CARGO_NET_OFFLINE=true cargo test --workspace --locked` |
 | P6-D | **107 例**，`HAPSIM-P6D-OK cases=107`（实测 0.2 s） | `tests/integration/p6d-fuzz.sh` |
 | P6-E/P6-F | **165 例**（P6-E 140 + P6-F 25），`HAPSIM-P6E-OK cases=165`（实测 0.3 s） | `tests/integration/p6e-fuzz.sh` |
 | P6-H | **109 例**（4 baseline + 4 known-bad + 101 变异，24 allowed-OK 两侧），`HAPSIM-P6H-OK cases=109`（实测 0.9 s） | `tests/integration/p6h-fuzz.sh` |

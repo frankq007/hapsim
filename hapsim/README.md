@@ -3,7 +3,7 @@
 > HarmonyOS / OpenHarmony 的单 HAP、单进程、无 VM 应用运行时。
 
 本仓库目前包含：完整设计规格（[DESIGN.md](DESIGN.md)）、P0–P0.6 的实验证据
-（[spikes/](spikes/)），以及 **P1–P6 的可运行实现**：配置驱动的 launcher、
+（[spikes/](spikes/)），以及 **P1–P7-A 的可运行实现**：配置驱动的 launcher、
 实例/param 沙箱、能 `dlopen` 镜像 ArkVM 并调用 `com.hapsim.Bootstrap.main(args)` 的 engine，
 P4-B 的原子安装，P5 的 native shim / 页面执行 / 帧 sink / 本地窗口 facade，
 以及 P6 的变异模糊门禁、差分证据与 `--via-emulator` 多包路径。
@@ -98,13 +98,14 @@ tools/                                  tools/
 | [tests/integration/p5d0.sh](tests/integration/p5d0.sh) | P5-D0 验收（真实镜像 1.1 运行时）：`--with-arkui` 的开关开/关 conf 与输出、构建期 `LOCAL_EXPORT` manifest 与 abc 导出逐行一致、facade 安装、`HAPSIM-VIEW-TREE`（Column>Text/"hello"）、`HAPSIM-FRAME-SINK-CALL`、`PAGE-OK`、树先于 sink、`appStarted=false`；page-missing/invalid/entry-missing/failed 四种类型化失败（exit 2、失败不打印成功事件）；manifest 为唯一导出真相源的反例（字符串表条目 `initialRender`/`hello`/`ViewPU` 必须 `page-entry-missing` 且无 PAGE-OK；manifest 缺失/不可解析分别 `page-invalid detail=manifest-missing`/`manifest-parse`；manifest 与 abc 不匹配——去掉 `arkuiRender` 行、换成另一个 abc 的 manifest、manifest 声称 abc 没有的名字、manifest 加一行 `Render`（只是 abc 字符串里的子串）——都 `page-entry-missing`）；64/128 长名与非 ASCII 名经同一 build.sh 生成的 manifest 必须命中；顶层 `ViewPU` 已占用的 abc → `facade-init`/`bootstrap-failed` exit 1 |
 | [tests/integration/p5d1.sh](tests/integration/p5d1.sh) | P5-D1 验收（真实镜像 1.1 运行时）：开关关闭时与 D0 逐字节一致（无 frame conf 键、无 `HAPSIM-FRAME-*`、facade/tree/sink/PAGE-OK 原样），`--frame-out` 无 `--with-arkui` 是 CLI 错误；RGBA8 文件的头/精确大小/0600、`HAPSIM-FRAME-WRITE` 的 frame 号与 `HAPSIM-FRAME-SINK-CALL` 一致、hash==文件 SHA-256、两次运行 `cmp` 相同；像素采样（四角不透明白底、Text 区 'h' 字形黑像素、顶部带无墨）；PAM/PNG（签名/IEND/hash）；安全面（已存在文件默认拒绝且不改内容、`--force` 覆盖、`..`/绝对路径/符号链接逃逸、每边 4096 与 2,097,152 像素上限）；四种类型化失败各一（`frame-size-invalid`/`frame-sink-open-failed`/`raster-failed`/`png-encode-failed`，exit 2、无 PAGE-OK/FRAME-WRITE）；事件行 `path=` 注入反例（`--frame-out 'f.rgba appStarted=true'`、`'f.rgba hash=<64 个 0>'` 与 ESC/TAB 文件名：各自仍只有**一个** `appStarted=false`、**一个**等于文件 SHA-256 的 `hash=`，`path=` 无空白/控制字符/`=`）；全部 `appStarted=false` |
 | [tests/integration/p5d2.sh](tests/integration/p5d2.sh) | P5-D2 验收（主 sysroot + 镜像 loader）：DT_NEEDED 恰为 `libc++.so/libutils.z.so/libc.so`（含“多一个依赖必须红”的自测）、导出白名单（**零 `Window::Create`**——mangling 前缀与 `nm -DC` 双查断言，恰 9 符号 = `WindowOption` 5 成员 + `hapsim_wm_*` 4 个（facade 的 Create 是同库内部绑定，不进动态表），`Find`/`GetTopWindow`/`WindowSceneSessionImpl`/`WindowImpl` 必须缺席）、本地 vtable 506 表项/503 函数表项与命名 slot、镜像基线（主组 692、SetPrivacyMode 108 vs 源码 88）及 3 处篡改自测；`--with-wm` 无 `--frame-out` 在 CLI 与 engine 两侧都是显式错误（`wm-without-frame`），off 时 conf 只差 `wm_on` 一行且无 WM 事件；Create→Show→Destroy 事件各一次且有序、Show 写出帧文件（hash==`sha256sum`、frame 号与 SINK-CALL/WRITE 一致、像素采样）、`GetSurfaceNode` 恒 null、两次运行字节相同、无 `HAPSIM-WM-UNIMPL`；`wm-create-failed`（shim 不在库路径）与 `wm-show-failed`（已有文件）各一，`surface-unavailable` 由 `wm_probe` 验收；全部 `appStarted=false` |
-| [tests/integration/run-all.sh](tests/integration/run-all.sh) | P1–P6 一条命令全跑：cargo test、engine selftest、bootstrap selftest（缺 node 则 exit 2）、P1/P2、P3、P5-D0、P5-D1、P5-D2；缺镜像 sysroot 时 P3 不运行，打印 `HAPSIM-P1-P3-SKIPPED` 并以 exit 2 结束（显式 `HAPSIM_ALLOW_P3_SKIP=1` 时 exit 0；两种情况都不打印 OK，见下）；另跑 P5 软门：按 p5.sh 的真实前置（loader、p06 闭包或镜像包、OHOS_SRC 头文件目录）判定，可跑则执行 p5.sh，否则 stderr 打印 `HAPSIM-P5-SKIPPED reason=…` 且默认 exit 2（`HAPSIM_ALLOW_P5_SKIP=1` 才 exit 0，均不打印 OK）；P5-D3e：每次先跑 fake-hdc 硬门禁 `p5d3e.sh`（关闭开关的 golden 逐字节回归），末尾跑真模拟器软门禁 `p5d3e-real.sh`（缺前置时 `HAPSIM-EMU-SKIPPED reason=…` + exit 2，`HAPSIM_ALLOW_EMU_SKIP=1` 才 exit 0，均不打印 OK；`HAPSIM_EMU_FORCE_MISSING=1` 自钻两分支）；P4 之后接 P6-D 确定性 HAP 预检变异模糊硬门禁（无网络/无模拟器，≤60s），随后接 P6-E/P6-F 确定性 engine conf/arg 解析变异模糊硬门禁（宿主 engine + 真实 CLI，含 conf/param/argv 上限两侧用例，无网络/无模拟器，≤60s，跑两遍比对），再后接 P6-H 确定性 HAP metadata JSON 变异模糊硬门禁（真实 CLI，深度/值/字符串/数组/字段上限两侧 + 重复键/类型错位/BOM/代理对/注入，无网络/无模拟器，≤60s，跑两遍比对）；cargo 计数之后接 `p6i-extract.sh` 工具硬门禁（`extract_sysroot.py extract` 解出 0 项 → exit 2 + `reason=extract-empty`，非空解包仍 exit 0，需 e2fsprogs） |
+| [tests/integration/run-all.sh](tests/integration/run-all.sh) | P1–P7-A 一条命令全跑：cargo test、engine selftest、bootstrap selftest（缺 node 则 exit 2）、P1/P2、P3、P5-D0、P5-D1、P5-D2；缺镜像 sysroot 时 P3 不运行，打印 `HAPSIM-P1-P3-SKIPPED` 并以 exit 2 结束（显式 `HAPSIM_ALLOW_P3_SKIP=1` 时 exit 0；两种情况都不打印 OK，见下）；另跑 P5 软门：按 p5.sh 的真实前置（loader、p06 闭包或镜像包、OHOS_SRC 头文件目录）判定，可跑则执行 p5.sh，否则 stderr 打印 `HAPSIM-P5-SKIPPED reason=…` 且默认 exit 2（`HAPSIM_ALLOW_P5_SKIP=1` 才 exit 0，均不打印 OK）；P5-D3e：每次先跑 fake-hdc 硬门禁 `p5d3e.sh`（关闭开关的 golden 逐字节回归），末尾跑真模拟器软门禁 `p5d3e-real.sh`（缺前置时 `HAPSIM-EMU-SKIPPED reason=…` + exit 2，`HAPSIM_ALLOW_EMU_SKIP=1` 才 exit 0，均不打印 OK；`HAPSIM_EMU_FORCE_MISSING=1` 自钻两分支）；P4 之后接 P6-D 确定性 HAP 预检变异模糊硬门禁（无网络/无模拟器，≤60s），随后接 P6-E/P6-F 确定性 engine conf/arg 解析变异模糊硬门禁（宿主 engine + 真实 CLI，含 conf/param/argv 上限两侧用例，无网络/无模拟器，≤60s，跑两遍比对），再后接 P6-H 确定性 HAP metadata JSON 变异模糊硬门禁（真实 CLI，深度/值/字符串/数组/字段上限两侧 + 重复键/类型错位/BOM/代理对/注入，无网络/无模拟器，≤60s，跑两遍比对）；cargo 计数之后接 `p6i-extract.sh` 工具硬门禁（`extract_sysroot.py extract` 解出 0 项 → exit 2 + `reason=extract-empty`，非空解包仍 exit 0，需 e2fsprogs）；P6-H 之后接 `p7a-replay.sh` 的 O5 回放硬门禁（入库 fixture 正例 + 敌意矩阵，无模拟器，≤5s，不受 P3 sysroot skip 影响） |
 | [tests/integration/p5d3e.sh](tests/integration/p5d3e.sh) | P5-D3e **硬门禁**（fake hdc，无模拟器/网络/KVM）：成功流与 START→INSTALL→LAUNCH→COLLECT 顺序、单 JSON 文档/schemaVersion/hapSha256/证据 sha256、0600/0700；hilog tag 默认 `HAPSIM_O4` 与显式 `--hilog-tag` 进 argv/证据/JSON、非法 tag 在 hdc 前 exit 2；设备 0/多/显式 `--device-id`（fake 记录 argv，断言 `-t` 与无 shell 展开）；hostile bundle/ability 在 hdc 前 exit 2；安装（rc≠0 与 rc=0 无标记）/启动/采集（snapshot rc、UITree 非法 JSON、非 PNG）失败矩阵且后续步骤不执行；采集失败 all-or-nothing（目录无残留文件）；evidence 相对/绝对逃逸与符号链接、默认目录仍可用；双向 flag 互斥与 `--hap` 必需；关闭开关时 `--config-only`/`--dry-run --json`/Launch `HAPSIM-RUN` 与 `tests/integration/golden/` 逐字节一致；`umask 000` 不放宽权限；hostile device id 的消毒 |
 | [tests/integration/p5d3e-real.sh](tests/integration/p5d3e-real.sh) | P5-D3e **软门禁**（真模拟器）：探测 Emulator/hdc/`/dev/kvm`/签名 HAP/DISPLAY，缺失或 `HAPSIM_EMU_FORCE_MISSING=1` 时 stderr 打 `HAPSIM-EMU-SKIPPED reason=…` 并 exit 2（不是 pass）；前置存在时用 `start.sh` 起 phone7、连跑两次 `--via-emulator`（同一实例，两次之间清空 evidence），断言 JSON 字段、证据权限/sha、PNG 签名、UITree 含应用标题与 bundle、hilog 非空、事件顺序，再 `stop.sh` 并比较原实例 config/qcow2 mtime 未变 |
 | [tests/integration/p6d-fuzz.sh](tests/integration/p6d-fuzz.sh) | P6-D **硬门禁**（无网络/无模拟器）：确定性 HAP 预检变异模糊测试。固定种子列表 + 固定算子，按 `(base, operator, seed)` 生成变异体到临时目录（不入库），对真实 CLI 断言 exit 0/2、无 panic/abort、失败时 stderr 单行且 `--json` 的 `error.code` 属于已知 `hap-*` 集合（限额类断言具体 token）；覆盖签名/CRC/长度字段/EOCD offset·size·条目数·注释、追加/截断、绝对路径/`..`/反斜杠/盘符/NUL、非 UTF-8/控制字符名、符号链接、size 谎报（超上限、超声明、欠声明）、总量超限、zip64/多盘/加密/未知压缩；非空 EOCD 注释（良性/伪造事件行）必须 exit 2 `hap-zip-comment` 且不回显注释文本；**107 例**，单次预算 ≤60s（实测 ~0.3s），同一提交两次运行的用例输出逐字节一致（仅 `elapsed=` 行除外）；与 `p4.sh` 分工：75 个变异里 43 个只钉“类型化失败”（任一已知 `hap-*`），具体 token/分支细节由 `p4.sh` 的 fixture 精确断言看守（例：去掉 name 空值单支 → p6d 仍绿、p4 红（分支级）；摘预检侧调用点则 p6d 红）；`extract_to` 纵深单测（symlink / 不安全 name / 超声明尺寸，直接构造 `HapPackage`）在 `crates/hapsim-hap` 的 `package_extraction_rechecks_*`/`package_extraction_rejects_an_over_declared_size`，P4-B `symlink.hap`/`installable-v1-size-lie.hap` 安装拒绝由 `p4.sh` 看守（exit 2、`hap-zip-unsafe`/`hap-zip-invalid`、零残留） |
 | [tests/integration/p6e-fuzz.sh](tests/integration/p6e-fuzz.sh) | P6-E/P6-F **硬门禁**（无网络/无模拟器/无 KVM）：确定性 engine conf/arg 解析变异模糊。oracle 是 `native/engine/build.sh` 的宿主 engine（`cc -DHAPSIM_NO_RUNTIME`，与镜像 engine 共用 conf.c/launcher.c）加真实 CLI。固定种子列表（`[0,1,2,7,13]`）+ 固定算子，按 `(base, operator, seed)` 变异到临时目录（不入库）：`launcher.conf` 键值/引号/空值/超长行/NUL/控制字节/CRLF/重复键/未知键/保留键/非法 UTF-8/注释/BOM/缺键；`${NAME}` 未闭合/未知变量；param 合并 `param_file < conf param < persist.para`（保留键不可被 persist 覆盖）；`persist.para` 只读且坏行不假成功；engine argv 重复/缺值/`--` 值/超长；CLI 重复开关/缺值/非 UTF-8 argv/互斥组合（正反顺序同结果）。断言：exit 0/2、无 panic/abort、失败类型化（`config-error`/`usage-error`，宿主 live 为 `runtime-stub`）、**`HAPSIM-*` 物理行不可注入**（严格 `splitlines()` 下每个 `HAPSIM-` 行必须是该流允许的前缀；conf/argv 里的换行或 CR 不得伪造新事件行）、`appStarted=true` 不得出现；**P6-F 上限**：`launcher.conf` 单行 64 KiB/文件 1 MiB/条目 1024，`param_file` 与 `persist.para` 单行 64 KiB/文件 1 MiB/行数 4096，CLI argv 单元素（含 `--key=value`）64 KiB——每类都有“恰好等于阈值通过 / 超 1 字节类型化拒绝”两侧用例（C 侧 9 条 at 用例断言 rc==0，失败支路不能靠“没有 expected_reason”混过；CLI 接受侧由 `limits.cli_generated_conf_line` 端到端用例钉住——CLI rc=0 写出 conf；size 的 fstat 层与字节计数层用不同 detail 与 FIFO 用例分开看守；`conf-*`/`param-*` token、CLI `usage` exit 2，`--json` 单文档；均先于 profile/HAP/data-root/hdc 读取）；另有 1 条 CLI→engine 端到端用例钉住“CLI 单 argv 64 KiB 与 engine 单 conf 行 64 KiB 是两道防线”；**165 例**（P6-E 140 + P6-F 25：22 上限两侧 + 2 FIFO + 1 端到端），预算 ≤60s（实测 ~0.4s），门禁内跑两遍并 `cmp` 逐字节一致。不覆盖资源耗尽压测（多 GB 文件/百万行；上限不等于压测）、非规则文件/无终止符流与签名/设备行为 |
 | [tests/integration/p6h-fuzz.sh](tests/integration/p6h-fuzz.sh) | P6-H **硬门禁**（无网络/无模拟器）：确定性 HAP metadata JSON 变异模糊。语料 = `tests/hap` good fixture 里的 `module.json`/`config.json`（启动时打印 5 行语料来源，含 fixture/entry 的 SHA-256），每例用固定字段、零 DOS 时间戳的 stored ZIP 重建（容器不变，只有 JSON 变），按 `(base, operator, seed)` 生成到临时目录（不入库）。覆盖：深度（数组/对象，128 通过、129 拒绝）、值计数（262144 两侧）、单字符串/键长（256 KiB 两侧）、重复键（同值/异值）、类型错位（数字当字符串、对象当数组、字符串当布尔、null 当对象）、缺必填/多余未知、非法 UTF-8、UTF-8/UTF-16 BOM、裸 `NaN`/`Infinity`/`-Infinity`（以及字符串形态）、超长数组、孤立高/低代理、合法代理对、`\u0000`、`\u2028/\u2029`（转义与原始字节，值内、未知字段、bundleName 与名称字段）、名称字段（`module.name`/`mainElement`/`ability`）的 U+000A/U+2028、bundleName 6/7/8/128/129 与首字符/`-`、module/ability 255/256、versionName 64/65（经 `run --hap` 写前门）、versionCode 数值边界、config.json bundleName 的换行/CR/U+2028/NUL 注入。断言：exit 0/2、无 panic/abort、失败类型化（`hap-json-invalid`/`hap-metadata-invalid`/`hap-metadata-mismatch`）、限额/重复键另钉 parser message 子串（`nesting too deep`/`too many values`/`string too long`/`duplicate object key`），300/600 KiB 串与 ~938 KB 值数用例把 `at byte N` 钉在上限附近而非 EOF、**stderr 单物理行且无 `HAPSIM-`/伪造标记行**（严格 `splitlines()` 同时切 CR/VT/FF/NEL/U+2028/U+2029）、单次调用 ≤500 ms（实测整器 ~0.9 s）、两遍各 ≤60 s 且事后合计超时即红；**109 例**（4 baseline + 4 known-bad + 101 变异，其中 24 个显式 allowed-OK 两侧），门禁内跑两遍 `cmp` 逐字节一致。同一解析器也作用于 profile/UITree：含重复键的 profile 在列表中降级为 `ProfileWarning`（直接加载仍是 `profile` 错误），UITree 解析失败走既有 `collect-failed`（DESIGN P6-H）。不覆盖 P4-A 不读的 `pack.info`/`resources.index`/权限/`compileSdkVersion`（未知字段只断言被忽略）、JSON5 源码与设备侧行为 |
 | [tests/integration/p6i-extract.sh](tests/integration/p6i-extract.sh) | P6-I 工具硬门禁（无模拟器/网络/KVM）：`tools/image/extract_sysroot.py extract` 解出 0 项必须 **exit 2** 且 stderr 含 `reason=extract-empty`（qcow2-only deploy 目录即 0 项；修前以 0 退出并打印 `extracted 0 entries`，是假成功）；同一脚本用 `mke2fs`+`debugfs` 合成最小 ext2 fixture 断言非空解包仍 exit 0，并钉住既有 `--include` 缺失路径仍 exit 1 |
+| [tests/integration/p7a-replay.sh](tests/integration/p7a-replay.sh) | P7-A **硬门禁**（无模拟器/网络/KVM，≤5s）：对入库合成 fixture 跑真实 `hapsim replay`，断言逐帧 sha、输出 PNG 与录制帧逐字节一致、canonical UITree、`replay.json` 绑定的 manifest/终态 sha、输出 `SHA256SUMS` 自校验、两遍回放逐字节一致、PAM/RGBA 的 D1 头与 RGBA8 载荷；负例矩阵逐项钉 reason/exit（篡改帧→`frame-sha-mismatch` 1；缺帧→`asset-missing`、多余文件→`asset-extra`、重复/跳号→`frame-order`、符号链接/`../`→`asset-unsafe-path`、超大 manifest→`manifest-invalid`、超 2 MiB PNG→`frame-size-invalid`、IDAT 超声明→`frame-decode-failed`、bundle 不符→`bundle-mismatch`、out 已存在→`out-exists`，均 2），并断言失败不留半成品目录 |
 | [arkts/bootstrap/](arkts/bootstrap/) | `bootstrap.js`/`selftest.js` 与 `hapsim-bootstrap.abc`：ES module 导出 `main(args)`；SamgrHost + 53 个注册项（2 个手写 SA + 51 个空壳） |
 | [spikes/p0/](spikes/p0/) | P0/P0.5 演示：执行 `.abc`；`hap_host` 按 `@bundle:` 记录执行 HAP 的 `ets/modules.abc` |
 | [spikes/p0/runtime-manifest.json](spikes/p0/runtime-manifest.json) | 固定运行时：image/loader/ArkVM/etsstdlib 的版本与 SHA-256；`env.sh` 校验已提取库，`verify-runtime.sh` 校验三张镜像 |
@@ -116,7 +117,7 @@ tools/                                  tools/
 | [schemas/ui-tree.schema.json](schemas/ui-tree.schema.json) | ArkUI 树（dump-views）schema 的**设计参考**（`dump-views` 尚未实现） |
 | [schemas/bundle.schema.json](schemas/bundle.schema.json) | 实例包数据库 schema 的**设计参考**（安装/包数据库尚未实现） |
 
-## 状态（P1–P6；本表随当前 HEAD 核对，最近一次 2026-12-24）
+## 状态（P1–P7-A；本表随当前 HEAD 核对，最近一次 2026-12-24）
 
 “已实现”指代码存在且能执行；“自检通过”指 `native/engine/selftest.sh`、
 `arkts/bootstrap/selftest.js`、`tests/integration/p1.sh`、
@@ -126,8 +127,9 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 241 个：216 单元 + 25 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 266 个：241 单元 + 25 CLI 黑盒契约）+ `p1.sh` |
 | `run --via-emulator`（默认关闭）：既有 HAP 预检 → hdc 设备选择 → 安装（可重复 `--hap`，按给定顺序装 entry+HSP，失败反序回滚）→ 启动 → 截图/UITree/hilog → 单个 JSON 文档 + `HAPSIM-EMU-*` 事件；**不启动 engine**，关闭时既有输出逐字节不变 | 已实现 | `cargo test`（emulator 单测）+ `p5d3e.sh`（fake hdc 硬门禁，含 golden 回归与 P6-2C 多包矩阵）+ `p5d3e-real.sh`（真模拟器软门禁，缺前置时 skip 不是 pass） |
+| `record --via-emulator` / `replay`（P7-A）：在真实模拟器上按固定脚本录制归一化帧/UITree/输入/日志与确定性 manifest；`replay` 在主机上不启模拟器、不依赖 p06/sysroot/engine，逐帧校验 sha/尺寸/D1 PNG 剖面、canonical UITree 与终态，并以 **D1 同格式同命名**（RGBA8/PAM/PNG、`frames/<seq4>-<step>.<ext>`）重建。**“真”发生在录制时**：replay 只证明 fixture 完整性与材料化确定性，不重跑 ACE，`appStarted=false` | 已实现（replay 硬门禁；record 需真模拟器，软验证） | `cargo test`（`hapsim-o5` 单测）+ `p7a-replay.sh`（入库 fixture 正例 + 敌意矩阵，≤5s）+ 真模拟器两遍录制（`tools/apps/complex/evidence-o5/`） |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
 | OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并按 `main_module`/`main_function` 调用 `Bootstrap.main(args)` | 已实现（依赖本地镜像 sysroot）；入口缺失 `bootstrap-entry-missing`，`main` 未捕获异常 `bootstrap-failed`，缺 `HasPendingException` 降级 `bootstrap-unverified` | `selftest.sh`（fake VM：入口名/argv 逐元素、entry-missing、throw、成功事件）+ `p3.sh` |
@@ -188,7 +190,7 @@ P4-A 起 workspace 使用 vendored 第三方依赖（P4-B 未新增：`hapsim-in
 crates.io 缓存。`zip` 2.4.2 的 MSRV 把 workspace `rust-version` 提升到
 Rust 1.73（其余 crate 仍按 edition 2021 构建）。
 
-## 快速验证（P1–P6）
+## 快速验证（P1–P7-A）
 
 前置：下面第一条 `run-all.sh` 的 P3 段需要本机已提取的镜像 sysroot。先跑
 `tools/image/extract_sysroot.py extract --images <模拟器镜像目录> --out .work/sysroot`
@@ -1252,6 +1254,85 @@ engine 路径与 `hapsim <hap>` 仍是单 HAP：P6-2B 的
 `HAPSIM-EMU-SKIPPED reason=…` + exit 2，`HAPSIM_ALLOW_EMU_SKIP=1` 才
 exit 0）。关闭开关时，`--config-only`/`--dry-run --json`/`HAPSIM-RUN`
 输出与改动前的 golden 快照逐字节一致。
+
+### P7-A O5 录制与主机回放：`record --via-emulator` / `replay`（2026-12-24）
+
+`record` 在正在运行的模拟器上按固定脚本采集每一步的**归一化帧、
+UITree、输入事件与日志切片**，连同环境身份写成一份可入库的录制
+fixture；`replay` 在主机上按 manifest 逐项校验并确定性重建，**不需要
+设备、hdc、uitest、p06/sysroot 或 engine**。设计见
+[docs/P7-A-O5-DESIGN.md](docs/P7-A-O5-DESIGN.md)。
+
+```bash
+# 录制（输出必须是新目录，已存在即拒绝；目录 0700、文件 0600）
+hapsim record --via-emulator --out /tmp/o5/run1 \
+  --hap tools/apps/complex/dist/entry-default-signed.hap \
+  --bundle com.hapsim.p6complex --hilog-tag HAPSIM_P6
+
+# 回放（默认 png；也可 rgba/pam；--out 已存在时需显式 --force）
+hapsim replay --bundle com.hapsim.p6complex --manifest /tmp/o5/run1/manifest.json \
+  --out /tmp/o5/out1
+```
+
+**诚实边界**：**“真”发生在录制时**。回放证明的是 fixture 的完整性与
+材料化的确定性，不是 hapsim 在进程内重跑了 ACE；录制与回放都不改变
+`appStarted=false`，模拟器依赖也不进硬门禁。回放帧与 D1 帧 sink
+**同格式同命名**（RGBA8/PAM/PNG、`frames/<seq4>-<step>.<ext>`），因此
+`png_sample.py`/`sha256sum`/`cmp` 与现有 D1 证据/视觉检查可直接使用，
+但回放**不链接** engine。
+
+录制目录：`manifest.json`（确定性身份，两遍逐字节一致）、
+`record-info.json`（时间/设备/耗时等易变审计信息）、`SHA256SUMS`、
+`frames/`、`uitree/`（原始 JSON + canonical 文本）、`input/events.json`、
+`logs/`、`emulator/`（既有 `--via-emulator` 证据的副本）。
+回放目录：`replay.json`、`frames/`、`uitree/`、`SHA256SUMS`，
+先写临时目录、全部校验通过后原子 rename，失败不留半成品。
+
+事件（stderr；`--json` 时 stdout 只有一个 `schemaVersion:1` 文档）：
+
+```text
+HAPSIM-RECORD-START bundle= out= hap_sha256= device_sha256=
+HAPSIM-RECORD-STEP seq=1 id=01-home-initial frame=1 w=320 h=240 sha256=<hex> ui_sha256=<hex>
+HAPSIM-RECORD-INPUT seq=2 kind=click id=p6_home_tap x=628 y=885 duration_ms=0
+HAPSIM-RECORD-LOG seq=1 lines=42 truncated=0
+HAPSIM-RECORD-DONE steps=2 frames=2 out= manifest_sha256=<hex>
+HAPSIM-RECORD-FAIL reason=<token> detail=<sanitized>
+HAPSIM-REPLAY-START bundle= manifest= manifest_sha256=<hex>
+HAPSIM-REPLAY-FRAME seq=1 sha256=<hex> ok
+HAPSIM-REPLAY-UITREE seq=1 canon_sha256=<hex> ok
+HAPSIM-REPLAY-DONE steps=2 frames=2 out= report_sha256=<hex>
+HAPSIM-REPLAY-FAIL reason=<token> detail=<sanitized>
+```
+
+失败 reason（完整表见 [DESIGN.md](DESIGN.md) §19）：record 沿用
+`hdc-missing`/`emulator-not-running`/`device-ambiguous`/`install-failed`/
+`launch-failed`/`collect-failed`/`evidence-dir-invalid`/`config`，另有
+`record-out-exists`、`record-unstable`、`record-divergent`、
+`record-too-many-steps`、`record-frame-too-large`、
+`record-app-not-allowed`；replay 有 `manifest-missing`/`manifest-invalid`、
+`bundle-mismatch`、`asset-missing`/`asset-extra`/`asset-unsafe-path`、
+`asset-sha-mismatch`/`sha256sums-invalid`、
+`frame-sha-mismatch`/`uitree-sha-mismatch`/`canon-mismatch`、
+`frame-order`、`frame-size-invalid`/`frame-decode-failed`、
+`uitree-invalid`/`input-invalid`/`log-invalid`、`final-state-mismatch`、
+`out-exists`/`write-failed`。退出码：**0** 成功；**1** 内容校验/一致性
+失败（sha/终态，含两遍录制不一致）；**2** 用法与不可信输入/配置/环境
+（坏 manifest/schema/上限、重复/跳号 `seq`、逃逸路径、bundle 不符、
+输出已存在、record 缺 hdc/emulator/uitest 等）；**124** record 超时。
+**exit 3 不复用**：3 只表示引擎的 ArkTS 运行时初始化失败。
+
+回放是**不可信输入解析器**：资产路径必须相对、逐级 `lstat` 拒符号链接、
+realpath 必须留在 manifest 目录内，拒绝绝对路径/`..`/反斜杠/盘符/NUL/
+控制字节，并为 manifest JSON、单帧 PNG、解压总量、UITree、日志和步数
+设置上限；录制内容永不被执行。
+
+验收：`tests/integration/p7a-replay.sh`（**硬门禁**，无模拟器，≤5s）对
+入库小 fixture 断言逐帧 sha/canonical/终态/两遍回放逐字节一致，并跑敌意
+矩阵（坏 sha→1；缺帧/多余文件/重复跳号/符号链接/逃逸/超限 JSON/超尺寸
+PNG/IDAT 超声明/bundle 不符/out 已存在→2），每个失败都不留半成品。
+`tests/fixtures/o5/` 是**合成** fixture（由
+`tools/o5/make_fixture.py` 生成，不是录制），真模拟器两遍录制的证据在
+`tools/apps/complex/evidence-o5/`，大文件不入库。
 
 ## 一句话架构
 
