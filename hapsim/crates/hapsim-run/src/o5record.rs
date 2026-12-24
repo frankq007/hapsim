@@ -354,10 +354,19 @@ fn record_inner(
             ))
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => {
+        // Only "already there" is an out-exists refusal; a stat that cannot
+        // be performed (e.g. an unreadable parent) is a configuration
+        // problem, the same class as the create failure just below.
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
             return Err(invalid(
                 RECORD_OUT_EXISTS,
                 format!("{}: {err}", request.out.display()),
+            ))
+        }
+        Err(err) => {
+            return Err(invalid(
+                "config",
+                format!("cannot stat {}: {err}", request.out.display()),
             ))
         }
     }
@@ -693,7 +702,15 @@ fn record_inner(
     let manifest_bytes = to_bytes(&manifest.to_json());
     write_0600(&request.out.join("manifest.json"), &manifest_bytes)?;
 
-    let info_bytes = record_info(start, &device, &hap.hap, &manifest, &step_timings, &event_timings)?;
+    let info_bytes = record_info(
+        start,
+        &device,
+        &hap.hap,
+        &request.profile,
+        &manifest,
+        &step_timings,
+        &event_timings,
+    )?;
     write_0600(&request.out.join("record-info.json"), &info_bytes)?;
 
     if let Some((png, tree, log)) = first_provenance {
@@ -1253,6 +1270,77 @@ fn hdc_text(session: &Session, command: &str) -> String {
     out.text().trim().to_string()
 }
 
+/// Roots a `--profile` path identity may be expressed against: the checkout
+/// root (or pack root) that the built-in profile search directories live
+/// under.  These come from the running executable and the environment, never
+/// from the process cwd, so the same profile keeps the same identity when a
+/// recording is started somewhere else.  Package/host-local anchors are
+/// allowed too; only paths outside every anchor are unexpressible.
+fn profile_anchors() -> Vec<PathBuf> {
+    let mut anchors: Vec<PathBuf> = Vec::new();
+    if let Some(root) = hapsim_dscore::dev_repo_root() {
+        anchors.push(root);
+    }
+    for dir in hapsim_profile::search_dirs() {
+        let mut base = dir;
+        if base.ends_with("lib/hapsim/config/profiles") {
+            for _ in 0..4 {
+                base.pop();
+            }
+        } else if base.ends_with("config/profiles") {
+            base.pop();
+            base.pop();
+        }
+        if !anchors.contains(&base) {
+            anchors.push(base);
+        }
+    }
+    anchors
+}
+
+/// The manifest identity for `--profile`.  A name stays a name and a relative
+/// path is stored as written; an absolute path is rewritten relative to the
+/// longest matching stable anchor (e.g. `/repo/config/profiles/phone.json` ->
+/// `config/profiles/phone.json`).  A path that cannot be expressed against any
+/// anchor (for instance one outside the checkout) is not faked: the field
+/// becomes empty and the host-local original stays in `record-info.json`.
+/// `cwd` is the directory the recorder was started in.  It cannot change the
+/// result -- an absolute spec resolves as given and a relative spec is stored
+/// verbatim -- and is passed in (not read here) so that property is directly
+/// testable: two recordings from different directories must agree.
+fn profile_identity(spec: &str, cwd: &Path) -> String {
+    if !hapsim_profile::spec_is_path(spec) {
+        return spec.to_string();
+    }
+    let given = Path::new(spec);
+    if given.is_relative() {
+        return spec.to_string();
+    }
+    let Ok(real) = fs::canonicalize(cwd.join(given)) else {
+        return String::new();
+    };
+    let mut best: Option<(usize, PathBuf)> = None;
+    for anchor in profile_anchors() {
+        let Ok(anchor) = fs::canonicalize(&anchor) else {
+            continue;
+        };
+        let Ok(rel) = real.strip_prefix(&anchor) else {
+            continue;
+        };
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        let depth = anchor.as_os_str().len();
+        if best.as_ref().map_or(true, |(seen, _)| depth > *seen) {
+            best = Some((depth, rel.to_path_buf()));
+        }
+    }
+    match best {
+        Some((_, rel)) => rel.to_string_lossy().replace('\\', "/"),
+        None => String::new(),
+    }
+}
+
 fn gather_environment(
     session: &Session,
     request: &RecordRequest,
@@ -1273,9 +1361,11 @@ fn gather_environment(
     let api = hdc_text(session, "param get const.ohos.apiversion");
     let abi = hdc_text(session, "param get const.product.cpu.abilist");
     let (profile_path, profile_sha256) = if hapsim_profile::spec_is_path(&request.profile) {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let identity = profile_identity(&request.profile, &cwd);
         match fs::read(&request.profile) {
-            Ok(bytes) => (request.profile.clone(), sha256_hex(&bytes)),
-            Err(_) => (request.profile.clone(), String::new()),
+            Ok(bytes) => (identity, sha256_hex(&bytes)),
+            Err(_) => (identity, String::new()),
         }
     } else {
         (request.profile.clone(), String::new())
@@ -1316,6 +1406,7 @@ fn record_info(
     start: Instant,
     device: &str,
     hap_path: &Path,
+    profile_spec: &str,
     manifest: &Manifest,
     steps: &[Json],
     events: &[(u32, u64)],
@@ -1347,11 +1438,16 @@ fn record_info(
         "bundle".to_string(),
         Json::Str(manifest.bundle.clone()),
     );
-    // The source HAP path is host-local and volatile, so it lives only in
-    // this audit-only file; the deterministic manifest keeps sha/size.
+    // The source HAP and profile specs are host-local and volatile, so they
+    // live only in this audit-only file; the deterministic manifest keeps the
+    // sha/size and the anchor-relative profile identity.
     root.insert(
         "hapPath".to_string(),
         Json::Str(hap_path.display().to_string()),
+    );
+    root.insert(
+        "profilePath".to_string(),
+        Json::Str(profile_spec.to_string()),
     );
     root.insert("steps".to_string(), Json::Arr(steps.to_vec()));
     let events_json = events
@@ -1508,6 +1604,48 @@ mod tests {
         let (bytes, truncated) = truncate_log(many);
         assert!(truncated);
         assert_eq!(String::from_utf8_lossy(&bytes).lines().count(), LOG_MAX_LINES + 1);
+    }
+
+    #[test]
+    fn profile_identity_keeps_names_and_relative_specs() {
+        // A name is not a path and a relative spec is already host-neutral.
+        assert_eq!(profile_identity("phone", Path::new("/tmp")), "phone");
+        assert_eq!(
+            profile_identity("config/profiles/phone.json", Path::new("/tmp")),
+            "config/profiles/phone.json"
+        );
+    }
+
+    #[test]
+    fn profile_identity_rewrites_an_absolute_checkout_path() {
+        let root = hapsim_dscore::dev_repo_root().expect("tests run inside the checkout");
+        let spec = root.join("config/profiles/phone.json");
+        assert_eq!(
+            profile_identity(&spec.display().to_string(), Path::new("/")),
+            "config/profiles/phone.json"
+        );
+        // Outside every anchor the identity is not faked: the audit-only
+        // record-info.json keeps the host-local original instead.
+        let missing = std::env::temp_dir().join(format!(
+            "hapsim-profile-{}-never-created.json",
+            std::process::id()
+        ));
+        assert_eq!(
+            profile_identity(&missing.display().to_string(), Path::new("/")),
+            ""
+        );
+    }
+
+    #[test]
+    fn profile_identity_is_byte_stable_across_working_directories() {
+        let root = hapsim_dscore::dev_repo_root().expect("tests run inside the checkout");
+        let spec = root.join("config/profiles/phone.json").display().to_string();
+        // Two recordings started from different directories must write the
+        // same manifest bytes: the identity is anchor-relative, never cwd.
+        let from_checkout = profile_identity(&spec, root.as_path());
+        let from_elsewhere = profile_identity(&spec, Path::new("/tmp"));
+        assert_eq!(from_checkout, from_elsewhere);
+        assert_eq!(from_checkout, "config/profiles/phone.json");
     }
 
     #[test]
