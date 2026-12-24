@@ -150,6 +150,12 @@ class Runner:
         self.tmp = tmp
         self.base = self._make_base()
         self.counter = 0
+        self.cli_runs = 0
+        # Keep every CLI invocation away from the real ~/.hapsim: point HOME
+        # and the XDG roots at the case temp tree, and give each `run` an
+        # explicit per-call --data-root below.
+        self.cli_home = os.path.join(tmp, "home")
+        os.makedirs(self.cli_home, exist_ok=True)
 
     # ---- fixture / bases -------------------------------------------------
     def _make_base(self):
@@ -185,10 +191,24 @@ class Runner:
         )
 
     def run_cli(self, argv_bytes):
+        argv = list(argv_bytes)
+        if argv[:1] == [b"run"] and b"--data-root" not in argv:
+            self.cli_runs += 1
+            data_root = os.path.join(self.tmp, "cli-data-%d" % self.cli_runs)
+            pos = 2 if len(argv) >= 2 else 1
+            argv[pos:pos] = [b"--data-root", os.fsencode(data_root)]
+        env = dict(os.environ)
+        env["HOME"] = self.cli_home
+        env["XDG_CONFIG_HOME"] = os.path.join(self.tmp, "xdg-config")
+        env["XDG_DATA_HOME"] = os.path.join(self.tmp, "xdg-data")
+        env["XDG_CACHE_HOME"] = os.path.join(self.tmp, "xdg-cache")
+        env["XDG_STATE_HOME"] = os.path.join(self.tmp, "xdg-state")
+        env.pop("HAPSIM_HOME", None)
         return subprocess.run(
-            [os.fsencode(self.cli)] + list(argv_bytes),
+            [os.fsencode(self.cli)] + argv,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            env=env,
             timeout=20,
         )
 

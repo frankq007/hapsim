@@ -122,3 +122,28 @@ void hapsim_sanitize_event_value(const char *in, char *out, size_t cap)
     }
     out[n] = '\0';
 }
+
+/* Same safe-set projection as hapsim_sanitize_event_value, without the
+ * 64-unit display cap: normal absolute paths stay byte-identical while a
+ * space, "=" or control character can still not forge a field or a line. */
+void hapsim_sanitize_event_path(const char *in, char *out, size_t cap)
+{
+    const unsigned char *p = (const unsigned char *)(in != NULL ? in : "");
+    size_t n = 0;
+    if (cap == 0)
+        return;
+    while (*p != 0) {
+        unsigned int cp;
+        p += utf8_next(p, &cp);
+        if (cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f) || cp == 0x2028 ||
+            cp == 0x2029)
+            continue;
+        int safe = cp < 0x80 && event_path_safe(cp);
+        unsigned int need = cp > 0xffff ? 2u : 1u;
+        if (n + need + 1 > cap)
+            break;
+        for (unsigned int k = 0; k < need; k++)
+            out[n++] = safe ? (char)cp : '_';
+    }
+    out[n] = '\0';
+}

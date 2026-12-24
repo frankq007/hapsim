@@ -3,11 +3,12 @@
  * event lines.
  *
  * Both the launcher (engine event echoes: dir=, abc=, conf=, size=, path=,
- * module=, entry=) and the runtime shim (frame path=, module=, entry=) write
- * caller-supplied strings into space-separated `key=value` lines.  A raw
- * space or "=" can forge a second field (e.g. appStarted=true), and control
- * characters can split the line.  This module applies the bootstrap's
- * sanitizeToken rules to produce a display-only copy; the authoritative value
+ * module=, entry=) and the runtime shim (frame path=, module=, entry=,
+ * etsstdlib path=) write caller-supplied strings into space-separated
+ * `key=value` lines.  A raw space or "=" can forge a second field (e.g.
+ * appStarted=true), and control characters can split the line.  This module
+ * applies the bootstrap's sanitizeToken rules to produce a display-only copy;
+ * the authoritative value
  * stays in the conf/realpath form.
  *
  * Shared by native/engine/launcher.c and native/runtime-shim/runtime_shim.c
@@ -34,6 +35,14 @@ extern "C" {
  * HAPSIM_EVENT_VALUE_MAX UTF-16 units followed by "...".  `cap` must be at
  * least 4: a smaller cap still terminates safely and yields "". */
 void hapsim_sanitize_event_value(const char *in, char *out, size_t cap);
+
+/* Same safe-set rule as hapsim_sanitize_event_value, but without the 64-unit
+ * display cap: unsafe code units become "_", C0/C1 and U+2028/U+2029 are
+ * dropped, and the result is bounded only by `cap` (no "..." is appended).
+ * Use for path= fields whose exact value is part of a contract and may be a
+ * normal absolute path longer than 64 UTF-16 units (the etsstdlib path).
+ * `cap` must be > 0. */
+void hapsim_sanitize_event_path(const char *in, char *out, size_t cap);
 
 /* Copy `len` bytes of `in` into `out`, dropping every code point that a
  * line-oriented consumer treats as a line break: LF, CR, VT, FF, FS, GS, RS,

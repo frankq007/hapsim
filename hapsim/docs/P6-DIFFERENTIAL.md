@@ -8,10 +8,11 @@
 
 - 语料 **20 个样本**（4 个既有 fixture + 14 个设备可安装的“富 manifest”
   构造 + 2 个 P6-D 变异器输出；sha256 与来源见下）。
-- 对照结果（修复后）：一致 **11**（双方接受 3 + 双方拒绝 8；其中 2 个
-  fixture 的设备侧拒绝是被“缺 manifest 字段”掩盖的，单独标注）；预检
-  拒绝/设备接受（过严）**5**；预检接受/设备拒绝（漏检候选）**3**；设备
-  不可测 **1**。
+- 对照结果（修复后）：一致 **10**（双方接受 3 + 双方拒绝 7；其中 2 个
+  最小 fixture 的设备侧拒绝是被“缺 manifest 字段”掩盖的，单独标 `(*)`）；
+  预检拒绝/设备接受（过严）**5**；预检接受/设备拒绝（漏检候选）**3**；
+  设备不可测 **1**；设备拒绝不可归因 **1**（`p6d-usize-over`，签名/profile
+  类拒绝，见下）。
 - 唯一可修的漏检类别：**`app.bundleName` 语法**。设备 bundle manager 要求
   7–128 字节、首字节字母、仅字母/数字/`.`/`_`（不含 `-`）；旧预检放行了
   4 个这样的名字。本批已收紧并带 fixture/单测/突变证据（见“修复”）。
@@ -121,11 +122,13 @@ P6-D 变异器本身未修改；两个 P6-D 样本用它的算子作用在富基
 | rich-size-under | 拒绝 `hap-entry-too-large` | n/a（签名器拒绝 `module.json content error`） | 不可测 | 记录限制 |
 | rich-type-bogus | ok | 成功 | 是 | 设备同样不校验 type |
 | rich-no-resources | ok | 成功 | 是 | 设备同样不校验资源 |
-| p6d-usize-over | 拒绝 `hap-zip-invalid` | 拒绝 `9568340 install parse no profile` | 是 | — |
+| p6d-usize-over | 拒绝 `hap-zip-invalid` | 拒绝 `9568340 install parse no profile` `(*)` | 否（设备侧不可归因） | 记录限制 |
 | p6d-dotdot | 拒绝 `hap-zip-unsafe` | 成功 | 否（过严） | 保留：安全向 |
 
 修复前（`evidence/pre-fix/samples.tsv`）4 个 `rich-bundle-*` 行是
-`hapsim=ok / device=install-error`；修复后变为双方拒绝。其余行前后不变。
+`hapsim=ok / device=install-error`；修复后变为双方拒绝。其余行前后不变；
+`p6d-usize-over` 在修复前后都是 `9568340 install parse no profile`，同样
+标 `(*)`（设备侧不可归因）。
 
 ## 分类处置
 
@@ -135,8 +138,8 @@ P6-D 变异器本身未修改；两个 P6-D 样本用它的算子作用在富基
   exist` 拒绝，和 `hap-module-dependency` 完全对齐。这是“entry 声明 HSP
   依赖但未提供 HSP”这一类不可安装的直接证据（`--via-emulator` 的多 HAP
   列表是另一条路径，见 P6-2C）。
-- `p6d-usize-over`：声明的 uncompressed size 大于实际数据，设备
-  `9568340 install parse no profile`，预检 `hap-zip-invalid`。
+- `p6d-usize-over` 不计入本组：设备拒绝是签名/profile 类，见“设备拒绝
+  不可归因”。
 - 4 个 `rich-bundle-*`（修复后）：见“修复”。
 - `fx-symlink`、`fx-bad-metadata-space`：双方都拒绝，但设备先因为最小
   manifest 缺字段而拒绝，不能把设备结论归因到 symlink/bundle 名；对应的
@@ -180,6 +183,15 @@ P6-D 变异器本身未修改；两个 P6-D 样本用它的算子作用在富基
   预检 `hap-entry-too-large` 仍是有效的 fail-closed 结论。记录为“设备侧
   不可测（签名器先拒绝结构性坏档案）”。
 
+### 设备拒绝不可归因
+
+- `p6d-usize-over`：`lie_usize_actual_plus_one` 让声明的 uncompressed size
+  比实际数据大 1。预检以 `hap-zip-invalid` 拒绝；设备报
+  `9568340 install parse no profile`。同一设备/签名流程对普通样本可正常
+  安装，因此这是**签名或 profile 缺失类**拒绝，与尺寸谎言无关，不能作为
+  “设备识别了声明尺寸过大”的证据。表中标 `(*)`，不计入“一致”；修复前
+  证据相同（`evidence/pre-fix/samples.tsv`）。
+
 ## 修复：`app.bundleName` 语法对齐设备
 
 - 代码：`crates/hapsim-plan/src/hap_meta.rs::validate_bundle_name`。
@@ -219,6 +231,11 @@ python3 -I tools/apps/differential/run_diff.py --out /tmp/p6g-evidence
 UDID、`hap-sign-tool.jar`/`OpenHarmony.p12` 存在。任何一条不满足即退出，
 不会猜设备。
 
+`run_diff.py` 每次运行都会把样本重新签名到新的 `/tmp/hapsim-p6g-*/`
+路径，因此证据里记录的绝对路径不可复现；可复核的是各
+`evidence/*/samples.tsv` 的逐行结论与 `SHA256SUMS`（对 `samples.tsv`/
+日志/版本文件本身的哈希，不含签名副本）。
+
 ## 未覆盖 / 限制
 
 - **签名不建模**：预检不校验签名（DESIGN 已裁）。设备侧的 debug/release
@@ -227,6 +244,10 @@ UDID、`hap-sign-tool.jar`/`OpenHarmony.p12` 存在。任何一条不满足即�
 - **结构性坏档案的设备侧不可达**：签名器会先解析 ZIP/`module.json`，
   损坏/尺寸谎报的档案可能被它拒绝（如 `rich-size-under`），因此不是所有
   `hap-*` 拒绝都能找到设备对照。
+- **声明尺寸谎报的设备侧不可归因**：`p6d-usize-over` 的签名产物被设备报
+  `9568340 install parse no profile`（签名/profile 类），不是对尺寸谎报的
+  识别；同一签名流程对普通样本可安装，所以该行只能标 `(*)`，不能证明
+  设备会拒绝“声明尺寸大于实际”的包。
 - **单一设备/版本**：只有 emulator 7.0.0.130 / API 26。真实设备、其它 API
   或厂商定制可能更严/更松（例如 bundle 长度上限）。
 - **安装清单字段**：未系统枚举 icon/label/minAPIVersion/deviceTypes 等

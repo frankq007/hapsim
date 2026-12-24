@@ -162,14 +162,22 @@ static char *bootstrap_ohm_url(const char *main_module)
 static HapsimRuntimeResult run_etsstdlib(void *vm, ExecBuffer exec,
                                          HasPendingFn pending, const char *path)
 {
+    /* The path is conf-derived; print only its sanitized display form so an
+     * embedded space/"=" cannot forge a field (e.g. appStarted=true) and a
+     * control character cannot split the event line.  The uncapped safe-set
+     * form keeps a normal absolute path byte-identical (the 64-unit display
+     * cap would truncate it); the authoritative value still goes to
+     * read_file()/exec() unchanged. */
+    char path_display[512];
+    hapsim_sanitize_event_path(path, path_display, sizeof(path_display));
     long size = 0;
     unsigned char *abc = read_file(path, &size);
     if (abc == NULL) {
-        fprintf(stderr, "HAPSIM-ETSSTDLIB-FAIL reason=missing path=%s\n", path);
+        fprintf(stderr, "HAPSIM-ETSSTDLIB-FAIL reason=missing path=%s\n", path_display);
         return HAPSIM_RUNTIME_ETSSTDLIB;
     }
     if (size < 16 || memcmp(abc, "PANDA", 5) != 0) {
-        fprintf(stderr, "HAPSIM-ETSSTDLIB-FAIL reason=not-panda path=%s\n", path);
+        fprintf(stderr, "HAPSIM-ETSSTDLIB-FAIL reason=not-panda path=%s\n", path_display);
         free(abc);
         return HAPSIM_RUNTIME_ETSSTDLIB;
     }
@@ -184,7 +192,7 @@ static HapsimRuntimeResult run_etsstdlib(void *vm, ExecBuffer exec,
         fprintf(stderr,
                 "HAPSIM-ETSSTDLIB-FAIL reason=incompatible-version format=0x%08x"
                 " runtime=1.1 path=%s\n",
-                version, path);
+                version, path_display);
         free(abc);
         return HAPSIM_RUNTIME_ETSSTDLIB;
     }
@@ -196,10 +204,10 @@ static HapsimRuntimeResult run_etsstdlib(void *vm, ExecBuffer exec,
     free(abc);
     if (!ok || pending_now) {
         fprintf(stderr, "HAPSIM-ETSSTDLIB-FAIL reason=execute-failed path=%s\n",
-                path);
+                path_display);
         return HAPSIM_RUNTIME_ETSSTDLIB;
     }
-    fprintf(stderr, "HAPSIM-ETSSTDLIB-OK path=%s\n", path);
+    fprintf(stderr, "HAPSIM-ETSSTDLIB-OK path=%s\n", path_display);
     return HAPSIM_RUNTIME_OK;
 }
 

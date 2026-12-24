@@ -88,9 +88,13 @@ INJECT_MARKER = "P6D-INJECTED-EVENT"
 # Mutation spot-checks: removing any *preflight-side* refusal -- the
 # validate_name call (lib.rs:223) or the symlink refusal (lib.rs:231) -- makes
 # this gate red.  The name/symlink re-checks inside `extract_to`
-# (lib.rs:388/389) currently have no gate coverage: deleting them leaves p6d,
-# p4, p1 and cargo test all green (a defence-in-depth layer no test guards;
-# the behaviour is correct today).
+# (lib.rs:388/389) are guarded separately by the `hapsim-hap` unit tests
+# `package_extraction_rechecks_unsafe_names_without_preflight` and
+# `package_extraction_rechecks_symlink_entries`: deleting either call leaves
+# p6d and p4 green but makes `cargo test` red.  The `copied != declared`
+# guard (lib.rs:431) is the only check for a non-metadata size lie; it is
+# guarded by `package_extraction_rejects_an_over_declared_size` and P4-B's
+# `installable-v1-size-lie.hap` case.
 KNOWN_BAD_FIXTURES = [
     ("not-zip", "hap-not-zip"),
     ("bad-metadata-newline", "hap-metadata-invalid"),

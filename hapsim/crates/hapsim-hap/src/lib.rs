@@ -1605,10 +1605,12 @@ mod tests {
     fn package_extraction_rejects_an_over_declared_size() {
         // Stored payload is 4 bytes but the central record claims 5.  The
         // `take(declared + 1)` copy stops at the real EOF and the
-        // `copied != declared` check fires.  Current behaviour leaves the
-        // zero-length target file behind after the refusal; that residue is
-        // recorded in DESIGN (P6-D layered-check table) and is not asserted
-        // here, so fixing it later does not require touching this test.
+        // `copied != declared` check fires *after* the target was
+        // truncate-opened and the 4-byte prefix written.  The error leaves
+        // dest content undefined (here the copied prefix), so every caller
+        // must discard the tree; the installer does with `remove_dir_all`.
+        // Assert the current residue so a future change to write-then-check
+        // is visible instead of silent.
         let bytes =
             patch_declared_uncompressed(zip_bytes(&[("data.txt", b"abcd", false)]), 5);
         let dir = temp_dir("extract-depth-size");
@@ -1621,6 +1623,8 @@ mod tests {
         let err = package.extract_to(&dest).unwrap_err();
         assert_eq!(err.code(), reason::HAP_ZIP_INVALID);
         assert!(err.to_string().contains("produced 4 bytes but declares 5"), "{err}");
+        // The residue is the copied prefix, not a zero-length file.
+        assert_eq!(std::fs::read(dest.join("data.txt")).unwrap(), b"abcd");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -62,8 +62,12 @@ engine_build=$root/native/engine/build.sh
 [ -x "$engine_build" ] || fail "missing $engine_build"
 engine=$root/.work/p6e-engine/hapsim_engine
 rm -rf "$root/.work/p6e-engine"
+if ! command -v "${CC:-cc}" >/dev/null 2>&1; then
+    echo "p6e: engine build failed: C compiler '${CC:-cc}' not found" >&2
+    exit 2
+fi
 OUT="$root/.work/p6e-engine" "$engine_build" >/dev/null \
-    || { echo "p6e: engine build failed (cc missing?)" >&2; exit 2; }
+    || { echo "p6e: engine build failed (see native/engine/build.sh output)" >&2; exit 2; }
 [ -x "$engine" ] || fail "missing $engine after build"
 
 python_bin=${PYTHON:-}

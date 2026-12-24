@@ -181,6 +181,33 @@ def patch_eocd_cd_size(data, entries, cd_size):
     return bytes(out)
 
 
+def patch_central_declared(data, name, declared):
+    """Rewrite one entry's central-directory uncompressed size.
+
+    The local header is left untouched, matching a fixture whose central
+    record claims a size the payload does not produce.  Preflight reads only
+    module.json/config.json for size, so a lie in any other entry survives
+    until `extract_to`'s copied != declared check.
+    """
+    out = bytearray(data)
+    eocd = out.rfind(struct.pack("<I", SIG_EOCD))
+    if eocd < 0:
+        raise ValueError("no EOCD")
+    cd_offset, = struct.unpack_from("<I", out, eocd + 16)
+    name_bytes = name.encode("utf-8")
+    pos = cd_offset
+    while pos < eocd:
+        if struct.unpack_from("<I", out, pos)[0] != SIG_CENTRAL:
+            raise ValueError("bad central signature at %d" % pos)
+        name_len, extra_len, comment_len = struct.unpack_from("<HHH", out, pos + 28)
+        record_name = bytes(out[pos + 46:pos + 46 + name_len])
+        if record_name == name_bytes:
+            struct.pack_into("<I", out, pos + 24, declared)
+            return bytes(out)
+        pos += 46 + name_len + extra_len + comment_len
+    raise ValueError("no central record for %r" % name)
+
+
 def big_central_directory(entries, name_len, cd_size_claim):
     """Central directory just over the 4 MiB limit, with one shared local header.
 
@@ -452,6 +479,17 @@ def main():
 
     write("installable-v1.hap", installable("1.0.0", 1, b"console.log('hapsim v1');"))
     write("installable-v2.hap", installable("2.0.0", 2, b"console.log('hapsim v2');"))
+
+    # 10b: one non-metadata entry's central record declares 27 bytes while the
+    # payload produces 26.  Preflight size-checks only module.json/config.json
+    # (lib.rs:258-264), so this reaches install's `extract_to`, where
+    # `copied != declared` (lib.rs:431) is the only guard.  Reproduced from
+    # installable-v1.hap by bumping ets/pages/index.js (26 B) in the central
+    # directory only; the local header still says 26.
+    write("installable-v1-size-lie.hap",
+          patch_central_declared(
+              installable("1.0.0", 1, b"console.log('hapsim v1');"),
+              "ets/pages/index.js", 27))
 
     # Installation refusals decided before any write: no versionName at all,
     # and one that is not a single safe path component.
