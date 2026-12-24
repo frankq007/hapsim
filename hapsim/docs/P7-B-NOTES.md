@@ -1,7 +1,7 @@
 # P7-B（O5 第二段）说明：多交互链与 ACE/D1 保真度对照
 
-状态：**①② 已实现（2026-12-24）**；③ record 无人值守化本批未做；
-④ fixture 体积策略不变（大文件不入库，只入 sha 与复现命令）。能力契约
+状态：**①②③ 已实现（2026-12-24）**；④ fixture 体积策略不变（大文件不入库，
+只入 sha 与复现命令）。能力契约
 以 [DESIGN.md](../DESIGN.md) §19 与 [P7-A-O5-DESIGN.md](P7-A-O5-DESIGN.md)
 为准，本文件只记录 P7-B 的增量。
 
@@ -149,19 +149,59 @@ ACE Column 默认居中且内容从状态栏下方开始、系统字体 vs 8×8 
 
 ---
 
-## 3. 明确未做（③）
+## 3. 无人值守 record（③，2026-12-24）
 
-record 的无人值守化（自动发现设备/重试/超时策略/无人值守证据链）**本批
-不做**。本批的录制仍是人工驱动，`repro.sh` 需要真实模拟器、显示和 KVM，
-缺前置时 `HAPSIM-RECORD-SKIPPED` + exit 2，绝不伪装成功。本批只把
-`HAPSIM_EMU_READY_MS` 默认提高到 120000（本机装包后首个窗口可能远慢于
-CLI 的 15 s 默认），这不是无人值守化。
+`hapsim record --via-emulator --unattended` 一条命令完成：环境探测（必要时
+`tools/emulator/start.sh` 起模拟器）→ 安装 → 按脚本录制/采证 → manifest →
+自检回放 → 按反序卸载本次安装的包 → 一次 `bm dump -n <bundle>` 证明不在
+（写 `emulator/uninstall.json`）→ 仅当本次启动了模拟器时 `stop.sh`。
+
+```text
+环境探测 ──缺前置──> HAPSIM-O5-SKIPPED reason=<...>  (exit 2 / ALLOW=1 时 0)
+   │齐
+   ├─ hdc 已有唯一 target ───────────────────────────────┐
+   └─ 无 target -> tools/emulator/start.sh -> 等 target ─┤
+                                                          ▼
+                     install -> record(script) -> manifest -> replay 自检
+                                                          ▼
+           uninstall 反序 -> bm dump -n 复查 -> emulator/uninstall.json
+                                                          ▼
+                本次启动过？-> stop.sh（失败只 HAPSIM-RECORD-WARN）
+                                                          ▼
+                                                HAPSIM-RECORD-DONE
+```
+
+- **不改变手动 record**：不带 `--unattended` 时行为逐字节不变（要求已有
+  设备、不自动起停、不自动卸载）。
+- **schema 一致**：无人值守复用同一个 `record_inner`；manifest、
+  `record-info.json`、`input/events.json` 与手动 record 逐字段一致。
+  `uninstall.json` 是额外证据，写入后刷新 `SHA256SUMS` 并再做一次主机回放
+  （两次 replay report sha 相同）。
+- **缺环境显式跳过**：无显示 / 无可读 `/dev/kvm` / 缺工具 / 缺实例 /
+  缺 start.sh 时只打印单行
+  `HAPSIM-O5-SKIPPED reason=<missing-display|missing-kvm|missing-tools|missing-instance|missing-emulator>`
+  并 exit 2；仅 `HAPSIM_ALLOW_EMU_SKIP=1` 时 exit 0（与 `p5d3e-real` 同一
+  开关）。两种情况都不打印 `HAPSIM-RECORD-DONE` 或任何 OK 事件。
+- **启动失败**：`start.sh` 退出 5/6/7 等 → `emulator-start-failed`（detail
+  带退出码）exit 2；退出 4（已运行）按成功继续但**不接管停止**。启动的
+  实例在成功或失败后都停（stop 失败只发 `HAPSIM-RECORD-WARN`，不改结果）。
+- **卸载证明**：卸载或 `bm dump` 复查失败 → `uninstall-failed` exit 1；
+  录制已写出时保留并报告路径（“录制已出、清理失败”）。若录制本身失败，
+  既有 all-or-nothing Drop 会删除输出目录，因此没有 `uninstall.json`；卸载
+  仍会执行并打 `HAPSIM-O5-UNINSTALL` 事件，最后以原录制 reason 失败。
+- **超时**：`--timeout` 仍是逐条设备命令上限；新增 `--max-runtime SEC`
+  （默认 900）是整轮上限，超时为 `record-timeout` exit 1（不用 124/3）。
+  检查发生在阶段/步骤边界，已在飞行中的 hdc 命令仍由自己的 timeout 约束。
+  信号/提前返回的清理是 Drop 级，SIGKILL/断电不做。
+- **测试样本**：`tools/apps/multi-module/dist/o5-steps.txt`（非 complex app，
+  自动发现）；真实一次无人值守的事件与卸载证明见
+  [tools/apps/complex/evidence-o5/unattended.txt](../tools/apps/complex/evidence-o5/unattended.txt)。
 
 ## 4. 证据与门禁
 
 取证目录：[tools/apps/complex/evidence-o5/](../tools/apps/complex/evidence-o5/)
 （入库：`README.md`、`comparison.txt`、`repro.sh`、`d1_frame.sh`、
-`fidelity/{report.json,report.md,sha256sums.txt,capability-gap.md}`；不入库：
+`unattended.txt`、`fidelity/{report.json,report.md,sha256sums.txt,capability-gap.md}`；不入库：
 两侧大帧、差异 PNG、录制/回放树——sha 与复现命令见 `sha256sums.txt` 和
 README §4）。
 

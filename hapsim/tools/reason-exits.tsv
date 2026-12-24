@@ -76,7 +76,16 @@ record-unstable	o5-record	1	DESIGN 19 P7-A: UITree did not converge inside the s
 record-selfcheck-failed	o5-record	1	DESIGN 19 P7-A: post-record host replay self-check failed
 record-expect-failed	o5-record	1	DESIGN 19 P7-B: a recorded step missed its canonical/page expectation
 record-frame-too-large	o5-record	2	DESIGN 19 P7-A: frame cannot fit the D1 caps
-record-app-not-allowed	o5-record	2	DESIGN 19 P7-A: bundle is outside the recording whitelist
+record-app-not-allowed	o5-record	2	DESIGN 19 P7-A/P7-B 3: entry HAP realpath outside tools/apps or bundle != HAP metadata
+record-steps-invalid	o5-record	2	DESIGN 19 P7-B 3: step script malformed/outside tools/apps/off-screen
+record-timeout	o5-record	1	DESIGN 19 P7-B 3: unattended --max-runtime elapsed
+uninstall-failed	o5-record	1	DESIGN 19 P7-B 3: unattended uninstall or bm dump absence probe failed
+emulator-start-failed	o5-record	2	DESIGN 19 P7-B 3: start.sh exited non-zero (4 already-running excluded)
+missing-display	o5-record-skip	2,0	DESIGN 19 P7-B 3: HAPSIM-O5-SKIPPED value; 2 default, 0 with HAPSIM_ALLOW_EMU_SKIP=1
+missing-kvm	o5-record-skip	2,0	DESIGN 19 P7-B 3: HAPSIM-O5-SKIPPED value; 2 default, 0 with HAPSIM_ALLOW_EMU_SKIP=1
+missing-tools	o5-record-skip	2,0	DESIGN 19 P7-B 3: HAPSIM-O5-SKIPPED value; 2 default, 0 with HAPSIM_ALLOW_EMU_SKIP=1
+missing-instance	o5-record-skip	2,0	DESIGN 19 P7-B 3: HAPSIM-O5-SKIPPED value; 2 default, 0 with HAPSIM_ALLOW_EMU_SKIP=1
+missing-emulator	o5-record-skip	2,0	DESIGN 19 P7-B 3: HAPSIM-O5-SKIPPED value; 2 default, 0 with HAPSIM_ALLOW_EMU_SKIP=1
 manifest-missing	o5-replay	2	DESIGN 19 P7-A: manifest or fixture dir unreadable
 manifest-invalid	o5-replay	2	DESIGN 19 P7-A: manifest JSON/schema/limits invalid
 bundle-mismatch	o5-replay	2	DESIGN 19 P7-A: --bundle does not match the manifest

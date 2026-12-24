@@ -4276,8 +4276,9 @@ fixture 完整性与材料化的确定性，不是 hapsim 在进程内重跑 ACE
 ```text
 hapsim record --via-emulator --out <new-dir> [--bundle <name>] [--hap <file>]...
              [--hdc <path>] [--device-id <id>] [--hilog-tag <tag>]
-             [--profile <file>] [--steps default|short|none] [--ability <name>]
-             [--json]
+             [--profile <file>] [--steps default|short|none] [--steps-file <file>]
+             [--unattended [--emulator-start <file>] [--max-runtime <sec>]]
+             [--ability <name>] [--json]
 hapsim replay --bundle <name> --manifest <file> [--out <dir>]
              [--frame-format rgba|pam|png] [--force] [--json]
 ```
@@ -4287,6 +4288,69 @@ hapsim replay --bundle <name> --manifest <file> [--out <dir>]
 - `replay` 不需要设备或 HAP；manifest 是唯一输入，`--bundle` 只做一致性
   绑定。资产路径必须是相对路径，逐级 `lstat` 拒符号链接，按
   “词法拼接 + realpath 包含”限制在 manifest 目录子树内。
+
+**P7-B ③ 无人值守（`--unattended`，2026-12-24）**
+
+`--unattended` 仅与 `--via-emulator` 连用（record 本来就要求它），不复用手动
+record 的语义：一条命令按“探测 → 必要时起模拟器 → 安装 → 录制/采证 →
+manifest → 自检回放 → 反序卸载本次安装的包 → `bm dump -n <bundle>` 复查并写
+`emulator/uninstall.json` → 仅当本次启动时 stop 模拟器 → 最后才
+`HAPSIM-RECORD-DONE`”执行。不带 `--unattended` 时行为完全不变（要求已有
+设备、不自动起停、不自动卸载），P7-A/P7-B 既有证据与复算不受影响。
+
+- **环境探测与跳过**：先看 `hdc list targets`；已有唯一 target 时不启动，
+  结束时也不 stop。没有 target 时按固定顺序探测显示（`DISPLAY`/
+  `WAYLAND_DISPLAY`）、可读 `/dev/kvm`、`start.sh`/`stop.sh`、模拟器与
+  hdc 可执行、`$O4_DEPLOYED_ROOT/$O4_INSTANCE` 实例目录；缺任一项只打印
+  **单行** `HAPSIM-O5-SKIPPED reason=<missing-display|missing-kvm|missing-tools|missing-instance|missing-emulator>`
+  并 exit 2，仅 `HAPSIM_ALLOW_EMU_SKIP=1` 时 exit 0（与 `p5d3e-real` 共用，
+  不新造 exit-0 语义）。两种情况都不打印 DONE/OK，也不创建输出目录。
+- **启动/停止**：`--emulator-start FILE` 覆盖 `tools/emulator/start.sh`；
+  沿用 `O4_*` 环境（hdc 解析也回退 `O4_HDC`/`$O4_CLT_ROOT`），启动上限用
+  `--boot-timeout`/`HAPSIM_EMU_READY_MS`，停止用同目录 `stop.sh`。`start.sh`
+  退出 5/6/7 等 → `emulator-start-failed` exit 2（detail 带退出码）；退出 4
+  （已运行）视为成功但不接管停止。启动前已存在的实例不动；stop 失败只发
+  `HAPSIM-RECORD-WARN`，不改录制结果。
+- **卸载与证明**：只卸载本次实际安装的前缀，按反序逐包
+  `bm uninstall -n <bundle> -m <module>`；随后一次 `bm dump -n <bundle>`
+  必须不含该 bundle。结果写入 `emulator/uninstall.json`（每包
+  `uninstall=ok|failed`、`absent`、`probeSummary`），并刷新 `SHA256SUMS`。
+  卸载/复查失败 → `uninstall-failed` exit 1；录制已写出时保留输出并报告
+  路径，明确“录制已出、清理失败”。
+- **超时**：`--timeout` 仍只约束每条设备命令；`--max-runtime SEC`（默认
+  900）是整轮上限，超出为 `record-timeout` exit 1（record/replay 仍不使用
+  124 或 3）。检查发生在阶段/步骤边界；信号/提前返回是 Drop 级清理，
+  SIGKILL/断电不做崩溃级保证。
+- **schema 一致**：无人值守复用同一个 `record_inner`，manifest、
+  `record-info.json`、`input/events.json` 与手动 record 逐字段一致；
+  `uninstall.json` 只是额外证据。录制后与刷新 `SHA256SUMS` 后各跑一次主机
+  回放，证明无人值守产物仍可 replay。
+
+**步骤脚本（`--steps-file` 与非 complex app 的 `o5-steps.txt`）**
+
+- 结构性 app 判据：入口 HAP 的 realpath 必须落在仓库 `tools/apps/` 下
+  （符号链接按 realpath 解析，逃逸即拒绝），且 bundle 必须等于 HAP 元数据
+  （沿用 `preflight_with(EmulatorPackage)`）；否则 `record-app-not-allowed`
+  exit 2。`com.hapsim.p6complex` 的内置 `default|short|none` 仍默认可用。
+- 未给 `--steps-file`：complex 用内置脚本；其它 app 自动发现入口 HAP
+  同目录的 `o5-steps.txt`，找不到 → `config` exit 2（detail 指明
+  `--steps-file`/`o5-steps.txt`）。不伪造任何 app 的步骤。
+- 文本格式（UTF-8）：动作 `capture|click|key|swipe`，可选断言
+  `expect|page`。`expect <step> <id>|<type>|<text>` 与
+  `page <step> <pagePath>` 附着到对应 capture。上限：文件 ≤1 MiB、≤4096
+  行、≤64 个动作；步骤/节点/键名 ≤64 字符且字符集受限；canonical 行
+  ≤512、pagePath ≤128；swipe velocity 200..=40000。坏行/未知动作/坏 token
+  → `record-steps-invalid` exit 2（detail 指行号）。
+- realpath 收敛：`--steps-file` 与自动发现的 `o5-steps.txt` 的 realpath 都
+  必须落在该 app 目录/`tools/apps/` 下；解析器只读这一个文件，不跟随脚本
+  内容里的路径、不支持 include。
+- 坐标：节点坐标仍从当步稳定 UITree 的 bounds 计算；click/swipe 的落点在
+  发送前必须位于当步屏幕内，越界 → `record-steps-invalid` exit 2 且不发送
+  该动作。断言失败仍是 `record-expect-failed` exit 1。
+- `recordScript.path/sha256`：内置脚本记内置 id 与脚本体 sha；文件脚本记
+  相对仓库路径（如 `tools/apps/multi-module/dist/o5-steps.txt`）与文件
+  内容 sha。
+
 - 回放帧与 D1 帧 sink **同格式同命名**（RGBA8/PAM/PNG、
   `frames/<seq4>-<step>.<ext>`），但不链接 engine；现有
   `png_sample.py`/`sha256sum`/`cmp`/D1 证据检查与视觉检查可直接使用。
@@ -4347,7 +4411,12 @@ HAPSIM-REPLAY-FAIL reason=<token> detail=<sanitized>
 | record | `record-selfcheck-failed` | 1 | 录制后主机回放自检失败（record 不跑第二遍；两遍录制一致性由仓库外 `repro.sh` 人工比较） |
 | record | `record-expect-failed` | 1 | **P7-B**：采集成功，但某个步骤的 canonical 行/`pagePath`/“与上一步不同”断言不符 |
 | record | `record-frame-too-large` | 2 | 帧无法压进 D1 上限 |
-| record | `record-app-not-allowed` | 2 | 不在允许录制的 app 白名单 |
+| record | `record-app-not-allowed` | 2 | 入口 HAP 的 realpath 不在仓库 `tools/apps/`，或 bundle 与 HAP 元数据不符 |
+| record | `record-steps-invalid` | 2 | **P7-B ③**：步骤脚本坏行/坏 token/超限、realpath 越出 `tools/apps/`、或动作坐标越出当步屏幕 |
+| record | `record-timeout` | 1 | **P7-B ③**：无人值守整轮 `--max-runtime` 用尽 |
+| record | `uninstall-failed` | 1 | **P7-B ③**：反序卸载或 `bm dump -n` 复查失败（录制已写出时保留并报告路径） |
+| record | `emulator-start-failed` | 2 | **P7-B ③**：`start.sh` 非 0 退出（4=已运行按成功处理但不接管停止） |
+| record | `missing-display` / `missing-kvm` / `missing-tools` / `missing-instance` / `missing-emulator` | 2,0 | **P7-B ③**：`HAPSIM-O5-SKIPPED reason=...` 的五个值；默认 exit 2，仅 `HAPSIM_ALLOW_EMU_SKIP=1` 时 exit 0 |
 | replay | `manifest-missing` / `manifest-invalid` | 2 | 缺失 / JSON、schema 或上限失败 |
 | replay | `bundle-mismatch` | 2 | `--bundle` 与 manifest 不符 |
 | replay | `asset-missing` / `asset-extra` | 2 | 缺失 / 多出未被引用资产 |

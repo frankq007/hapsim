@@ -32,6 +32,16 @@
   与 `systemImage.sha256` 可以是 `unknown`/空；replay 证明 fixture 自洽 +
   材料化确定性，不证明来源。
 
+## 1b. P7-B ③：无人值守一条命令
+
+`hapsim record --via-emulator --unattended` 从“模拟器未运行”开始，
+自动起模拟器 → 安装 → 六步链录制 → 自检回放 → 反序卸载 → `bm dump -n`
+证明 bundle 不在（`emulator/uninstall.json`）→ 停模拟器 → 才打印
+`HAPSIM-RECORD-DONE`。本次真机运行的事件样本、两包 app 样本
+（`tools/apps/multi-module/dist/o5-steps.txt` 自动发现）、整轮超时
+（`record-timeout`）与缺显示跳过分支，见
+[unattended.txt](unattended.txt)。大文件仍在工作目录，不入库。
+
 ## 2. P7-B ②：真 ACE vs D1 保真度对照
 
 - **能力核查**：host D1 facade 只支持 `ViewPU`/`Column`/`Text`，不能渲染

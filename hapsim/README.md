@@ -127,9 +127,9 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 273 个：248 单元 + 25 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 283 个：258 单元 + 25 CLI 黑盒契约）+ `p1.sh` |
 | `run --via-emulator`（默认关闭）：既有 HAP 预检 → hdc 设备选择 → 安装（可重复 `--hap`，按给定顺序装 entry+HSP，失败反序回滚）→ 启动 → 截图/UITree/hilog → 单个 JSON 文档 + `HAPSIM-EMU-*` 事件；**不启动 engine**，关闭时既有输出逐字节不变 | 已实现 | `cargo test`（emulator 单测）+ `p5d3e.sh`（fake hdc 硬门禁，含 golden 回归与 P6-2C 多包矩阵）+ `p5d3e-real.sh`（真模拟器软门禁，缺前置时 skip 不是 pass） |
-| `record --via-emulator` / `replay`（P7-A）：在真实模拟器上按固定脚本录制归一化帧/UITree/输入/日志与确定性 manifest；`replay` 在主机上不启模拟器、不依赖 p06/sysroot/engine，逐帧校验 sha/尺寸/D1 PNG 剖面、canonical UITree 与终态，并以 **D1 同格式同命名**（RGBA8/PAM/PNG、`frames/<seq4>-<step>.<ext>`）重建。**“真”发生在录制时**：replay 只证明 fixture 完整性与材料化确定性，不重跑 ACE，`appStarted=false` | 已实现（replay 硬门禁；record 需真模拟器，软验证） | `cargo test`（`hapsim-o5` 单测）+ `p7a-replay.sh`（入库 fixture 正例 + 敌意矩阵，≤5s）+ 真模拟器两遍录制（`tools/apps/complex/evidence-o5/`） |
+| `record --via-emulator` / `replay`（P7-A）：在真实模拟器上按固定脚本录制归一化帧/UITree/输入/日志与确定性 manifest；P7-B ③ 的 `--unattended` 一条命令起停模拟器、录制、卸载并证明 bundle 不在，`--steps-file` 支持 `tools/apps/` 下任意 app；`replay` 在主机上不启模拟器、不依赖 p06/sysroot/engine，逐帧校验 sha/尺寸/D1 PNG 剖面、canonical UITree 与终态，并以 **D1 同格式同命名**（RGBA8/PAM/PNG、`frames/<seq4>-<step>.<ext>`）重建。**“真”发生在录制时**：replay 只证明 fixture 完整性与材料化确定性，不重跑 ACE，`appStarted=false` | 已实现（replay 硬门禁；record 需真模拟器，软验证） | `cargo test`（`hapsim-o5` 单测）+ `p7a-replay.sh`（入库 fixture 正例 + 敌意矩阵，≤5s）+ 真模拟器两遍录制（`tools/apps/complex/evidence-o5/`） |
 | `record --steps default/short/none` / `--ability`（P7-B ①）：默认脚本升级为六步链（首页 → 详情 → Back → 设置 → Toggle → 一次滚动），步骤断言失败 `record-expect-failed`；`short` 保留 P7-A 两帧脚本；`--ability` 仅用于保真度对照的 FidelityAbility | 已实现（需真模拟器，软验证） | `cargo test` + 真模拟器两遍录制/回放逐字节一致（`tools/apps/complex/evidence-o5/comparison.txt`） |
 | 真 ACE vs D1 保真度对照（P7-B ②）：`tools/o5/compare_frames.py` 逐帧比较尺寸/sha/像素差异（公共区域与整图两种口径），输出 `report.json`/`report.md`/差异图；**不进门禁、不接 run-all**；complex 既有页面不可被 D1 facade 渲染，差距表见 `evidence-o5/fidelity/capability-gap.md` | 已实现（工具 + 一次完整证据） | `python3 -I tools/o5/compare_frames.py`；`evidence-o5/repro.sh --fidelity` |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
@@ -1275,6 +1275,17 @@ hapsim record --via-emulator --out /tmp/o5/run1 \
   --hap tools/apps/complex/dist/entry-default-signed.hap \
   --bundle com.hapsim.p6complex --hilog-tag HAPSIM_P6
 
+# 无人值守：模拟器未运行也可，一条命令起→装→录→自检→卸载→复查→停
+hapsim record --via-emulator --out /tmp/o5/run1 --unattended \
+  --hap tools/apps/complex/dist/entry-default-signed.hap \
+  --bundle com.hapsim.p6complex --hilog-tag HAPSIM_P6 --max-runtime 900
+
+# 任意 tools/apps 下的 app：入口 HAP 同目录放 o5-steps.txt，或显式 --steps-file
+hapsim record --via-emulator --out /tmp/o5/multi --unattended \
+  --hap tools/apps/multi-module/dist/library-default-signed.hsp \
+  --hap tools/apps/multi-module/dist/entry-default-signed.hap \
+  --bundle com.hapsim.p6multi --steps-file tools/apps/multi-module/dist/o5-steps.txt
+
 # 回放（默认 png；也可 rgba/pam；--out 已存在时需显式 --force）
 hapsim replay --bundle com.hapsim.p6complex --manifest /tmp/o5/run1/manifest.json \
   --out /tmp/o5/out1
@@ -1318,7 +1329,10 @@ HAPSIM-REPLAY-FAIL reason=<token> detail=<sanitized>
 `launch-failed`/`collect-failed`/`evidence-dir-invalid`/`config`，另有
 `record-out-exists`、`record-unstable`、`record-selfcheck-failed`（录制后
 回放自检失败）、`record-expect-failed`（P7-B 步骤断言不符）、
-`record-frame-too-large`、`record-app-not-allowed`；replay
+`record-frame-too-large`、`record-app-not-allowed`（入口 HAP realpath 不在
+仓库 `tools/apps/` 或 bundle 与元数据不符）、`record-steps-invalid`（步骤
+脚本坏行/越出 `tools/apps/`/坐标越界）、`record-timeout`（无人值守
+`--max-runtime` 用尽）、`uninstall-failed`、`emulator-start-failed`；replay
 有 `manifest-missing`/`manifest-invalid`、
 `bundle-mismatch`、`asset-missing`/`asset-extra`/`asset-unsafe-path`、
 `asset-sha-mismatch`/`sha256sums-invalid`/`sha256sums-too-large`/
@@ -1342,6 +1356,37 @@ realpath 必须留在 manifest 目录内，拒绝绝对路径/`..`/反斜杠/盘
 `SHA256SUMS` 存在时必须覆盖它列出的每个文件，**且必须列出
 `manifest.json` 自身**（缺该行 → `sha256sums-invalid`，exit 2）；清单
 不存在时不做完整性校验，回放只证明 fixture 自洽。录制内容永不被执行。
+
+**无人值守与步骤脚本（P7-B ③）**：`--unattended` 先探测环境；缺显示/
+KVM/工具/实例/start.sh 时只打印单行
+`HAPSIM-O5-SKIPPED reason=<missing-display|missing-kvm|missing-tools|missing-instance|missing-emulator>`
+并 exit 2（仅 `HAPSIM_ALLOW_EMU_SKIP=1` 时 exit 0，均不打印 DONE/OK）。
+起模拟器用 `tools/emulator/start.sh`（`--emulator-start FILE` 覆盖），
+沿用 `O4_*` 环境；只有本次启动的实例才在结束时 `stop.sh`。录制后按反序
+卸载本次安装的包，并用 `bm dump -n <bundle>` 复查不在，结果写进
+`emulator/uninstall.json` 且列入 `SHA256SUMS`；卸载/复查失败 →
+`uninstall-failed` exit 1（录制已出时保留并报告路径）。manifest 与手动
+record 逐字段一致，刷新清单后再做一次主机回放。`--steps-file` 的
+realpath 必须留在 `tools/apps/`；格式为每行
+`capture <step>|click <node>|key <name>|swipe <node> <velocity>|expect <step> <id>|<type>|<text>|page <step> <pagePath>`，
+上限 1 MiB/4096 行/64 步，动作坐标在当步 UITree 上越界即拒绝执行。
+
+**如何看保真度**：`tools/o5/compare_frames.py` 比较真实 ACE 帧与主机 D1
+帧，输出 `report.json`/`report.md` 和差异图；它**不是门禁**，也不进
+`run-all`。两个差异率口径：`common` = 差异像素 / (min w · min h)（只看
+两侧同尺寸的公共区域），`whole` =（公共区域差异 + 单侧像素）/ (max w ·
+max h)（含只有一侧存在的画布）。显著差异阈值默认 8（任一通道差 >8 才
+计入 significant）。差异图颜色：红=两侧都有且不同，橙=只在一侧存在，
+灰=相同，深灰=公共区域之外（`--significant-only` 时低于阈值的差异画
+黄色）。`tools/apps/complex/evidence-o5/fidelity/` 的现有数字是公共与整图
+口径都 22,099/384,560 = **5.75%**（显著 21,967 = 5.71%）；这**不代表 D1
+facade 支持了 complex 页面**（能力差距见 `capability-gap.md`）。差异图与
+两侧大帧不入库，只入 sha 和复现命令。可复制命令：
+
+```bash
+python3 -I tools/o5/compare_frames.py --ace <ace-frames-dir> \
+  --d1 <d1-frames-dir> --out /tmp/o5/compare --pixel-threshold 8
+```
 
 **信任模型**：replay 证明的是 **fixture 自洽 + 主机材料化确定性**，不是
 来源真实性——manifest 既是唯一输入又是完整性锚点，今天没有录制侧签名
