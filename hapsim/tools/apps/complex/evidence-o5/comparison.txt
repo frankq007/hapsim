@@ -1,14 +1,15 @@
 # O5 two-run record + host replay evidence (2026-12-24)
 # host: Linux 6.6.87.2-microsoft-standard-WSL2, emulator phone7
 # run-local HAP (re-signed for guest UDID, not committed): sha256 09c4a58433662e9ee8cca17256d1d3f9b5d73716fea9cb2dbe854e165d62afce
+# each row: sha256(run3|out3)  sha256(run4|out4)  path  cmp_rc
 
-## byte-identical across the two recordings
-c72dc49331a64a0d6c15a0857ffdb100456c8cc953cdb6e270bdebd90168d34f  manifest.json  cmp=identical
-926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  frames/0001-01-home-initial.png  cmp=identical
-4461b916c3cf784e8a000406ee26aa6b3bed306aad30e1cfbebc6549874cfcc9  frames/0002-02-home-tap.png  cmp=identical
-4ab707af7a55ac9eee66eeec59794bbc30dc9f8167afbd670bef64ceac2845ea  uitree/0001-01-home-initial.canon.txt  cmp=identical
-3a23e29d0b3c6c5192e1340b2f188e8cf46da0ef89ea4115c95f871f7338efbc  uitree/0002-02-home-tap.canon.txt  cmp=identical
-1752c16fed89ce8353a3f622604615c7664a12515ccd5286f4fcc60b76ceb209  input/events.json  cmp=identical
+## byte-identical across the two recordings (run3 vs run4)
+c72dc49331a64a0d6c15a0857ffdb100456c8cc953cdb6e270bdebd90168d34f  c72dc49331a64a0d6c15a0857ffdb100456c8cc953cdb6e270bdebd90168d34f  manifest.json  cmp_rc=0
+926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  frames/0001-01-home-initial.png  cmp_rc=0
+4461b916c3cf784e8a000406ee26aa6b3bed306aad30e1cfbebc6549874cfcc9  4461b916c3cf784e8a000406ee26aa6b3bed306aad30e1cfbebc6549874cfcc9  frames/0002-02-home-tap.png  cmp_rc=0
+4ab707af7a55ac9eee66eeec59794bbc30dc9f8167afbd670bef64ceac2845ea  4ab707af7a55ac9eee66eeec59794bbc30dc9f8167afbd670bef64ceac2845ea  uitree/0001-01-home-initial.canon.txt  cmp_rc=0
+3a23e29d0b3c6c5192e1340b2f188e8cf46da0ef89ea4115c95f871f7338efbc  3a23e29d0b3c6c5192e1340b2f188e8cf46da0ef89ea4115c95f871f7338efbc  uitree/0002-02-home-tap.canon.txt  cmp_rc=0
+1752c16fed89ce8353a3f622604615c7664a12515ccd5286f4fcc60b76ceb209  1752c16fed89ce8353a3f622604615c7664a12515ccd5286f4fcc60b76ceb209  input/events.json  cmp_rc=0
 
 ## canonical final state (P6-COUNT 0 -> 1)
 /tmp/o5/run3/uitree/0002-02-home-tap.canon.txt:p6_home_count|Text|P6-COUNT: 1
@@ -16,26 +17,21 @@ c72dc49331a64a0d6c15a0857ffdb100456c8cc953cdb6e270bdebd90168d34f  manifest.json 
 /tmp/o5/run3/uitree/0001-01-home-initial.canon.txt:p6_home_count|Text|P6-COUNT: 0
 /tmp/o5/run3/uitree/0001-01-home-initial.canon.txt:p6_home_tap|Button|TAP (0)
 
-## host replay (emulator stopped)
-out1=run3 out2=run4
-2bb10b57729fc3b76fdf88e1bebb665e2cd5f6d74ffd3b300ba57c8f8d5d02d6  replay.json  cmp=identical
-3e4775e74522ea214bfcdeb947f81b09e0ee1563706d4b98aa9cfb7cecc1f71b  SHA256SUMS  cmp=identical
-926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  frames/0001-01-home-initial.png  cmp=identical
-4461b916c3cf784e8a000406ee26aa6b3bed306aad30e1cfbebc6549874cfcc9  frames/0002-02-home-tap.png  cmp=identical
-4ab707af7a55ac9eee66eeec59794bbc30dc9f8167afbd670bef64ceac2845ea  uitree/0001-01-home-initial.canon.txt  cmp=identical
-3a23e29d0b3c6c5192e1340b2f188e8cf46da0ef89ea4115c95f871f7338efbc  uitree/0002-02-home-tap.canon.txt  cmp=identical
+## host replay (emulator stopped): out3 replays run3, out4 replays run4
+2bb10b57729fc3b76fdf88e1bebb665e2cd5f6d74ffd3b300ba57c8f8d5d02d6  2bb10b57729fc3b76fdf88e1bebb665e2cd5f6d74ffd3b300ba57c8f8d5d02d6  replay.json  cmp_rc=0
+3e4775e74522ea214bfcdeb947f81b09e0ee1563706d4b98aa9cfb7cecc1f71b  3e4775e74522ea214bfcdeb947f81b09e0ee1563706d4b98aa9cfb7cecc1f71b  SHA256SUMS  cmp_rc=0
+926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  frames/0001-01-home-initial.png  cmp_rc=0
+4461b916c3cf784e8a000406ee26aa6b3bed306aad30e1cfbebc6549874cfcc9  4461b916c3cf784e8a000406ee26aa6b3bed306aad30e1cfbebc6549874cfcc9  frames/0002-02-home-tap.png  cmp_rc=0
+4ab707af7a55ac9eee66eeec59794bbc30dc9f8167afbd670bef64ceac2845ea  4ab707af7a55ac9eee66eeec59794bbc30dc9f8167afbd670bef64ceac2845ea  uitree/0001-01-home-initial.canon.txt  cmp_rc=0
+3a23e29d0b3c6c5192e1340b2f188e8cf46da0ef89ea4115c95f871f7338efbc  3a23e29d0b3c6c5192e1340b2f188e8cf46da0ef89ea4115c95f871f7338efbc  uitree/0002-02-home-tap.canon.txt  cmp_rc=0
 
-## exempt assets (may differ; listed for audit)
-raw UITree:
-3e15e01a0d9b9a6100de13fb595f0a971fd7d3aa00898d67870564c02e37b263  run3/uitree/0001-01-home-initial.json
-655426bae0f72f23dc58a357ed805d157e271016f0e887c2ce8020bf87ec3d0b  run3/uitree/0002-02-home-tap.json
-bcd39400c19c70bc45af1a41f2c3c2d9f7e1d2b071075445e28475cac2cd879a  run4/uitree/0001-01-home-initial.json
-7a94ffc4442edd8810891b54d26b5eabdbafe5097773aa3067676c8d80ce7bd6  run4/uitree/0002-02-home-tap.json
-logs:
-8f73626f89bb4833beaeb4b6ded77e166bc4f8d727a845735f7babd7fb044984  run3/logs/0001-01-home-initial.hilog.txt
-118ec76bbe71393d56a6b3e130cc97cf2113b65a6a564c30db1f80e8ccad5a17  run3/logs/0002-02-home-tap.hilog.txt
-85d92fa7a09cdfa614aa634237c9c58b540794a58e8e2bb647647ba735b63be0  run4/logs/0001-01-home-initial.hilog.txt
-88a35bc58384dbdf991e8542f0a7587049fed20942ac3ab4d3bf42d765af28d5  run4/logs/0002-02-home-tap.hilog.txt
-record-info:
-6073c3ebcd4eb7fd4442cec35525d229b74006b2ced0a2934d1dd99bdebd9a16  run3/record-info.json
-76faf574cdd2422b4844b6a7a4a85c4654427e6eb1eaef3f6ce3dec6cdc3ef9c  run4/record-info.json
+## replay PNG == recording PNG (out3 vs run3)
+926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  frames/0001-01-home-initial.png  cmp_rc=0
+4461b916c3cf784e8a000406ee26aa6b3bed306aad30e1cfbebc6549874cfcc9  4461b916c3cf784e8a000406ee26aa6b3bed306aad30e1cfbebc6549874cfcc9  frames/0002-02-home-tap.png  cmp_rc=0
+
+## exempt assets (may differ; both sides listed)
+3e15e01a0d9b9a6100de13fb595f0a971fd7d3aa00898d67870564c02e37b263  bcd39400c19c70bc45af1a41f2c3c2d9f7e1d2b071075445e28475cac2cd879a  uitree/0001-01-home-initial.json  cmp_rc=1
+655426bae0f72f23dc58a357ed805d157e271016f0e887c2ce8020bf87ec3d0b  7a94ffc4442edd8810891b54d26b5eabdbafe5097773aa3067676c8d80ce7bd6  uitree/0002-02-home-tap.json  cmp_rc=1
+8f73626f89bb4833beaeb4b6ded77e166bc4f8d727a845735f7babd7fb044984  85d92fa7a09cdfa614aa634237c9c58b540794a58e8e2bb647647ba735b63be0  logs/0001-01-home-initial.hilog.txt  cmp_rc=1
+118ec76bbe71393d56a6b3e130cc97cf2113b65a6a564c30db1f80e8ccad5a17  88a35bc58384dbdf991e8542f0a7587049fed20942ac3ab4d3bf42d765af28d5  logs/0002-02-home-tap.hilog.txt  cmp_rc=1
+6073c3ebcd4eb7fd4442cec35525d229b74006b2ced0a2934d1dd99bdebd9a16  76faf574cdd2422b4844b6a7a4a85c4654427e6eb1eaef3f6ce3dec6cdc3ef9c  record-info.json  cmp_rc=1

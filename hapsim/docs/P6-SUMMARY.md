@@ -98,8 +98,8 @@ P6-2C 改写的历史表述、补 `hap-package-role` token 行与初始守卫。
 ### P6-D：HAP 预检的确定性变异模糊
 
 **做了什么**：新增 `tests/integration/p6d-fuzz.sh` + `p6d_fuzz.py`（Python
-3 标准库），固定种子与固定算子，按 `(base, operator, seed)` 生成 107 例
-（7 baseline + 25 known-bad + 75 变异）到临时目录；oracle 是真实 CLI
+3 标准库），固定种子与固定算子，按 `(base, operator, seed)` 生成 108 例
+（7 baseline + 25 known-bad + 76 变异）到临时目录；oracle 是真实 CLI
 （文本 + `--json`）。断言 rc 只能 0/2、无 panic/abort、失败 stderr 单行且
 `error.code` 属于已知 `hap-*` 集合，成功只允许显式 allowed-OK 表；非空
 EOCD 注释（良性/伪造）必须 exit 2 `hap-zip-comment` 且不回显注释文本
@@ -113,11 +113,11 @@ EOCD 注释（良性/伪造）必须 exit 2 `hap-zip-comment` 且不回显注释
 - `extract_to` 的复制长度检查（`copied != declared`）同样需要独立看守；
   由 `installable-v1-size-lie.hap` 与单测锁住（`69bf4dc`，跨 P6-D/F）。
 - 文档的变异覆盖示例方向写反、p6d 与 p4 的分工说得过粗；分别修正为
-  “分支级 p6d 仍绿、p4 红”和“74 个变异里 43 个只钉类型化失败，具体 token
+  “分支级 p6d 仍绿、p4 红”和“76 个变异里 43 个只钉类型化失败，具体 token
   由 p4 看守”（`66c3701`、`482d174`，纯文档）。
 
 **验证**：`p6d-fuzz.sh` 硬门禁，≤60 s，无网络/模拟器；同一提交两次输出
-逐字节一致（仅 `elapsed=`）。本次实测 107 例、`HAPSIM-P6D-OK`。
+逐字节一致（仅 `elapsed=`）。本次实测 108 例、`HAPSIM-P6D-OK`。
 
 ### P6-E：engine conf/argv 的确定性变异模糊
 
@@ -331,8 +331,8 @@ P6 的实跑结果：
 
 | 项 | 实跑结果 | 命令 |
 |---|---|---|
-| workspace `cargo test` | **266 = 241 单元 + 25 CLI 黑盒**（离线、`--locked`；P6 结束时为 241 = 216 + 25，P7-A 新增 `hapsim-o5` 22 + `o5record` 3 个单测） | `CARGO_NET_OFFLINE=true cargo test --workspace --locked` |
-| P6-D | **107 例**，`HAPSIM-P6D-OK cases=107`（实测 0.2 s） | `tests/integration/p6d-fuzz.sh` |
+| workspace `cargo test` | **267 = 242 单元 + 25 CLI 黑盒**（离线、`--locked`；P6 结束时为 241 = 216 + 25，P7-A 新增 `hapsim-o5` 22 + `o5record` 3 个单测，复核批新增 1 个 sha256 增量单测） | `CARGO_NET_OFFLINE=true cargo test --workspace --locked` |
+| P6-D | **108 例**，`HAPSIM-P6D-OK cases=108`（实测 0.2 s） | `tests/integration/p6d-fuzz.sh` |
 | P6-E/P6-F | **165 例**（P6-E 140 + P6-F 25），`HAPSIM-P6E-OK cases=165`（实测 0.3 s） | `tests/integration/p6e-fuzz.sh` |
 | P6-H | **109 例**（4 baseline + 4 known-bad + 101 变异，24 allowed-OK 两侧），`HAPSIM-P6H-OK cases=109`（实测 0.9 s） | `tests/integration/p6h-fuzz.sh` |
 | native shim 宿主测试 | **198 checks** + 事件消毒 **9 checks** | `native/shims/tests/run.sh` |

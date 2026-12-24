@@ -406,9 +406,9 @@ P6-G 的 23 个样本原样保留（sha256 未变），本轮的 23 个 `P6-G` �
 - `CARGO_NET_OFFLINE=true cargo test --workspace --locked`：**241 通过**
   （216 单元 + 25 CLI 黑盒）；裁决后未新增 cargo 测试目标，计数不变
   （`eocd.rs` 的单测按新行为改写，仍是 1 条）。
-- `tests/integration/p6d-fuzz.sh`：**107 例**（7 baseline + 25 known-bad +
-  75 变异），`HAPSIM-P6D-OK cases=107`；两条非空注释用例固定
-  `hap-zip-comment`。
+- `tests/integration/p6d-fuzz.sh`：**108 例**（7 baseline + 25 known-bad +
+  76 变异），`HAPSIM-P6D-OK cases=108`；三条非空注释用例（1 字节/良性/
+  伪造事件行）固定 `hap-zip-comment`。
 - 全量 `tests/integration/run-all.sh`：**PASS**（`HAPSIM-P1-P3-OK`，rc=0）。
   跑门禁前先停掉了差分用的模拟器，让 P5-D3e real 门禁自己启动并实跑：
   `P5D3E-REAL-OK runs=2`，非 skip。差分脚本不在 run-all 中，模拟器依赖

@@ -79,7 +79,7 @@ P5 能力面与 P6-D/E/F/H 门禁行；P6-A/B/C/G/I 的逐批记录（以及本�
 | P3 | `arkts/bootstrap` 的 SamgrHost + 53 个注册项；engine 在镜像 ArkVM 上执行 `Bootstrap.main(args)` | `p3.sh` + `arkts/bootstrap/selftest.js` | README「快速验证（P1–P6）」、DESIGN §7.4–7.5 |
 | P4-A | HAP 元数据预检：ZIP64/多盘/加密/未知压缩/路径逃逸/符号链接/zip-bomb fail-closed，`hap_meta` 校验接线 | `cargo test`（`hapsim-hap`）+ `p4.sh`（`tests/hap/` 41 个提交 fixture，另运行时生成变体） | README「HAP 预检（P4-A）」、DESIGN §18.1 第 18 项 |
 | P4-B | 原子安装 + run 接线 + `Bootstrap.main(args)` 入口与 argv 契约 | `cargo test`（`hapsim-install`）+ `p4.sh` + `selftest.sh` fake ArkVM | README「HAP 安装与 bootstrap 入口（P4-B）」、DESIGN §18.1 第 19–20 项 |
-| P6-D | HAP 预检的确定性变异模糊：固定种子+固定算子生成 107 例，真实 CLI 断言 exit 0/2、无 panic、stderr 单行、`hap-*` typed code、限额不可绕过、非空 EOCD 注释固定 `hap-zip-comment` 且不回显 | `tests/integration/p6d-fuzz.sh`（`run-all.sh` P4 之后，≤60s） | README「tests/integration/p6d-fuzz.sh」、DESIGN §5 Step 1 P6-D |
+| P6-D | HAP 预检的确定性变异模糊：固定种子+固定算子生成 108 例，真实 CLI 断言 exit 0/2、无 panic、stderr 单行、`hap-*` typed code、限额不可绕过、非空 EOCD 注释固定 `hap-zip-comment` 且不回显 | `tests/integration/p6d-fuzz.sh`（`run-all.sh` P4 之后，≤60s） | README「tests/integration/p6d-fuzz.sh」、DESIGN §5 Step 1 P6-D |
 | P6-E | engine conf/arg 解析的确定性变异模糊：固定种子（`[0,1,2,7,13]`）+固定算子生成 140 例基线，宿主 engine + 真实 CLI 断言 exit 0/2、无 panic、失败类型化（`config-error`/`usage-error`/宿主 `runtime-stub`）、param 层序与 `persist.para` 只读、`HAPSIM-*` 物理行不可注入（conf/argv 的换行/CR 不伪造新事件行）、非 UTF-8 argv 不再 panic | `tests/integration/p6e-fuzz.sh`（`run-all.sh` P6-D 之后，≤60s，跑两遍比对） | README「tests/integration/p6e-fuzz.sh」、DESIGN §7.13 P6-E |
 | P6-F | 解析上限（fail-closed）：`launcher.conf` 单行 64 KiB/文件 1 MiB/条目 1024；`param_file` 与 `persist.para` 单行 64 KiB/文件 1 MiB/行数 4096；CLI argv 单元素（含 `--key=value`）64 KiB 且在 dispatch 前检查。超限为 `conf-*`/`param-*` exit 2（CLI `usage`，`--json` 单文档），不截断；恰好阈值通过。p6e 新增 25 个上限用例（22 个两侧 + 2 个 FIFO 非规则流 + 1 个 CLI→engine 端到端，140 → 165），另加 1 个 CLI 单测与 2 个黑盒契约用例（231 → 234；P6-G 再新增 1 个 `hapsim-plan` 单测，234 → 235） | `tests/integration/p6e-fuzz.sh`（`limits.*`）、`cargo test` | README「tests/integration/p6e-fuzz.sh」、DESIGN §7.13「解析上限」、`native/engine/README.md` |
 | P6-H | HAP metadata JSON 解析面的确定性变异模糊与加固：语料为 committed good fixture 的 `module.json`/`config.json`（启动时打印 5 行 SHA-256/来源），确定性重建 ZIP 后生成 109 例（4 baseline + 4 known-bad + 101 变异，24 allowed-OK 两侧）。新增 JSON 解析上限（深度 128、值 262144、单字符串 256 KiB，恰好通过/129、262145、+1 拒绝）、重复键拒绝；限额/重复键钉 parser message 子串，另有位置锁定三档（300/600 KiB 串、~938 KB 值数尾巴、100k 层深度）把 `at byte N` 锚在上限而非 EOF；修 config.json bundleName 在 mismatch detail 的换行注入（先白名单 + `{:?}`）；bundleName 7–128/首字母/无 `-`、module/ability 255、versionName 64/65（经 `run --hap` 写前门）、名称字段换行/U+2028 两侧 | `tests/integration/p6h-fuzz.sh`（`run-all.sh` P6-E 之后，`env -u HAPSIM_P6H_TIMEOUT`，两遍各 ≤60s + 合计检查，跑两遍比对） | README「tests/integration/p6h-fuzz.sh」、DESIGN §5 Step 1 P6-H |
@@ -136,7 +136,7 @@ shim 的诚实边界：它只拦截不实现，ABI 只是“调用不崩”的�
 
 ### 测试计数（README 为单一来源）
 
-- workspace `cargo test`：**266 = 241 单元 + 25 CLI 黑盒契约**
+- workspace `cargo test`：**267 = 242 单元 + 25 CLI 黑盒契约**
   （[README.md](../README.md)「状态」表；P7-A 后。P6 结束时为
   241 = 216 + 25）。P6-2C 新增 6 个单元：预检模式
   1、多包编排/角色/回滚 3、CLI 重复 `--hap` 与角色错误 2；P6-2B follow-up
@@ -152,13 +152,13 @@ shim 的诚实边界：它只拦截不实现，ABI 只是“调用不崩”的�
   P6-J 文档批按 `247c1b4` 离线复跑 `cargo test --workspace --locked`
   仍为 **241（216 + 25）**；P6-I 只改 CLI 文案/tool/门禁脚本，未新增
   cargo 测试目标。P7-A 新增 `hapsim-o5` 22 个单测与 `o5record` 3 个
-  单测（录制/回放契约），241 → **266 = 241 + 25**，CLI 黑盒契约数不变。
+  单测（录制/回放契约），241 → **266 = 241 + 25**，CLI 黑盒契约数不变；P7-A 复核批再增 1 个 sha256 增量单测，**267 = 242 + 25**。
 - native shim 宿主语义：**198 checks** + runtime-shim 事件消毒 **9 checks**
   （同一 `native/shims/tests/run.sh`；后者直接调用
   `hapsim_sanitize_event_path`，见 [README.md](../README.md)「P5-A/P5-B/P5-C
   native shim」）。
 - P6-D 变异模糊门禁：`tests/integration/p6d-fuzz.sh` 是 shell 包装 + Python
-  标准库变异器（107 例，fuzz 体 ≤60s，实测 ~0.3s），**门禁本身不新增
+  标准库变异器（108 例，fuzz 体 ≤60s，实测 ~0.3s），**门禁本身不新增
   cargo 测试目标**；P6-D follow-up 的 3 个 `extract_to` 纵深单测使计数
   228 → 231。同一提交两次运行的用例输出逐字节一致。
 - P6-E/F 变异模糊门禁：`tests/integration/p6e-fuzz.sh` 是 shell 包装 +

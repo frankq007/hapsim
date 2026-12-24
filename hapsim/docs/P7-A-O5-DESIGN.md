@@ -116,9 +116,13 @@ complex 的完整设备帧（约 1256×2760）超出该像素上限，因此**�
 
 1. `manifest.json`——**确定性身份**，必须两遍逐字节一致：
    - `schemaVersion`、`kind:"hapsim-o5-recording"`、`bundle/module/ability`；
-   - `hap`：`path`（fixture 内相对路径）、`sha256`、`size`；
+   - `hap`：`sha256`、`size`。**不存路径**：HAP 源路径是主机局部、易变
+     的信息，写进确定性 manifest 会让同一录制在不同检出/构建目录下产生
+     不同身份；实现把它放在易变的 `record-info.json`（`hapPath`）；
    - 环境身份：emulator 版本字符串、hdc 版本、uitest 版本、签名工具版本、
-     system image `{apiVersion,abi,version,sha256}`、profile 相对路径与 sha；
+     system image `{apiVersion,abi,version,sha256}`、profile 相对路径与 sha。
+     **字段可为 `unknown` 或空**：环境探测失败时 record 不会伪造版本；
+     因此入库 fixture **不能只凭仓库内容独立重建其来源**（见 §6、§9.8）；
    - `recordScript` 相对路径与 sha；
    - `deviceSize`（如 `[1256,2760]`）与 `maskRects`（固定遮罩列表）；
    - `steps[]`：`seq`、`id`、帧路径+sha+w/h/crop+mask、UITree 路径、
@@ -154,7 +158,9 @@ complex 的完整设备帧（约 1256×2760）超出该像素上限，因此**�
     反斜杠、盘符、NUL → fail-closed）。
 - 校验顺序（任一步失败即停，fail-closed）：
   1. `manifest.json` 自身：存在、可解析、受 §5 上限约束、schema 合法；
-  2. 与 `--bundle` 一致；`sha256sums` 若存在则先整体校验；
+  2. 与 `--bundle` 一致；`sha256sums` 若存在则先整体校验（它必须覆盖
+     其列出的每个文件，**包括 `manifest.json` 自身**；尺寸/行数/聚合
+     上限在读取前判定）；
   3. 逐帧：文件存在且**恰好一次**、`sha256` 等于 manifest、尺寸/上限
      合法、按 D1 PNG 剖面可解码（解压输出不得超声明）；
   4. 逐 UITree：原始 JSON 合法且 sha 匹配；canonical 文件 sha 匹配；
@@ -214,8 +220,11 @@ complex 的完整设备帧（约 1256×2760）超出该像素上限，因此**�
   UITree、`input/events.json` 逐字节一致；日志与 `record-info.json` 豁免。
 - **两遍回放**（同 fixture、同参数）：全部产物逐字节一致（回放是纯函数，
   不应有不确定性）。
-- 若两遍录制不一致：以 `record-divergent` 失败并给出**首个不一致资产**的
-  `seq`/路径/两侧 sha，绝不“选一份入库”。
+- **record 不做第二遍录制**：它在写出 fixture 后跑一次**主机回放自检**
+  （`record-selfcheck-failed`，exit 1），能发现“写出的东西自己都回放
+  不了”，但发现不了“两遍录制不一致”。两遍一致性由仓库外的
+  `repro.sh` 人工比较（`cmp`/`diff`；见证据目录），绝不“选一份入库”；
+  它不是 record 的内置能力。
 
 ### 3.4 已知不可复现风险与对策
 
@@ -274,7 +283,7 @@ HAPSIM-REPLAY-DONE steps=2 frames=2 out= report_sha256=<hex>
 HAPSIM-REPLAY-FAIL reason=<token> detail=<sanitized>
 ```
 
-失败 reason（全部为新增提案，需补 DESIGN §7.13/§19 表）：
+失败 reason（已接入 DESIGN §7.13/§19 表；下表为现状）：
 
 | 侧 | reason | 含义 |
 |---|---|---|
@@ -282,13 +291,15 @@ HAPSIM-REPLAY-FAIL reason=<token> detail=<sanitized>
 | record | `install-failed` / `launch-failed` / `collect-failed` / `evidence-dir-invalid` / `config` | 沿用 §19 |
 | record | `record-out-exists` | 输出目录已存在（不覆盖） |
 | record | `record-unstable` | 稳定窗口内 UITree 不收敛 |
-| record | `record-divergent` | 两遍录制首个不一致资产 |
-| record | `record-too-many-steps` / `record-frame-too-large` | 触及 §5 上限 |
+| record | `record-selfcheck-failed` | 录制后主机回放自检失败（不做第二遍录制） |
+| record | `record-frame-too-large` | 帧无法压进 D1 上限 |
 | record | `record-app-not-allowed` | 不在允许录制的 app 白名单 |
 | replay | `manifest-missing` / `manifest-invalid` | 缺失 / JSON/schema/上限失败 |
 | replay | `bundle-mismatch` | `--bundle` 与 manifest 不符 |
 | replay | `asset-missing` / `asset-extra` | 缺失 / 多出未被引用资产 |
 | replay | `asset-unsafe-path` | 绝对/`..`/符号链接/反斜杠/盘符/NUL |
+| replay | `asset-sha-mismatch` / `sha256sums-invalid` | `SHA256SUMS` 摘要不符（含 manifest 自身）/ 清单非法 |
+| replay | `sha256sums-too-large` / `asset-too-large` | 清单超限 / 未声明资产超限；读前拒 |
 | replay | `frame-sha-mismatch` / `uitree-sha-mismatch` / `canon-mismatch` | 校验失败 |
 | replay | `frame-order` | 重复/跳号/乱序 |
 | replay | `frame-size-invalid` / `frame-decode-failed` | 尺寸超限 / PNG 解码失败或超声明 |
@@ -302,9 +313,12 @@ hostile 路径/详情不得注入空格或第二行。
 | 码 | 语义 |
 |---:|---|
 | 0 | 成功（record 完整写出并自校验；replay 全部校验通过） |
-| 1 | **校验/一致性失败**：sha/顺序/终态不一致（内容问题，输入本身可信）；录制两遍不一致也是 1 |
+| 1 | **校验/一致性失败**：sha/顺序/终态不一致（内容问题，输入本身可信）；record 的录制后回放自检失败、设备采集失败也是 1 |
 | 2 | **用法与不可信输入/配置/环境**：坏 manifest、schema/上限、逃逸路径、bundle 不符、输出已存在、参数错误；record 的配置/环境类失败（缺 hdc/emulator/uitest 等）也归 2 |
-| 124 | `--timeout` 到期（record 沿用现有超时语义） |
+
+**record/replay 不使用 124**：record 的 `--timeout` 是**逐条设备命令**的
+超时（不是整体 deadline），超时按现有分类归 1 或 2；replay 是纯主机
+材料化，没有超时退出码。
 
 > **exit 3 不复用（PM 2026-12-24 裁决）**：退出码 3 在引擎契约里专指
 > 「ArkTS 运行时初始化失败（panda::JSNApi）」（§7.13），record/replay
@@ -364,6 +378,13 @@ stored-deflate 剖面（8-bit RGBA、filter=None、仅 IHDR/IDAT/IEND），
 
 ## 5. 安全（录制产物一律按不可信输入）
 
+**信任模型（2026-12-24 收口）**：replay 证明的是 **fixture 自洽 + 主机
+材料化确定性**，不是**来源真实性**。manifest 既是唯一输入又是完整性
+锚点，`SHA256SUMS` 可选；今天没有录制侧签名，也没有 `--expect-manifest-sha256`
+这类外部锚（本批不实现）。因此“fixture 能重放出同样的字节”不等于
+“这些字节来自某台真机上的某次运行”；来源证明需要仓库外的外部锚
+（两遍录制的 `repro.sh` 记录、镜像/版本钉住、HAP sha 对照）。
+
 回放与任何消费 fixture 的路径都必须：
 
 - **只当数据**：PNG 只按图像数据解析，UITree/输入/日志只按文本/JSON
@@ -386,6 +407,9 @@ stored-deflate 剖面（8-bit RGBA、filter=None、仅 IHDR/IDAT/IEND），
 | canonical 文本 | ≤ 1 MiB/步 | 与原始同量级 |
 | 输入事件 | ≤ 4096 条；单字段走 JSON 串上限 | 与步骤数同量级 |
 | 日志 | ≤ 4 MiB/步、≤ 20000 行；触顶写标记并记 `truncated` | 显式截断，不静默丢 |
+| `SHA256SUMS` 自身 | ≤ 1 MiB、≤ 4096 行；超限 `sha256sums-too-large` | 新增；**读前**按文件大小判定 |
+| `SHA256SUMS` 列出的单资产 | manifest 声明的资产用各自上限；未声明资产 ≤ 16 MiB（`asset-too-large`） | 新增；**读前**按 stat 判定 |
+| `SHA256SUMS` 聚合 | 所列资产合计 ≤ 64 MiB（`sha256sums-too-large`） | 新增；两遍遍历，先定尺寸再流式摘要 |
 | 总解码预算 | ≤ 256 MiB（防多帧叠加） | 新增，按实际 fixture 复核 |
 
 - **失败即停**：任何一项超限/不合法都进入 §4.3 的 2（不可信输入），
@@ -399,9 +423,13 @@ stored-deflate 剖面（8-bit RGBA、filter=None、仅 IHDR/IDAT/IEND），
 - **只录自家 app 与开源样本**：首期只允许 `tools/apps/*`（先 `complex`），
   由白名单 `record-app-not-allowed` 强制；第三方 HAP 不录，除非是
   明确开源且 manifest 记录来源与许可证。
-- **manifest 记全环境**：emulator/hdc/command-line-tools/hvigor/node、
-  system image `{apiVersion,abi,version,sha256}`、HAP sha、profile sha、
-  录制脚本 sha；两遍一致因此可复算。
+- **manifest 记录环境身份，但可为 unknown**：emulator/hdc/uitest/签名工具
+  版本、system image `{apiVersion,abi,version,sha256}`、HAP sha、profile
+  sha、录制脚本 sha 都会记录；探测失败时字段是 `unknown`/空，record 不
+  伪造。因此“两遍一致”只证明**同一环境内的**确定性，**不等于**可以从
+  仓库独立重建来源；来源需要外部锚（真机两遍录制记录、镜像版本钉住、
+  HAP sha 对照）。HAP 源路径只进 `record-info.json`（易变），不入
+  manifest。
 - **大文件不入库**：帧序列（尤其完整设备帧或长序列）只入 `sha256` 与
   **生成脚本**（`record` + 复现命令），不入 Git。仓库只保留**小型
   fixture**（竖切的最短链）与复现命令；上限见第 9 节问题 4。
@@ -424,10 +452,17 @@ stored-deflate 剖面（8-bit RGBA、filter=None、仅 IHDR/IDAT/IEND），
    - 删除一帧 → `asset-missing`，exit 2；
    - `frames/` 放一个未被引用文件 → `asset-extra`，exit 2；
    - 重复/跳号 `seq` → `frame-order`，exit 2；
-   - 资产路径写 `../x`/绝对路径/符号链接 → `asset-unsafe-path`，exit 2；
+   - 资产路径写 `../x`/绝对路径/符号链接/反斜杠/盘符/NUL →
+     `asset-unsafe-path`，exit 2（每个分支用 `failureDetail` 子串钉住）；
    - manifest 超 JSON 上限/坏 schema → `manifest-invalid`，exit 2；
-   - PNG 超尺寸/超 2 MiB/IDAT 超声明 → `frame-size-invalid`/
+   - 改 manifest 字段（含 `module`/`environment` 这类不被消费的字段）而
+     不同步 `SHA256SUMS` → `asset-sha-mismatch`，exit 1；
+   - `SHA256SUMS` 超 1 MiB/超 64 MiB 聚合、根目录大文件 →
+     `sha256sums-too-large`/`asset-too-large`，exit 2（读取前即拒）；
+   - 悬空 `steps[].inputs` → `input-invalid`，exit 2；
+   - PNG 超尺寸/超 2 MiB/超 2M 像素/IDAT 超声明 → `frame-size-invalid`/
      `frame-decode-failed`，exit 2；
+   - 两帧相同（sha 或像素）→ 正例直接红；
    - `--bundle` 与 manifest 不符 → `bundle-mismatch`，exit 2；
    - 已有 `--out` 且无 `--force` → `out-exists`，exit 2。
 3. 上述负例均断言**不产生半成品输出**（all-or-nothing）与退出码，风格
@@ -436,10 +471,11 @@ stored-deflate 剖面（8-bit RGBA、filter=None、仅 IHDR/IDAT/IEND），
 
 ### 7.2 不能做硬门禁（与原因）
 
-- **录制本身**需要真 ACE（模拟器 + `/dev/kvm` + 窗口/llvmpipe），与
-  `p5d3e-real.sh` 同类：只做**软门禁**——前置缺失时
-  `HAPSIM-RECORD-SKIPPED reason=…` + exit 2，`HAPSIM_ALLOW_RECORD_SKIP=1`
-  才 exit 0，且**都不打印成功标记**（skip 不是 pass）。
+- **录制本身**需要真 ACE（模拟器 + `/dev/kvm` + 窗口/llvmpipe）。**record
+  没有自动门禁**，也不接 `run-all`：唯一入口是人工/证据脚本
+  `tools/apps/complex/evidence-o5/repro.sh`。该脚本缺前置时打印
+  `HAPSIM-RECORD-SKIPPED reason=…` 与缺失项并以 exit 2 结束，**不打印
+  成功标记**；`--replay-only` 分支不需要设备，只复算入库 fixture。
 - **跨环境像素一致**不能门禁：不同 GPU/驱动/镜像会变像素；只要求同环境
   两遍一致，跨环境由文档钉版本并要求重录。
 - **日志逐字节一致**不能门禁：`hilog -x` 是环快照，含上一轮残留。
@@ -500,9 +536,16 @@ docs/P7-SUMMARY.md（或并入 P6）        竖切结果（执行时新建）
 验收命令（竖切）：
 
 ```bash
-# 录两遍（需要真模拟器，人工）
-tools/apps/complex/record_o5.sh --out /tmp/o5/run1
-tools/apps/complex/record_o5.sh --out /tmp/o5/run2
+# 录两遍（需要真模拟器，人工；真实入口是 hapsim record --via-emulator，
+# 或封装好的 tools/apps/complex/evidence-o5/repro.sh）
+hapsim record --via-emulator --out /tmp/o5/run1 \
+  --hap tools/apps/complex/dist/entry-default-signed.hap \
+  --bundle com.hapsim.p6complex --hdc /opt/command-line-tools/sdk/default/openharmony/toolchains/hdc \
+  --hilog-tag HAPSIM_P6 --profile config/profiles/phone.json
+hapsim record --via-emulator --out /tmp/o5/run2 \
+  --hap tools/apps/complex/dist/entry-default-signed.hap \
+  --bundle com.hapsim.p6complex --hdc /opt/command-line-tools/sdk/default/openharmony/toolchains/hdc \
+  --hilog-tag HAPSIM_P6 --profile config/profiles/phone.json
 
 # 主机回放两遍（不需要模拟器）
 hapsim replay --bundle com.hapsim.p6complex --manifest /tmp/o5/run1/manifest.json --out /tmp/o5/out1
@@ -550,8 +593,9 @@ tests/integration/run-all.sh           # p7a-replay 在列
 8. **日志是否参与入库**：推荐**入库但标注为环快照、可不逐字节一致**，
    并对每步设 4 MiB/20000 行上限 + 显式截断标记。理由：日志是重要证据，
    但不适合做确定性断言。
-9. **两遍录制不一致时的处置**：推荐**失败（`record-divergent`），不自动
-   选一份**。理由：自动选会把不确定性藏进入库 fixture。
+9. **两遍录制不一致时的处置**：**已裁决（PM 2026-12-24）**：record 不
+   做第二遍录制，只做录制后回放自检（`record-selfcheck-failed`）；两遍
+   一致性由仓库外 `repro.sh` 人工比较，不一致就不入库，绝不自动选一份。
 10. **是否把录制脚本 sha 写进 manifest**：推荐**写**（脚本可重建
     fixture），但脚本本身入库；这也让“重录得到同一 manifest”可复核。
 
@@ -570,4 +614,6 @@ tests/integration/run-all.sh           # p7a-replay 在列
 - **`--via-emulator` additive 演进**：现有 JSON 字段、`HAPSIM-EMU-*`
   事件、退出码、证据目录语义不变；record/replay 是新增子命令与新
   `HAPSIM-RECORD-*`/`HAPSIM-REPLAY-*` 事件，不重命名、不改旧字段。
-- 本阶段**不写实现、不新增 CLI、不改门禁**；第 4、8 节均为待确认提案。
+- **现状（2026-12-24）**：本设计已实现——`hapsim record --via-emulator`/
+  `replay` 已接入，`p7a-replay.sh` 已是 `run-all.sh` 的硬门禁；第 4、8 节
+  的契约以本文件与 `DESIGN.md` §19 的现状为准，不再是“待确认提案”。

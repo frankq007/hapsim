@@ -355,7 +355,7 @@ Step 2，入口见 Step 6）：
 - **限额不可绕过**：`超上限声明`（元数据 1 MiB、总量 64 MiB）与
   “4 MiB 中央目录附近”（声明 `cd_size` 超限 + 既有 `big-cd-lie` 实际
   遍历超限）都断言既有类型化 token。
-- **规模与时间**：107 例（7 baseline + 25 known-bad + 75 变异），fuzz 体
+- **规模与时间**：108 例（7 baseline + 25 known-bad + 76 变异），fuzz 体
   ≤60s 硬预算（`timeout`，实测 ~0.3s）；`run-all.sh` 在 P4 之后接入。
   同一提交两次运行用例输出逐字节一致（仅 wrapper 的 `elapsed=` 行）。
   变异抽查：去掉符号链接拒绝、去掉 `validate_name` 白名单，各自使对应
@@ -2356,8 +2356,9 @@ HAPSIM-RUN exit status= instance= conf= runtime= appStarted= bootstrapOnly= [rea
 | 124 | `--timeout` 到期 |
 
 > O5 `record`/`replay` 是 CLI 子命令、不是 engine 路径：退出码见 §19
-> 「O5 录制/回放」的 0/1/2/124，**exit 3 不复用**，上表的 3 仍专指
-> ArkTS 运行时初始化失败。
+> 「O5 录制/回放」的 0/1/2，**exit 3 不复用**（上表的 3 仍专指 ArkTS
+> 运行时初始化失败），**record/replay 也不使用 124**：record 的
+> `--timeout` 是**逐条设备命令**的超时，超时按现有分类归 1 或 2。
 
 **终态状态（P1–P3 已实现）**：CLI 建一根私有管道并把写端作为 fd 3 交给
 engine；engine 在**每条退出路径**（含 `hapsim_die`）向 fd 3 写且只写一行：
@@ -4275,10 +4276,21 @@ hapsim replay --bundle <name> --manifest <file> [--out <dir>]
   `frames/<seq4>-<step>.<ext>`），但不链接 engine；现有
   `png_sample.py`/`sha256sum`/`cmp`/D1 证据检查与视觉检查可直接使用。
 - 校验顺序 fail-closed：manifest 自身（JSON/schema/上限）→ `--bundle`
-  绑定 → `SHA256SUMS`（若存在）→ 逐帧 sha/尺寸/D1 PNG 剖面（解压长度
-  不得超声明）→ 原始 UITree 与 canonical（现算再比对）→ `seq` 连续唯一
-  → 输入 → 终态 → 多余文件。输出先写临时目录，全部通过后原子 rename，
-  失败不留半成品。
+  绑定 → `SHA256SUMS`（若存在；**必须覆盖它列出的每个文件，包括
+  `manifest.json` 自身**）→ 逐帧 sha/尺寸/D1 PNG 剖面（解压长度不得
+  超声明）→ 原始 UITree 与 canonical（现算再比对）→ `seq` 连续唯一
+  → 输入（事件与 `steps[].inputs` **双向**一一对应）→ 终态 → 多余文件。
+  输出先写临时目录，全部通过后原子 rename，失败不留半成品。
+- 读取上限先于读取：`SHA256SUMS` ≤1 MiB/≤4096 行、所列单资产按种类
+  上限（未声明资产 ≤16 MiB）、所列资产合计 ≤64 MiB，全部按 stat 判定
+  后才开始 64 KiB 分块流式摘要；帧的 2 MiB 判定同样在任何整文件读取前。
+- **信任模型**：manifest 既是唯一输入又是完整性锚点，`SHA256SUMS` 可选；
+  replay 证明 fixture 自洽 + 主机材料化确定性，**不证明来源**。环境身份
+  可为 `unknown`/空，入库 fixture 不能仅凭仓库独立重建来源；来源证明需
+  外部锚（真机两遍录制记录、镜像/版本钉住，或未来 `--expect-manifest-sha256`，
+  本批不实现）。已知限制：record 的 all-or-nothing 是 Drop 级（崩溃/
+  SIGKILL 会留半棵证据树）；replay `--force` 先删旧输出再 rename
+  （rename 失败时旧输出已丢），二者都未在本批改为崩溃级/三步式。
 
 事件（stderr）：
 
@@ -4304,14 +4316,16 @@ HAPSIM-REPLAY-FAIL reason=<token> detail=<sanitized>
 | record | `hdc-missing` / `emulator-not-running` / `device-ambiguous` / `install-failed` / `launch-failed` / `collect-failed` / `evidence-dir-invalid` / `config` | 沿用 §19 |
 | record | `record-out-exists` | 输出目录已存在（不覆盖） |
 | record | `record-unstable` | 稳定窗口内 UITree 不收敛 |
-| record | `record-divergent` | 两遍录制首个不一致资产 |
-| record | `record-too-many-steps` / `record-frame-too-large` | 触及步数/帧上限 |
+| record | `record-selfcheck-failed` | 录制后主机回放自检失败（record 不跑第二遍；两遍录制一致性由仓库外 `repro.sh` 人工比较） |
+| record | `record-frame-too-large` | 帧无法压进 D1 上限 |
 | record | `record-app-not-allowed` | 不在允许录制的 app 白名单 |
 | replay | `manifest-missing` / `manifest-invalid` | 缺失 / JSON、schema 或上限失败 |
 | replay | `bundle-mismatch` | `--bundle` 与 manifest 不符 |
 | replay | `asset-missing` / `asset-extra` | 缺失 / 多出未被引用资产 |
 | replay | `asset-unsafe-path` | 绝对路径、`..`、符号链接、反斜杠、盘符、NUL |
-| replay | `asset-sha-mismatch` / `sha256sums-invalid` | `SHA256SUMS` 摘要不符 / 清单非法 |
+| replay | `asset-sha-mismatch` / `sha256sums-invalid` | `SHA256SUMS` 摘要不符（含 manifest 自身未覆盖）/ 清单非法 |
+| replay | `sha256sums-too-large` | `SHA256SUMS` 超 1 MiB/4096 行，或所列资产合计超聚合上限；读取前即拒 |
+| replay | `asset-too-large` | `SHA256SUMS` 列出的未声明资产超单资产上限；读取前即拒 |
 | replay | `frame-sha-mismatch` / `uitree-sha-mismatch` / `canon-mismatch` | 内容校验失败 |
 | replay | `frame-order` | 重复/跳号/乱序 |
 | replay | `frame-size-invalid` / `frame-decode-failed` | 尺寸超限 / PNG 解码失败或超声明 |
@@ -4319,9 +4333,10 @@ HAPSIM-REPLAY-FAIL reason=<token> detail=<sanitized>
 | replay | `final-state-mismatch` | 末步 canonical/帧 sha 与 `finalState` 不符 |
 | replay | `out-exists` / `write-failed` | 输出已存在（无 `--force`）/ 写失败 |
 
-退出码：0 成功；1 内容校验/一致性失败（sha 或终态不一致，含两遍录制
-不一致）；2 用法与不可信输入/配置/环境（坏 manifest、schema/上限、
+退出码：0 成功；1 内容校验/一致性失败（sha 或终态不一致，含录制后回放
+自检失败）；2 用法与不可信输入/配置/环境（坏 manifest、schema/上限、
 重复/跳号 `seq`、逃逸路径、bundle 不符、输出已存在，以及 record 的缺
-hdc/emulator/uitest 等）；124 record 超时。**exit 3 不复用**：3 在 §7.13
-专指 ArkTS 运行时初始化失败（panda::JSNApi），record/replay 一律不以 3
-退出。
+hdc/emulator/uitest 等，设备采集失败归 1）。**record/replay 不使用
+124**：record 的 `--timeout` 是逐条设备命令的超时，按现有分类归 1/2。
+**exit 3 不复用**：3 在 §7.13 专指 ArkTS 运行时初始化失败（panda::JSNApi），
+record/replay 一律不以 3 退出。

@@ -17,7 +17,15 @@
 - 结果：两遍 `record` 的 manifest/帧/canonical/`input/events.json`
   逐字节一致；模拟器**停止后**两遍 `replay` 输出逐字节一致，且输出
   PNG 与录制帧逐字节相同。canonical 断言 `P6-COUNT: 0` → `P6-COUNT: 1`。
-  完整 sha 与 `cmp` 结论见 [comparison.txt](comparison.txt)。
+  完整 sha 与 `cmp` 结论见 [comparison.txt](comparison.txt)（每个比较
+  对象列两侧 sha 与 `cmp` rc）。
+- **环境身份的口径**：manifest 的 `environment.emulator/uitest/signTool`
+  与 `systemImage.sha256` 可以是 `unknown`/空（record 探测失败时不伪造
+  版本），所以入库 fixture **不能仅凭仓库内容独立重建来源**；`replay`
+  证明的是 fixture 自洽 + 材料化确定性，不是来源真实性。上面的
+  Emulator/hdc 版本只是本次证据说明，不进 fixture。两遍一致也只证明
+  同一环境内的确定性；来源由本文件的人工两遍录制记录与镜像/版本钉住
+  支撑。
 
 首次实跑暴露的两个确定性边界（已修，见
 [docs/P7-A-O5-DESIGN.md](../../../docs/P7-A-O5-DESIGN.md) §1.2/§1.4）：
@@ -34,12 +42,19 @@
 command-line-tools、已部署的 phone7 实例。
 
 ```bash
+# 只复算入库 fixture（不需要设备）：两遍 replay + 逐字节比较
+tools/apps/complex/evidence-o5/repro.sh --replay-only /tmp/hapsim-o5-replay
+
+# 完整两遍录制 + 两遍回放（需要设备）
 # 默认 O4_DEPLOYED_ROOT=/tmp/o4m/deployed；输出目录默认 /tmp/hapsim-o5-evidence
 tools/apps/complex/evidence-o5/repro.sh
 ```
 
-脚本会：起模拟器 → 按 guest UDID 重新构建/签名 → 连录两遍 → **停模拟器**
-→ 主机回放两遍 → `cmp`/`diff` 比较 → 写 `comparison.txt` → 停模拟器。
+完整分支会：起模拟器 → 按 guest UDID 重新构建/签名 → 连录两遍 →
+**停模拟器** → 主机回放两遍 → `cmp`/`diff` 比较 → 写 `comparison.txt`
+→ 停模拟器。缺设备/hdc/显示等前置时打印 `HAPSIM-RECORD-SKIPPED
+reason=…` 与缺失项并 **exit 2**，不伪装成功。record 本身没有自动门禁，
+也不接 `run-all`。
 
 单独手工跑：
 
