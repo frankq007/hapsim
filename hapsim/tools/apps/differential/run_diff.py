@@ -605,6 +605,9 @@ class Runner:
         versions.append("guest_udid=" + self.udid)
         versions.append("collected_at=" + now())
         self.device_versions = versions
+        with open(os.path.join(self.out, "device-versions.txt"), "w",
+                  encoding="utf-8") as handle:
+            handle.write("\n".join(versions) + "\n")
 
     def sample_dir(self, sample_id):
         directory = os.path.join(self.out, "samples", sample_id)
@@ -832,6 +835,10 @@ class Runner:
 
     def persist(self):
         """Write the reports after every sample so a kill cannot lose the run."""
+        with open(os.path.join(self.out, "hapsim.log"), "w", encoding="utf-8") as handle:
+            handle.write("\n".join(self.hapsim_log) + ("\n" if self.hapsim_log else ""))
+        with open(os.path.join(self.out, "device.log"), "w", encoding="utf-8") as handle:
+            handle.write("\n".join(self.device_log) + ("\n" if self.device_log else ""))
         write_reports(self.out, self.rows, self.args, self.started,
                       self.device_versions, self.restarts, self.fatal)
         hash_evidence(self.out, self.rows)
