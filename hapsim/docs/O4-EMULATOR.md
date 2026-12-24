@@ -315,11 +315,16 @@ best-effort `aa force-stop`：`install -r` 可能仍在拆除旧进程，紧接�
 
 ### 7.4 stdout / stderr / 退出码
 
-- **stdout 恒为一个 JSON 文档**（无论是否 `--json`），至少含：
-  `schemaVersion: 1`、`viaEmulator: true`、`bundle`、`module`、`ability`、
-  `hap`（绝对路径）、`hapSha256`、`device`、`evidenceDir`、
+- **`run_emulator` 接管后，stdout 恒为一个 JSON 文档**（无论是否 `--json`），
+  至少含：`schemaVersion: 1`、`viaEmulator: true`、`bundle`、`module`、
+  `ability`、`hap`（绝对路径）、`hapSha256`、`device`、`evidenceDir`、
   `evidence`（每文件绝对路径 + sha256）、`hilogLines`、`appStarted`、
   `exitCode`；失败时另有 `failureReason` 与 `failureDetail`。
+- **接管前的失败不进入上一条契约**：flag 组合/解析、HAP 预检、profile 解析
+  等发生在 `run_emulator` 之前的错误沿用既有 CLI 错误契约——带 `--json` 时
+  stdout 是既有 error 文档（`{"error":…,"schemaVersion":1}`，**没有**
+  `viaEmulator` 键），不带 `--json` 时 stdout 为 0 字节；调用方不能假设
+  exit 2 时 stdout 一定有 JSON。
 - **所有 `HAPSIM-EMU-*` 事件走 stderr**。这与非 `--json` 的 engine 事件
   流（走 stdout）不同：模拟器模式选择“stdout 纯净”，因为它的结果本身
   就是给 agent 的单个文档。
@@ -359,6 +364,9 @@ best-effort `aa force-stop`：`install -r` 可能仍在拆除旧进程，紧接�
 - 采集是 **all-or-nothing**：任一步失败会删除本次已创建的文件，失败文档
   `evidence: {}`；证据目录本身保留（可能为空）。已有的同名文件在安装前
   就被拒绝（`evidence-dir-invalid`），不覆盖。
+- `evidence-dir-invalid` 在解析/校验证据目录时失败，此时失败文档的
+  `evidenceDir` 是空串（`""`）；调用方不得据此拼接路径。进入采证之后的
+  失败则保留已解析的绝对路径。
 - 事件值消毒与 engine 相同（见 DESIGN §7.13 / §19）：控制字符去掉、
   安全集外替换 `_`、截到 64 UTF-16 code unit；hostile device id/detail
   不能注入空格、第二行或 `appStarted=`。

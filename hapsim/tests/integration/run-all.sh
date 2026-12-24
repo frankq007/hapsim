@@ -120,6 +120,16 @@ p5d3e_real_apply() {
 # Drill both branches deterministically with HAPSIM_EMU_FORCE_MISSING=1, so
 # the skip assertion never depends on what this machine has and no emulator
 # is booted.
+#
+# The forced skip must be rc=2 even when the caller exported
+# HAPSIM_ALLOW_EMU_SKIP=1 (the documented CI/no-emulator usage): the drill
+# owns its own ALLOW decision and must never inherit the caller's.  A shell
+# function cannot be handed to `env -u`, so the helper unsets it in its own
+# subshell; the exported-caller case below locks that unset.
+p5d3e_forced_apply() {
+    ( unset HAPSIM_ALLOW_EMU_SKIP; HAPSIM_EMU_FORCE_MISSING=1 p5d3e_real_apply )
+}
+
 p5d3e_real_drill() {
     local err rc
     err=$(mktemp "${TMPDIR:-/tmp}/hapsim-emu-drill.XXXXXX")
@@ -135,7 +145,7 @@ p5d3e_real_drill() {
         exit 1
     fi
     set +e
-    ( HAPSIM_EMU_FORCE_MISSING=1 p5d3e_real_apply ) >/dev/null 2>"$err"
+    p5d3e_forced_apply >/dev/null 2>"$err"
     rc=$?
     set -e
     if [ "$rc" -ne 2 ]; then
@@ -144,6 +154,18 @@ p5d3e_real_drill() {
         echo "run-all: forced emulator skip expected rc=2, got rc=$rc" >&2
         exit 1
     fi
+    # A caller with ALLOW=1 exported must not turn the forced drill green.
+    set +e
+    ( export HAPSIM_ALLOW_EMU_SKIP=1; p5d3e_forced_apply ) >/dev/null 2>"$err"
+    rc=$?
+    set -e
+    if [ "$rc" -ne 2 ]; then
+        sed -n '1,20p' "$err" >&2
+        rm -f "$err"
+        echo "run-all: forced emulator skip must ignore the caller's ALLOW=1, got rc=$rc" >&2
+        exit 1
+    fi
+    # The real consumer still honours an explicit ALLOW=1.
     set +e
     ( HAPSIM_EMU_FORCE_MISSING=1 HAPSIM_ALLOW_EMU_SKIP=1 p5d3e_real_apply ) >/dev/null 2>"$err"
     rc=$?

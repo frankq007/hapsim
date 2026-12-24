@@ -1154,11 +1154,14 @@ hapsim run com.hapsim.o4demo \
 | `--evidence-dir DIR` | `<instance>/evidence` | 证据目录；规范化后必须留在实例根内 |
 | `--hdc PATH` | `$HAPSIM_HDC` → SDK 路径 → `PATH` | hdc 覆盖（仅在 `--via-emulator` 下可用） |
 
-stdout **恒为一个 JSON 文档**（`schemaVersion: 1`、`viaEmulator: true`、
-`hapSha256`、`evidence` 的路径+sha256、`appStarted`、`exitCode`、失败时
-`failureReason`），全部 `HAPSIM-EMU-START/INSTALL/LAUNCH/COLLECT/FAIL`
-事件走 stderr；退出码 0 成功、1 设备/安装/启动/采集失败、2 配置/环境
-（`hdc-missing`、`evidence-dir-invalid`、`config`）。证据文件 0600、
+**进入模拟器路径后** stdout 恒为一个 JSON 文档（`schemaVersion: 1`、
+`viaEmulator: true`、`hapSha256`、`evidence` 的路径+sha256、`appStarted`、
+`exitCode`、失败时 `failureReason`/`failureDetail`），全部
+`HAPSIM-EMU-START/INSTALL/LAUNCH/COLLECT/FAIL` 事件走 stderr；退出码 0 成功、
+1 设备/安装/启动/采集失败、2 配置/环境（`hdc-missing`、
+`evidence-dir-invalid`、`config`）。接管前的用法/预检/profile 失败沿用既有
+错误契约：仅 `--json` 时 stdout 是既有 error 文档（无 `viaEmulator` 键），
+否则 stdout 为空，调用方不能假设 exit 2 一定有 JSON。证据文件 0600、
 目录 0700、`O_EXCL|O_NOFOLLOW`，采集失败不留任何 claimed-good 文件；
 事件值使用与 engine 相同的消毒规则。完整契约与限制见
 [docs/O4-EMULATOR.md](docs/O4-EMULATOR.md) §7 与 [DESIGN.md](DESIGN.md) §19。

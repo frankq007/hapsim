@@ -57,7 +57,11 @@ golden="$root/tests/integration/golden"
 [ -d "$golden" ] || fail "missing $golden"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/hapsim-p5d3e.XXXXXX")
-golden_root=/tmp/hapsim-p5d3e-golden
+# Unique per run, so two concurrent gates never delete each other's data and
+# TMPDIR is honoured.  The golden snapshots embed the historical literal path;
+# check_golden rewrites the actual prefix back to it before comparing.
+golden_root=$(mktemp -d "${TMPDIR:-/tmp}/hapsim-p5d3e-golden.XXXXXX")
+golden_literal=/tmp/hapsim-p5d3e-golden
 cleanup() {
     rm -rf "$tmp"
     rm -rf "$golden_root"
@@ -229,6 +233,9 @@ expect_reason() {
     [ "$rc" -eq "$want_rc" ] || fail "expected exit $want_rc, got $rc ($(cat "$tmp/err.log"))"
     [ "$(json_get "$tmp/out.json" failureReason)" = "$want_reason" ] \
         || fail "expected failureReason=$want_reason, got $(cat "$tmp/out.json")"
+    detail=$(json_get "$tmp/out.json" failureDetail 2>/dev/null || true)
+    [ -n "$detail" ] && [ "$detail" != null ] \
+        || fail "failure document has no non-empty failureDetail"
     [ "$(json_get "$tmp/out.json" appStarted)" = false ] \
         || fail "a failed run claimed appStarted=true"
     [ "$(json_get "$tmp/out.json" evidence)" = "{}" ] \
@@ -273,6 +280,7 @@ run_emu ok "$tmp/targets-one" "$data"
 [ "$(json_get "$tmp/out.json" hapSha256)" = "$(sha256sum "$hap" | cut -d' ' -f1)" ] \
     || fail "hapSha256 is wrong"
 json_lacks "$tmp/out.json" failureReason || fail "a success carried failureReason"
+json_lacks "$tmp/out.json" failureDetail || fail "a success carried failureDetail"
 grep -q 'HAPSIM-EMU' "$tmp/out.json" && fail "stdout contains an event line"
 ordered "$tmp/err.log" \
     'HAPSIM-EMU-START ' \
@@ -327,6 +335,19 @@ grep -qx 'ARG 127.0.0.1:5555' "$tmp/log" && fail "the other target was used"
 data=$(new_data absent)
 run_emu ok "$tmp/targets-two" "$data" --device-id not-connected
 expect_reason device-ambiguous 1
+
+# --device-id is validated by its own charset rule before any HAP read/hdc
+# call; the usage error must name the flag and the path.
+data=$(new_data device-id-token)
+invoke ok "$tmp/targets-one" run com.example.app --hap "$hap" --via-emulator \
+    --hdc "$fake" --data-root "$data" --instance t \
+    --device-id 'evil device;$(id)' \
+    --profile "$root/config/profiles/phone.json"
+[ "$rc" -eq 2 ] || fail "hostile --device-id exited $rc, expected 2"
+grep -q -- '--device-id' "$tmp/err.log" || fail "hostile --device-id error did not name --device-id"
+grep -q -- '--via-emulator' "$tmp/err.log" || fail "hostile --device-id error did not name --via-emulator"
+[ "$(calls_of)" -eq 0 ] || fail "hdc ran for a hostile --device-id"
+[ -s "$tmp/out.json" ] && fail "a hostile --device-id wrote a stdout document"
 
 # A hostile bundle/ability is rejected before any HAP read or hdc call.
 data=$(new_data hostile)
@@ -513,12 +534,16 @@ check_golden() {
     "$cli_bin" "$@" >"$tmp/g.out" 2>"$tmp/g.err"
     grc=$?
     set -e
-    if ! cmp -s "$tmp/g.out" "$golden/$name.stdout"; then
-        diff -u "$golden/$name.stdout" "$tmp/g.out" | head -20 >&2 || true
+    # The snapshots carry the historical literal data-root; rewrite this run's
+    # unique prefix back to it so the comparison is path-independent.
+    sed "s|$golden_root|$golden_literal|g" "$tmp/g.out" >"$tmp/g.out.norm"
+    sed "s|$golden_root|$golden_literal|g" "$tmp/g.err" >"$tmp/g.err.norm"
+    if ! cmp -s "$tmp/g.out.norm" "$golden/$name.stdout"; then
+        diff -u "$golden/$name.stdout" "$tmp/g.out.norm" | head -20 >&2 || true
         fail "$name stdout drifted"
     fi
-    if ! cmp -s "$tmp/g.err" "$golden/$name.stderr"; then
-        diff -u "$golden/$name.stderr" "$tmp/g.err" | head -20 >&2 || true
+    if ! cmp -s "$tmp/g.err.norm" "$golden/$name.stderr"; then
+        diff -u "$golden/$name.stderr" "$tmp/g.err.norm" | head -20 >&2 || true
         fail "$name stderr drifted"
     fi
     [ "$grc" = "$(cat "$golden/$name.rc")" ] || fail "$name exit $grc drifted"

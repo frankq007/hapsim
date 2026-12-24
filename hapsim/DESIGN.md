@@ -3757,7 +3757,7 @@ engine 字段。
 
 | 项 | 契约 |
 |---|---|
-| stdout | 恒为一个 JSON 文档（`schemaVersion: 1`、`viaEmulator: true`、`bundle/module/ability/hap/hapSha256/device/evidenceDir/evidence/hilogLines/appStarted/exitCode`，失败时另有 `failureReason`）；无论是否 `--json` |
+| stdout | **进入 `run_emulator` 之后**恒为一个 JSON 文档（`schemaVersion: 1`、`viaEmulator: true`、`bundle/module/ability/hap/hapSha256/device/evidenceDir/evidence/hilogLines/appStarted/exitCode`，失败时另有 `failureReason` 与 `failureDetail`），无论是否 `--json`。接管前的用法/解析、HAP 预检、profile 失败沿用既有 CLI 错误契约：`--json` 时 stdout 是既有 error 文档（无 `viaEmulator` 键），无 `--json` 时 stdout 为空；调用方不能假设 exit 2 时 stdout 一定是 JSON |
 | stderr | `HAPSIM-EMU-START/INSTALL/LAUNCH/COLLECT`，失败时单个 `HAPSIM-EMU-FAIL reason=<token> detail=<sanitized>`；不打印伪造的 `HAPSIM-RUN exit` |
 | reason | `hdc-missing` `emulator-not-running` `device-ambiguous` `install-failed` `launch-failed` `collect-failed` `evidence-dir-invalid` `config` |
 | exit | 0 成功；1 设备/安装/启动/采集失败；2 配置/环境（非法组合、hdc 缺失、evidence 目录非法） |
