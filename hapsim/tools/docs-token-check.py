@@ -137,11 +137,13 @@ def design_mentions_token(design: str, token: str) -> bool:
 
 
 def design_event_tokens(design: str) -> set[str]:
-    """Event tokens, expanding the `FOO-BAR/BAZ` shorthand used in prose."""
+    """Event tokens, expanding the `FOO-BAR/BAZ/QUX` shorthand used in prose."""
     tokens = set(EVENT_RE.findall(design))
-    for head, tail in re.findall(r"(HAPSIM-[A-Z0-9-]+)/([A-Z0-9-]+)", design):
-        tokens.add(head)
-        tokens.add(head.rsplit("-", 1)[0] + "-" + tail)
+    for group in re.findall(r"HAPSIM-[A-Z0-9-]+(?:/[A-Z0-9-]+)+", design):
+        parts = group.split("/")
+        head = parts[0]
+        prefixes = [head.rsplit("-", 1)[0] + "-" + part for part in parts[1:]]
+        tokens.update([head] + prefixes)
     return tokens
 
 
