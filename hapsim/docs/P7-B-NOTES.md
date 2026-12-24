@@ -116,8 +116,11 @@ Column/Text** 的极简页面（真 ACE 侧 `entry/src/main/ets/pages/Fidelity.e
 manifest/报告中。**没有**为对齐而裁剪 D1 或伪造状态栏。
 
 Fidelity 页的 5 个 `Text` 都带 `fid_*` inspector id（`D1` 侧不参与
-canonical，`fidelity/page.js` 不变），所以录制侧 canonical 非空、稳定窗口
-会真正等待布局而不是首轮即收敛。`repro.sh --fidelity` 另断言
+canonical，`fidelity/page.js` 不变），所以录制侧 canonical 非空、首轮两次
+dump 的比对**从此有判别力**（此前 canon 恒空，任意两棵树都判等）。这不是
+“等待”：`dump_stable_tree` 每轮两次 dump 后立即比对，`treePolls=2` 恰是
+首轮即收敛、零额外等待；且该计数只进不入库的 `record-info.json`，仓库内
+读者无法复核它。`repro.sh --fidelity` 另断言
 `logs/0001-01-initial.hilog.txt` 含 `HAPSIM_P6_FIDELITY_LOADED`，排除
 “两遍一致地拍到 start window”的情况；若重跑只改变 `ace/manifest.json`
 与 HAP sha（canon 由空变非空），而 `report.json` 逐字节不变，就说明帧本身
@@ -175,7 +178,7 @@ ACE Column 默认居中且内容从状态栏下方开始、系统字体 vs 8×8 
 
 `hapsim record --via-emulator --unattended` 一条命令完成：环境探测（必要时
 `tools/emulator/start.sh` 起模拟器）→ 安装 → 按脚本录制/采证 → manifest →
-自检回放 → 按反序卸载本次安装的包 → 一次 `bm dump -n <bundle>` 证明不在
+自检回放 → 按反序卸载本次命令成功安装的前缀 → 一次 `bm dump -n <bundle>` 证明不在
 （写 `emulator/uninstall.json`）→ 仅当本次启动了模拟器时 `stop.sh`。
 
 ```text
@@ -200,17 +203,31 @@ ACE Column 默认居中且内容从状态栏下方开始、系统字体 vs 8×8 
   `uninstall.json` 是额外证据，写入后刷新 `SHA256SUMS` 并再做一次主机回放
   （两次 replay report sha 相同）。
 - **缺环境显式跳过**：无显示 / 无可读 `/dev/kvm` / 缺工具 / 缺实例 /
-  缺 start.sh 时只打印单行
+  缺 start.sh 时只在 stderr 打印单行
   `HAPSIM-O5-SKIPPED reason=<missing-display|missing-kvm|missing-tools|missing-instance|missing-emulator>`
   并 exit 2；仅 `HAPSIM_ALLOW_EMU_SKIP=1` 时 exit 0（与 `p5d3e-real` 同一
-  开关）。两种情况都不打印 `HAPSIM-RECORD-DONE` 或任何 OK 事件。
-- **启动失败**：`start.sh` 退出 5/6/7 等 → `emulator-start-failed`（detail
-  带退出码）exit 2；退出 4（已运行）按成功继续但**不接管停止**。启动的
-  实例在成功或失败后都停（stop 失败只发 `HAPSIM-RECORD-WARN`，不改结果）。
-- **卸载证明**：卸载或 `bm dump` 复查失败 → `uninstall-failed` exit 1；
-  录制已写出时保留并报告路径（“录制已出、清理失败”）。若录制本身失败，
-  既有 all-or-nothing Drop 会删除输出目录，因此没有 `uninstall.json`；卸载
-  仍会执行并打 `HAPSIM-O5-UNINSTALL` 事件，最后以原录制 reason 失败。
+  开关）。stdout 仍输出一份 `hapsim-o5-record` JSON（`skipped=true`、
+  `skipReason`、`exitCode`）。两种情况都不打印 `HAPSIM-RECORD-DONE` 或任何
+  OK 事件，也不创建输出目录。该 2/0 由
+  `tests/integration/p7b-unattended.sh` 看守。
+- **启动失败**：`start.sh` 退出 5/6/7（已拉起后失败：boot 超时/进程早退/
+  已 boot 但 target 数不为 1）→ `emulator-start-failed`（detail 带退出码）
+  exit 2，并先尽力 `stop.sh`（start.sh 自己在 exit 5/7 前也调 stop.sh；
+  Rust 侧再停一次幂等），stop 失败只发 `HAPSIM-RECORD-WARN`；退出 2/3
+  发生在拉起前/时，不 stop；退出 4（已运行）按成功继续但**不接管停止**。
+  启动的实例在成功或失败后都停。
+- **卸载证明**：只卸载本次命令成功执行 `install` 的前缀（`install -r`
+  无法区分预装副本，需干净基线，见 `P6-MULTI-MODULE.md` §6.2）。
+  `bm dump -n <bundle>` 只有探测成功（`ok` 且未超时）**且**命中已登记的
+  not-found 文案（`error: failed to get information…`，按原始合并输出判定，
+  不按 240 字符的 `probeSummary`）才算 `absent=true`；rc≠0、信号终止、超时、
+  空输出、离线/`connect-key` 文案（rc 也为 0）都算失败，`uninstall.json`
+  会记录 `probeRc`（信号终止为 `null`）/`probeVerdict`/`probeSummary`。卸载或复查失败 →
+  `uninstall-failed` exit 1；**录制已写出时（失败清理同样）先落盘
+  `emulator/uninstall.json` 并刷新 `SHA256SUMS`**，再保留输出、报告路径
+  （“录制已出、清理失败”）。若录制本身失败，既有 all-or-nothing Drop 会
+  删除输出目录，因此没有 `uninstall.json`；卸载仍会执行并打
+  `HAPSIM-O5-UNINSTALL` 事件，最后以原录制 reason 失败。
 - **超时**：`--timeout` 仍是逐条设备命令上限；新增 `--max-runtime SEC`
   （默认 900）是整轮上限，超时为 `record-timeout` exit 1（不用 124/3）。
   检查发生在阶段/步骤边界，已在飞行中的 hdc 命令仍由自己的 timeout 约束。

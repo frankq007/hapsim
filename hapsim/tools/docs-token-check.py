@@ -417,6 +417,10 @@ def o5_rust_exits(root: Path) -> tuple[dict[str, set[int]], list[str]]:
     Sources: `O5Error::new(<const|literal>, ..., N)`, the local `invalid()`
     (always 2) and `mismatch()` (always 1) wrappers, plus `O5Error::invalid`
     and `O5Error::mismatch`.  Walks hapsim-o5 and the record driver.
+
+    Mechanically limited: a bare `let exit = ...` that never becomes an
+    `O5Error` (record_skipped's 2/0 skip pair) is invisible here.  Those rows
+    are guarded by tests/integration/p7b-unattended.sh instead.
     """
     files = sorted(glob.glob(str(root / "crates" / "hapsim-o5" / "src" / "**" / "*.rs"), recursive=True))
     record = root / "crates" / "hapsim-run" / "src" / "o5record.rs"

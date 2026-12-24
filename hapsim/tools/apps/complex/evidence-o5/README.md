@@ -129,6 +129,9 @@ python3 -I tools/o5/compare_frames.py --ace /tmp/o5/fidelity-ace/frames \
 
 ## 4. 事件样本（六步链）
 
+以下是一趟真实录制（run3）的事件样本：坐标按当步 UITree 的 bounds 现算，
+重跑可能差 1 px（DESIGN 的格式示例把同一 swipe 写成 `y2=854`）。
+
 ```text
 HAPSIM-RECORD-INPUT seq=1 kind=click id=p6_item_0 x=628 y=1388 duration_ms=0
 HAPSIM-RECORD-INPUT seq=2 kind=key id=Back duration_ms=0

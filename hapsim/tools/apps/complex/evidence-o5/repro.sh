@@ -277,8 +277,12 @@ fidelity() {
   started=0
 
   # Fidelity.ets carries inspector ids, so its canonical tree is no longer
-  # empty and the stable window actually waits; prove the frame is the loaded
-  # page rather than the start window before comparing pixels.
+  # empty and the first two-dump comparison becomes meaningful (it used to
+  # compare two empty trees).  That is discrimination, not waiting:
+  # treePolls=2 means the first round converged with no extra sleep (the
+  # count itself only lands in the non-committed record-info.json).  Prove the
+  # frame is the loaded page rather than the start window before comparing
+  # pixels.
   grep -q 'HAPSIM_P6_FIDELITY_LOADED' \
     "$WORK/fidelity-ace1/logs/0001-01-initial.hilog.txt" \
     || fail "fidelity recording did not log HAPSIM_P6_FIDELITY_LOADED"

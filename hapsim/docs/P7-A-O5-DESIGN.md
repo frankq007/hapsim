@@ -65,6 +65,9 @@ complex 的完整设备帧（约 1256×2760）超出该像素上限，因此**�
   相等”（canonical 见下）再落盘；上限时间（建议 5 s）内不稳定即以
   `record-unstable` fail-closed，**不记录抖动中的树**。理由：P6-I e2e 已
   证明 UI 刷新与异步（`setTimeout(1000)`）会让相邻 dump 不同。
+  **看守缺口**：`record-unstable` 在仓库内没有自动化单测或门禁，只有这份
+  常驻的稳定窗口逻辑；只有 UITree 在 5 s 内持续抖动时才进得去这条路径。
+  首轮两次 dump 相等即返回，`treePolls=2` 表示零额外等待，不是“等待过”。
 - **canonical**：与 `tools/apps/complex/verify_p6.py --canon` 同一口径：
   每节点一行 `id|type|text`，按文档序，**排除 bounds、状态栏文本与时钟**。
   为把该口径做成通用规则，canonical 只收录 `attributes.id` 非空的节点
