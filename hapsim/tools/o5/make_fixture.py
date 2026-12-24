@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
-"""Generate the tiny synthetic O5 replay fixture under tests/fixtures/o5/.
+"""Generate the tiny synthetic O5 replay fixture under tests/fixtures/o5-synthetic/.
 
 IMPORTANT: this is **not** a recording.  No emulator was used and nothing here
 is evidence of real ACE rendering.  It is a deterministic, hand-built fixture
 that exercises the replay contract (D1 PNG profile, canonical UITree, input
 events, manifest, SHA256SUMS) in the hard gate.  The real two-run capture is
-produced by `hapsim record` on a real emulator; its evidence lives outside git
+produced by `hapsim record` on a real emulator; the committed real (cropped)
+fixture under tests/fixtures/o5 is described in tools/o5/crop_fixture.py, and
+full-window evidence lives outside git
 because the frames are large (DESIGN §P7-A §6/§8).
 
 The output is byte-identical on every run: sorted JSON keys, fixed pixels,
 fixed timestamps omitted entirely.  Standard library only.
 
 Usage: python3 -I tools/o5/make_fixture.py [--out DIR]
+
+In the hard gate this fixture is the *secondary* case (D1 format/size boundary);
+the primary positive case is the real cropped fixture.
 """
 
 from __future__ import annotations
@@ -294,7 +299,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--out",
-        default=str(Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "o5"),
+        default=str(Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "o5-synthetic"),
     )
     args = parser.parse_args()
     out = Path(args.out)

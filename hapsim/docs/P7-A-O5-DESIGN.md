@@ -107,7 +107,7 @@ complex 的完整设备帧（约 1256×2760）超出该像素上限，因此**�
   truncated**（否则日志噪声会污染 manifest 身份）。日志仍完整落盘并由
   `SHA256SUMS` 覆盖；回放把 `logs/` 当作可选审计证据，不因未被 manifest
   引用而报 `asset-extra`。手工构造、确实引用了日志的 fixture 仍会被回放
-  逐项校验（入库合成 fixture 即如此）。
+  逐项校验（附加的合成 fixture `tests/fixtures/o5-synthetic` 即如此）。
 
 ### 1.5 (e) 环境 manifest（拆分：稳定身份 + 易变记录）
 
@@ -470,16 +470,28 @@ stored-deflate 剖面（8-bit RGBA、filter=None、仅 IHDR/IDAT/IEND），
    → `out1/`，`--manifest run2/manifest.json` → `out2/`。
 4. 比对：`manifest.json` run1==run2；`frames/` run1==run2（遮罩后）；
    canonical 同；回放 out1==out2 且 `png` 输出 == 录制帧。
-5. 把 `run1/` 的**最小 fixture**（2 帧 + 2 树 + events + manifest，裁到
-   窗口区域，预估 <1 MiB）入库到 `tests/fixtures/o5/`，接入
-   `p7a-replay.sh` 与 `run-all.sh`。
+5. 把真实录制的**最小 fixture**入库到 `tests/fixtures/o5/`：2 帧 + 2 树 +
+   events + manifest，按固定 crop 裁到证据区域。**实现注记（2026-12-24）**：
+   全窗口 D1 stored-deflate 帧约 1.5 MB/帧（418×920），两帧即超 1 MiB，
+   因此取归一化坐标 `[0,320,300,440]`（折算设备坐标
+   `[0,960,901,1320]`）的 300×120 区域——同时包含 `P6-COUNT` 行与
+   `TAP` 按钮，且两帧唯一变化的像素 `[142,341]-[175,406]` 完全在区域内。
+   裁剪后每帧 144,198 B，fixture 共 322,759 B。manifest 的
+   `w/h/crop/maskRects/sha` 与 `finalState.frameSha256` 按裁剪重写；
+   canonical、`input/events.json`、`hap.sha256` 沿用该次真实录制。
+   裁剪由 `tools/o5/crop_fixture.py` 完成，可复现。合成 fixture 保留在
+   `tests/fixtures/o5-synthetic/`，只作附加用例（PAM/RGBA 与尺寸边界），
+   不再作为主正例。接入 `p7a-replay.sh` 与 `run-all.sh`。
 6. 在 `docs/` 记录证据与复现命令；`README` 补能力边界（“真是录制时”）。
 
 证据清单（竖切交付时）：
 
 ```text
-tests/fixtures/o5/                    入库小 fixture（manifest+frames+uitree+input+SHA256SUMS）
-tests/integration/p7a-replay.sh       硬门禁（正例 + 负例矩阵）
+tests/fixtures/o5/                    入库真实裁剪 fixture（manifest+frames+uitree+input+SHA256SUMS）
+tests/fixtures/o5-synthetic/          附加合成 fixture（PAM/RGBA、尺寸边界）
+tools/o5/crop_fixture.py              从真实录制裁剪并重写 manifest/SHA256SUMS
+tools/o5/make_fixture.py              生成附加合成 fixture
+tests/integration/p7a-replay.sh       硬门禁（真实正例 + 合成附加 + 负例矩阵）
 tools/apps/complex/evidence-o5/       两遍录制 + 两遍回放证据（大文件不入库，只入 sha/脚本）
 docs/P7-A-O5-DESIGN.md                本设计
 docs/P7-SUMMARY.md（或并入 P6）        竖切结果（执行时新建）

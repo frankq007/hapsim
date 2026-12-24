@@ -3,10 +3,15 @@
 #
 # No network, no emulator, no KVM.  The oracle is the real CLI, so the shipped
 # replay validator is what is under test.  p7a_replay.py checks:
-#   - positive: per-frame sha, canonical UITree, final state, output SHA256SUMS,
-#     D1-compatible frame naming/format, and two replays byte-identical;
-#   - negative: tampered sha -> 1; missing/extra/order/unsafe/oversized/bundle/
-#     out-exists -> 2, each fail-closed with no partial output.
+#   - primary positive: tests/fixtures/o5, a real phone7 recording cropped to
+#     the P6-COUNT/TAP region (300x120/frame, 323 KB), per-frame sha,
+#     canonical UITree, final state, output SHA256SUMS, and two replays
+#     byte-identical;
+#   - secondary positive: tests/fixtures/o5-synthetic (48x32) covers the D1
+#     PAM/RGBA formats and the size boundary;
+#   - negative (on the real fixture): tampered sha -> 1; missing/extra/order/
+#     unsafe/oversized/bundle/out-exists -> 2, each fail-closed with no
+#     partial output.
 # The budget is 5 s for the body; the CLI build is cached and runs outside it
 # (the same split as p6d/p6e/p6h).  A missing cargo is a failure, never a skip.
 set -eu
@@ -57,4 +62,5 @@ if [ -z "$python_bin" ]; then
 fi
 
 "$python_bin" -I "$root/tests/integration/p7a_replay.py" \
-    --cli "$cli" --fixture "$root/tests/fixtures/o5" | tail -1
+    --cli "$cli" --fixture "$root/tests/fixtures/o5" \
+    --synthetic-fixture "$root/tests/fixtures/o5-synthetic" | tail -1

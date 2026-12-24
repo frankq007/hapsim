@@ -1,0 +1,16 @@
+{
+  "events": [
+    {
+      "canonSha256": "2166f12be10a2550039a74b6c3dd67fc914578ec103acb59e83115fc6bcacee6",
+      "durationMs": 0,
+      "id": "p6_home_tap",
+      "kind": "click",
+      "seq": 1,
+      "step": "01-home-initial",
+      "x": 20,
+      "y": 25
+    }
+  ],
+  "kind": "hapsim-o5-input",
+  "schemaVersion": 1
+}

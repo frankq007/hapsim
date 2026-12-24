@@ -78,9 +78,24 @@ HAPSIM-REPLAY-DONE steps=2 frames=2 out=/tmp/o5/out1 report_sha256=2bb1...
 D1 剖面与 2 MiB 文件上限内。这是设计 §1.1 上限与完整设备帧尺寸的
 已知冲突，回放按 manifest 的 `w/h/crop` 复算。
 
-## 4. 与合成 fixture 的关系
+## 4. 入库 fixture：真实录制裁剪
 
-`tests/fixtures/o5/` 是**合成** fixture（`tools/o5/make_fixture.py`），
-用于无模拟器的硬门禁；它不是本目录录制结果的拷贝，也不冒充真实 ACE
-证据。真实渲染只发生在 `record` 时的模拟器上；`replay` 不重跑 ACE，
+全窗口帧在 D1 stored-deflate 剖面下约 **1.54 MB/帧**（418×920，两帧就
+超过设计给的 <1 MiB 预算），所以入库 fixture 不是全窗口，也不是合成
+数据，而是**从本次真实录制裁剪**：
+
+- 归一化 crop `[0,320,300,440]`（300×120），折算设备坐标
+  `[0,960,901,1320]`；同时覆盖 `P6-COUNT` 行与 `TAP` 按钮，两帧唯一
+  变化的像素 `[142,341]-[175,406]` 全在区域内。
+- 每帧 144,198 B；`tests/fixtures/o5/` 总计 322,759 B。
+- manifest 的帧尺寸/`crop`/`maskRects`/sha 与 `finalState.frameSha256`
+  按裁剪重写；canonical、`input/events.json`、`hap.sha256`
+  （`09c4a584…`，本次真实签名 HAP）沿用同一录制。
+- 复现：`python3 -I tools/o5/crop_fixture.py --recording /tmp/o5/run3
+  --out tests/fixtures/o5 --crop 0,320,300,440 --force`。
+
+`tests/fixtures/o5-synthetic/` 是 48×32 的**合成**附加 fixture
+（`tools/o5/make_fixture.py`），只用于 PAM/RGBA 与尺寸边界，不再作为
+主正例，也不冒充真实 ACE 证据。`repro.sh` 仍可重放全窗口录制（大文件
+不入库）；真实渲染只发生在 `record` 时的模拟器上，`replay` 不重跑 ACE，
 也不改变 `appStarted=false`。

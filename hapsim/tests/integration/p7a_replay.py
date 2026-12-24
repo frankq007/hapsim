@@ -4,14 +4,15 @@
 Standard library only, no network, no emulator, no KVM.  The oracle is the
 real CLI (`hapsim replay`), so the shipped validator is what is under test.
 
-Positive case (tests/fixtures/o5):
-  * every frame's output sha equals the manifest sha and the output PNG is
-    byte-identical to the recorded frame, i.e. D1-compatible naming/format;
-  * canonical UITree output equals the committed canonical text;
-  * `replay.json` binds manifest sha, final canon sha and final frame sha;
-  * the output `SHA256SUMS` verifies;
-  * two replays into different directories are byte-identical;
-  * `--frame-format pam|rgba` emit the D1 headers and RGBA8 payload.
+Positive cases:
+  * primary, tests/fixtures/o5: a real phone7 recording cropped to the
+    P6-COUNT/TAP region (300x120 per frame, 323 KB total), proving a real ACE
+    fixture replays deterministically;
+  * secondary, tests/fixtures/o5-synthetic: the tiny 48x32 hand-built case,
+    also covering `--frame-format pam|rgba` and the D1 size boundary.
+  Both assert per-frame sha, output PNG == committed frame, canonical UITree,
+  `replay.json` manifest/final-state binding, output SHA256SUMS, and two
+  byte-identical replays into different directories.
 
 Negative matrix (each case clones the fixture into a scratch dir):
   tampered frame -> frame-sha-mismatch / 1
@@ -26,7 +27,8 @@ Negative matrix (each case clones the fixture into a scratch dir):
   nonzero exit never leaves a partial output directory behind.
 
 Usage: python3 -I tests/integration/p7a_replay.py --cli target/debug/hapsim \
-           --fixture tests/fixtures/o5
+           --fixture tests/fixtures/o5 \
+           --synthetic-fixture tests/fixtures/o5-synthetic
 """
 
 from __future__ import annotations
@@ -205,107 +207,128 @@ def expect_failure(
     no_partial_output(out, keep)
 
 
-def positive(cli: Path, fixture: Path, root: Path) -> int:
-    bundle = load_manifest(fixture)["bundle"]
-    manifest_bytes = (fixture / "manifest.json").read_bytes()
+def positive(
+    cli: Path,
+    fixture: Path,
+    root: Path,
+    label: str,
+    formats: bool,
+) -> int:
     manifest = load_manifest(fixture)
+    bundle = manifest["bundle"]
+    manifest_bytes = (fixture / "manifest.json").read_bytes()
+    steps = manifest["steps"]
 
-    out1 = root / "out1"
-    out2 = root / "out2"
+    out1 = root / f"{label}-out1"
+    out2 = root / f"{label}-out2"
     for out in (out1, out2):
         rc, document, stderr = run(cli, bundle, fixture / "manifest.json", out)
         if rc != 0:
-            fail(f"positive replay failed rc={rc}: {stderr}")
+            fail(f"{label}: positive replay failed rc={rc}: {stderr}")
         if document.get("exitCode") != 0:
-            fail("success document exitCode != 0")
-        for marker in (
+            fail(f"{label}: success document exitCode != 0")
+        markers = [
             "HAPSIM-REPLAY-START",
-            "HAPSIM-REPLAY-FRAME seq=1 ",
-            "HAPSIM-REPLAY-FRAME seq=2 ",
-            "HAPSIM-REPLAY-UITREE seq=1 ",
-            "HAPSIM-REPLAY-UITREE seq=2 ",
-            "HAPSIM-REPLAY-DONE steps=2 frames=2",
-        ):
+            f"HAPSIM-REPLAY-DONE steps={len(steps)} frames={len(steps)}",
+        ]
+        for step in steps:
+            markers.append(f"HAPSIM-REPLAY-FRAME seq={step['seq']} ")
+            markers.append(f"HAPSIM-REPLAY-UITREE seq={step['seq']} ")
+        for marker in markers:
             if marker not in stderr:
-                fail(f"missing event {marker!r}")
+                fail(f"{label}: missing event {marker!r}")
 
     hashes1 = tree_hashes(out1)
     hashes2 = tree_hashes(out2)
     if hashes1 != hashes2:
-        fail("two replays of the same fixture are not byte-identical")
+        fail(f"{label}: two replays of the same fixture are not byte-identical")
 
-    if sorted(hashes1) != sorted(
-        [
-            "SHA256SUMS",
-            "frames/0001-01-home-initial.png",
-            "frames/0002-02-home-tap.png",
-            "replay.json",
-            "uitree/0001-01-home-initial.canon.txt",
-            "uitree/0002-02-home-tap.canon.txt",
-        ]
-    ):
-        fail(f"unexpected replay output set: {sorted(hashes1)}")
+    expected = ["SHA256SUMS", "replay.json"]
+    expected += [f"frames/{Path(step['frame']['path']).name}" for step in steps]
+    expected += [f"uitree/{Path(step['uitree']['canon']).name}" for step in steps]
+    if sorted(hashes1) != sorted(expected):
+        fail(f"{label}: unexpected replay output set: {sorted(hashes1)}")
 
-    for step in manifest["steps"]:
+    for step in steps:
         seq = step["seq"]
         frame_rel = step["frame"]["path"]
         out_frame = out1 / "frames" / Path(frame_rel).name
         if out_frame.read_bytes() != (fixture / frame_rel).read_bytes():
-            fail(f"step {seq}: output PNG is not byte-identical to the recording")
+            fail(f"{label}: step {seq} output PNG is not byte-identical to the recording")
         if hashes1[f"frames/{out_frame.name}"] != step["frame"]["sha256"]:
-            fail(f"step {seq}: output frame sha != manifest frame sha")
+            fail(f"{label}: step {seq} output frame sha != manifest frame sha")
         canon_out = out1 / "uitree" / Path(step["uitree"]["canon"]).name
         if canon_out.read_bytes() != (fixture / step["uitree"]["canon"]).read_bytes():
-            fail(f"step {seq}: canonical output differs from the recording")
+            fail(f"{label}: step {seq} canonical output differs from the recording")
         if sha256(canon_out.read_bytes()) != step["uitree"]["canonSha256"]:
-            fail(f"step {seq}: canonical sha != manifest canon sha")
+            fail(f"{label}: step {seq} canonical sha != manifest canon sha")
 
     document = json.loads((out1 / "replay.json").read_text(encoding="utf-8"))
     if document.get("manifestSha256") != sha256(manifest_bytes):
-        fail("replay.json manifestSha256 does not bind the manifest bytes")
+        fail(f"{label}: replay.json manifestSha256 does not bind the manifest bytes")
     if document.get("finalCanonSha256") != manifest["finalState"]["canonSha256"]:
-        fail("replay.json finalCanonSha256 != manifest finalState")
+        fail(f"{label}: replay.json finalCanonSha256 != manifest finalState")
     if document.get("finalFrameSha256") != manifest["finalState"]["frameSha256"]:
-        fail("replay.json finalFrameSha256 != manifest finalState")
-    if len(document.get("steps", [])) != len(manifest["steps"]):
-        fail("replay.json steps length mismatch")
+        fail(f"{label}: replay.json finalFrameSha256 != manifest finalState")
+    if len(document.get("steps", [])) != len(steps):
+        fail(f"{label}: replay.json steps length mismatch")
 
     for line in (out1 / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
         digest, rel = line.split("  ", 1)
         if sha256((out1 / rel).read_bytes()) != digest:
-            fail(f"output SHA256SUMS does not verify: {rel}")
+            fail(f"{label}: output SHA256SUMS does not verify: {rel}")
 
-    # D1-compatible PAM and raw RGBA outputs.
-    row = 0
-    for step in manifest["steps"]:
-        row = step["frame"]["w"] * 4 * step["frame"]["h"]
-        break
+    if not formats:
+        return 0
+
+    # D1-compatible PAM and raw RGBA outputs (secondary synthetic case: it is
+    # also the tiny size boundary, 48x32).
+    by_name = {
+        Path(step["frame"]["path"]).name: step["frame"] for step in steps
+    }
     checks = 0
-    for fmt, extension, header in (
-        ("pam", "pam", b"P7\nWIDTH 48\nHEIGHT 32\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n"),
-        ("rgba", "rgba", b"HAPSIMFRAME 1\nformat=rgba8\n"),
-    ):
-        out = root / f"fmt-{fmt}"
+    for fmt, extension in (("pam", "pam"), ("rgba", "rgba")):
+        out = root / f"{label}-fmt-{fmt}"
         rc, document, stderr = run(
             cli, bundle, fixture / "manifest.json", out, "--frame-format", fmt
         )
         if rc != 0:
-            fail(f"--frame-format {fmt} failed: {stderr}")
+            fail(f"{label}: --frame-format {fmt} failed: {stderr}")
         if document.get("frameFormat") != fmt:
-            fail(f"--frame-format {fmt}: replay.json reports {document.get('frameFormat')}")
+            fail(
+                f"{label}: --frame-format {fmt}: replay.json reports "
+                f"{document.get('frameFormat')}"
+            )
         frames = sorted((out / "frames").glob(f"*.{extension}"))
-        if len(frames) != len(manifest["steps"]):
-            fail(f"--frame-format {fmt}: expected {len(manifest['steps'])} frames")
+        if len(frames) != len(steps):
+            fail(f"{label}: --frame-format {fmt}: expected {len(steps)} frames")
         for frame in frames:
+            png_name = frame.stem + ".png"
+            meta = by_name.get(png_name)
+            if meta is None:
+                fail(f"{label}: --frame-format {fmt}: unknown frame {frame.name}")
+            width, height = meta["w"], meta["h"]
             data = frame.read_bytes()
-            if not data.startswith(header):
-                fail(f"--frame-format {fmt}: {frame.name} has the wrong header")
-            body = data[len(header) :]
-            if fmt == "rgba":
-                # The rgba header carries width/height/stride/frame lines.
-                body = body.split(b"ENDHDR\n", 1)[1]
-            if len(body) != row:
-                fail(f"--frame-format {fmt}: {frame.name} payload is {len(body)} != {row}")
+            if fmt == "pam":
+                header = (
+                    f"P7\nWIDTH {width}\nHEIGHT {height}\nDEPTH 4\n"
+                    "MAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n"
+                ).encode()
+                body = data[len(header) :] if data.startswith(header) else b""
+                if not data.startswith(header):
+                    fail(f"{label}: --frame-format pam: {frame.name} has the wrong header")
+            else:
+                prefix = b"HAPSIMFRAME 1\nformat=rgba8\n"
+                if not data.startswith(prefix) or b"ENDHDR\n" not in data:
+                    fail(f"{label}: --frame-format rgba: {frame.name} has the wrong header")
+                head, body = data.split(b"ENDHDR\n", 1)
+                if f"width={width}\n".encode() not in head:
+                    fail(f"{label}: --frame-format rgba: {frame.name} width mismatch")
+            if len(body) != width * 4 * height:
+                fail(
+                    f"{label}: --frame-format {fmt}: {frame.name} payload is "
+                    f"{len(body)} != {width * 4 * height}"
+                )
             checks += 1
     return checks
 
@@ -413,25 +436,35 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", required=True)
     parser.add_argument("--fixture", required=True)
+    parser.add_argument("--synthetic-fixture", required=True)
     args = parser.parse_args()
 
     cli = Path(args.cli).resolve()
     fixture = Path(args.fixture).resolve()
+    synthetic = Path(args.synthetic_fixture).resolve()
     if not cli.is_file():
         fail(f"missing CLI at {cli}")
-    if not (fixture / "manifest.json").is_file():
-        fail(f"missing fixture at {fixture}")
+    for name, path in (("real", fixture), ("synthetic", synthetic)):
+        if not (path / "manifest.json").is_file():
+            fail(f"missing {name} fixture at {path}")
+    real_bundle = load_manifest(fixture)["bundle"]
+    if real_bundle != "com.hapsim.p6complex":
+        fail(f"primary fixture bundle is {real_bundle}, expected com.hapsim.p6complex")
 
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="hapsim-p7a-replay.") as tmp:
         root = Path(tmp)
-        frames = positive(cli, fixture, root)
+        # Primary: the committed real (cropped) recording.
+        positive(cli, fixture, root, "real", formats=False)
+        # Secondary: the tiny synthetic fixture covers the D1 PAM/RGBA
+        # formats and the 48x32 size boundary.
+        frames = positive(cli, synthetic, root, "synthetic", formats=True)
         cases = negative(cli, fixture, root)
     elapsed = time.monotonic() - started
     if elapsed > 5.0:
         fail(f"gate body took {elapsed:.2f}s (budget 5s)")
     print(
-        f"HAPSIM-P7A-REPLAY-OK cases={1 + cases} format-frames={frames} "
+        f"HAPSIM-P7A-REPLAY-OK cases={2 + cases} format-frames={frames} "
         f"elapsed={elapsed:.3f}s"
     )
     return 0

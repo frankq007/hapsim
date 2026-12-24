@@ -1,35 +1,35 @@
 {
   "ability": "EntryAbility",
-  "bundle": "com.hapsim.o5.synthetic",
+  "bundle": "com.hapsim.p6complex",
   "deviceSize": [
-    48,
-    32
+    1256,
+    2760
   ],
   "environment": {
-    "emulator": "synthetic",
-    "hdc": "synthetic",
+    "emulator": "unknown",
+    "hdc": "Ver: 3.2.0f",
     "profilePath": "config/profiles/phone.json",
-    "profileSha256": "d11e81bc8942960c211bce52582136c6852e1131625828cefe5c9b5412062d07",
-    "signTool": "synthetic",
+    "profileSha256": "8cba92a900c48300b583b7728a8454e2c73e8563763b46f96f2a691e34993938",
+    "signTool": "unknown",
     "systemImage": {
       "abi": "x86_64",
-      "apiVersion": "synthetic",
+      "apiVersion": "26",
       "sha256": "",
-      "version": "synthetic"
+      "version": "emulator 7.0.0.130(SP8DEVC00E999R4P11)"
     },
-    "uitest": "synthetic"
+    "uitest": "unknown"
   },
   "finalState": {
-    "canonSha256": "49f70207c2397c6481feeedc8dd8ae5027a0abdede2126f1ea56bcb86f39c57a",
-    "frameSha256": "e7376bf99b933c19a2c1b4a34977b42ff5d3da0f7673af7d0ad32292ff8dd7e5"
+    "canonSha256": "3a23e29d0b3c6c5192e1340b2f188e8cf46da0ef89ea4115c95f871f7338efbc",
+    "frameSha256": "b93f862c34fb4ded7d9726c4f03137f67e93bd008a1fdcc5f6ec45e5d8a1986b"
   },
   "hap": {
-    "sha256": "43176a899fb5d21fc365f89302dbb6d6cabfd3900351c41a2c51b885ccf57257",
-    "size": 12
+    "sha256": "09c4a58433662e9ee8cca17256d1d3f9b5d73716fea9cb2dbe854e165d62afce",
+    "size": 98453
   },
   "inputs": {
     "path": "input/events.json",
-    "sha256": "830f7d45029f5277405bffa729bab22494d6741d177bd8e1dc6708ebd9109695"
+    "sha256": "1752c16fed89ce8353a3f622604615c7664a12515ccd5286f4fcc60b76ceb209"
   },
   "kind": "hapsim-o5-recording",
   "limits": {
@@ -47,8 +47,8 @@
   "maskRects": [],
   "module": "entry",
   "recordScript": {
-    "path": "builtin:synthetic-fixture-v1",
-    "sha256": "dbfa4893ec986a98addb6b2284e8b706d7103f2da400d109cfda8e55886cbf95"
+    "path": "builtin:complex-two-step-v1",
+    "sha256": "d148e2811fe81ad59027ed5a6b01296a0a0364593722c0fded3363dade875a69"
   },
   "schemaVersion": 1,
   "steps": [
@@ -56,60 +56,48 @@
       "frame": {
         "crop": [
           0,
-          0,
-          48,
-          32
+          960,
+          901,
+          1320
         ],
-        "h": 32,
+        "h": 120,
         "maskRects": [],
         "path": "frames/0001-01-home-initial.png",
-        "sha256": "e6c23be1fbbd284a1b3eb67f9b30995cd2b934c9fdb83b4a421662423dd0a864",
-        "w": 48
+        "sha256": "45decd9cb373416fc6e2cfd2913f859d2af7e76fd868e50f069d2b897be4c4c6",
+        "w": 300
       },
       "id": "01-home-initial",
       "inputs": [
         1
       ],
-      "log": {
-        "path": "logs/0001-01-home-initial.hilog.txt",
-        "sha256": "543347581e6243d131716e4cd8867ddf4e67a0b060b2a66e0734f855412fffe9",
-        "truncated": false
-      },
       "seq": 1,
       "uitree": {
         "canon": "uitree/0001-01-home-initial.canon.txt",
-        "canonSha256": "2166f12be10a2550039a74b6c3dd67fc914578ec103acb59e83115fc6bcacee6",
-        "raw": "uitree/0001-01-home-initial.json",
-        "rawSha256": "0954d77d789657367e2f5267b54fb274c5550605e6e0322a6e93e6a64c9a0e13"
+        "canonSha256": "4ab707af7a55ac9eee66eeec59794bbc30dc9f8167afbd670bef64ceac2845ea",
+        "raw": "uitree/0001-01-home-initial.json"
       }
     },
     {
       "frame": {
         "crop": [
           0,
-          0,
-          48,
-          32
+          960,
+          901,
+          1320
         ],
-        "h": 32,
+        "h": 120,
         "maskRects": [],
         "path": "frames/0002-02-home-tap.png",
-        "sha256": "e7376bf99b933c19a2c1b4a34977b42ff5d3da0f7673af7d0ad32292ff8dd7e5",
-        "w": 48
+        "sha256": "b93f862c34fb4ded7d9726c4f03137f67e93bd008a1fdcc5f6ec45e5d8a1986b",
+        "w": 300
       },
       "id": "02-home-tap",
       "inputs": [],
-      "log": {
-        "path": "logs/0002-02-home-tap.hilog.txt",
-        "sha256": "f539dce9eaa574f9859253a3f070139329b90cbe8e256bd6c110d59e182d0667",
-        "truncated": false
-      },
       "seq": 2,
       "uitree": {
         "canon": "uitree/0002-02-home-tap.canon.txt",
-        "canonSha256": "49f70207c2397c6481feeedc8dd8ae5027a0abdede2126f1ea56bcb86f39c57a",
-        "raw": "uitree/0002-02-home-tap.json",
-        "rawSha256": "f18977cd331d73e01b2e24e6b43b648402024192e3aa3614c32bd28561aa94d0"
+        "canonSha256": "3a23e29d0b3c6c5192e1340b2f188e8cf46da0ef89ea4115c95f871f7338efbc",
+        "raw": "uitree/0002-02-home-tap.json"
       }
     }
   ]
