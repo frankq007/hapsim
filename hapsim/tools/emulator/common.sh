@@ -101,7 +101,89 @@ o4_prepare_instance() {
 
 # start.sh records the background job it launched here (the `nohup timeout -k
 # 10 ... Emulator -start ...` wrapper, whose child is the real emulator).
+# The file is keyed by O4_WORK/O4_INSTANCE (its path) and repeats both in its
+# body, so a pidfile copied from another work tree is not trusted: the argv
+# criterion below alone would widen identity to "same instance name anywhere on
+# the host".
 o4_pidfile() { printf '%s/deployed/%s/emulator.pid' "$O4_WORK" "$O4_INSTANCE"; }
+
+# Read /proc/<pid>/cmdline as one space-separated string.  Failure to read
+# (hidepid, non-Linux, process gone) is an error: callers must fail closed and
+# never treat an unreadable cmdline as this instance.
+o4_pid_cmdline() {
+  local pid="$1" raw
+  raw="$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)" || return 1
+  [ -n "$raw" ] || return 1
+  printf '%s' "$raw"
+}
+
+# True when <pid>'s argv names this exact instance.  The real process is the
+# `timeout ... <Emulator> -start <instance> -instancePath <O4_WORK>/deployed`
+# wrapper, so `-start` and the instance are two independent argv elements.
+# Match the whole cmdline string with space-delimited tokens (the same shape
+# pgrep sees), not per-element equality.  The second check binds the pid to
+# this work tree, not just to an instance name that another O4_WORK could use.
+o4_pid_identity_ok() {
+  local pid="$1" cmdline
+  cmdline="$(o4_pid_cmdline "$pid")" || return 1
+  case " $cmdline " in
+    *" -start $O4_INSTANCE "*) ;;
+    *) return 1 ;;
+  esac
+  case " $cmdline " in
+    *" -instancePath $O4_WORK/deployed "*) ;;
+    *) return 1 ;;
+  esac
+  return 0
+}
+
+# The single place the O4 scripts signal a process.  stop.sh/o4_stop_instance
+# use this helper; tests inject `kill` to record (signal, pid) without sending
+# a real signal to anything but their own fixtures.
+o4_kill_pid() {
+  local sig="$1" pid="$2"
+  kill -"$sig" "$pid" 2>/dev/null
+}
+
+# Existence check.  A foreign process (kill -0 returns EPERM) still exists, so
+# /proc is the oracle when the signal probe cannot answer.  PIDs 0/1 are never
+# ours and are refused before any signal is attempted.
+o4_pid_is_alive() {
+  local pid="$1"
+  case "$pid" in
+    '' | *[!0-9]*) return 1 ;;
+  esac
+  [ "$pid" -gt 1 ] || return 1
+  if o4_kill_pid 0 "$pid"; then
+    return 0
+  fi
+  [ -d "/proc/$pid" ]
+}
+
+# Print the pid recorded in the pidfile only when every identity check passes;
+# otherwise print nothing.  The pidfile must be well formed, name the current
+# O4_INSTANCE and O4_WORK, point at a live pid, and that pid's argv must carry
+# `-start <instance>` and `-instancePath <O4_WORK>/deployed`.
+o4_pidfile_pid() {
+  local file pid="" inst="" work="" line
+  file="$(o4_pidfile)"
+  [ -f "$file" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      pid=*) pid="${line#pid=}" ;;
+      instance=*) inst="${line#instance=}" ;;
+      work=*) work="${line#work=}" ;;
+    esac
+  done <"$file"
+  case "$pid" in
+    '' | *[!0-9]*) return 1 ;;
+  esac
+  [ "$inst" = "$O4_INSTANCE" ] || return 1
+  [ "$work" = "$O4_WORK" ] || return 1
+  o4_pid_is_alive "$pid" || return 1
+  o4_pid_identity_ok "$pid" || return 1
+  printf '%s\n' "$pid"
+}
 
 # Print the running emulator PID for this instance, if any.
 #
@@ -110,21 +192,50 @@ o4_pidfile() { printf '%s/deployed/%s/emulator.pid' "$O4_WORK" "$O4_INSTANCE"; }
 # or the runtime hides cmdlines, it sees nothing.  The pidfile start.sh writes
 # is the fallback, so stop.sh still reaches the instance the recorder started
 # even though the emulator is a grandchild of the start script rather than a
-# direct child the recorder could kill.
+# direct child the recorder could kill.  The fallback is identity-checked:
+# an unrelated live pid, a dead pid, a pidfile from another work tree, or an
+# unreadable /proc/cmdline is "not running" (and the stale file is removed),
+# never "this instance".
 o4_running_pid() {
   local pid file
   pid="$(pgrep -f "emulator/Emulator -start $O4_INSTANCE( |$)" 2>/dev/null | head -n1 || true)"
   if [ -z "$pid" ]; then
     file="$(o4_pidfile)"
     if [ -f "$file" ]; then
-      pid="$(cat "$file" 2>/dev/null || true)"
-      case "$pid" in
-        '' | *[!0-9]*) pid="" ;;
-      esac
-      if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
-        pid=""
+      pid="$(o4_pidfile_pid || true)"
+      if [ -z "$pid" ]; then
+        rm -f "$file"
       fi
     fi
   fi
   printf '%s\n' "$pid"
+}
+
+# Stop <pid>, which must already have passed o4_running_pid's identity checks.
+# Try the official `Emulator -stop` first, then wait up to <timeout> seconds,
+# escalating through o4_kill_pid.  Returns 5 only when SIGKILL was needed.
+# Output is byte-identical to the pre-helper stop.sh lines.
+o4_stop_instance() {
+  local pid="$1" timeout="$2" waited=0 stop_rc=0
+  "$O4_EMULATOR" -stop "$O4_INSTANCE" 2>&1 || stop_rc=$?
+  echo "Emulator -stop rc=$stop_rc"
+  while o4_pid_is_alive "$pid"; do
+    if [ "$waited" -ge "$timeout" ]; then
+      o4_err "still alive after ${timeout}s; sending SIGTERM"
+      o4_kill_pid TERM "$pid" || true
+      sleep 5
+      if o4_pid_is_alive "$pid"; then
+        o4_err "still alive after SIGTERM; sending SIGKILL"
+        o4_kill_pid KILL "$pid" || true
+        sleep 1
+        o4_err "forced kill used"
+        return 5
+      fi
+      break
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  echo "stopped after ${waited}s"
+  return 0
 }

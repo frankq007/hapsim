@@ -42,31 +42,11 @@ if [ -z "$pid" ]; then
 fi
 
 echo "stopping instance $O4_INSTANCE (pid $pid)"
-set +e
-"$O4_EMULATOR" -stop "$O4_INSTANCE" 2>&1
-stop_rc=$?
-set -e
-echo "Emulator -stop rc=$stop_rc"
-
-waited=0
-while kill -0 "$pid" 2>/dev/null; do
-  if [ "$waited" -ge "$TIMEOUT" ]; then
-    o4_err "still alive after ${TIMEOUT}s; sending SIGTERM"
-    kill -TERM "$pid" 2>/dev/null || true
-    sleep 5
-    if kill -0 "$pid" 2>/dev/null; then
-      o4_err "still alive after SIGTERM; sending SIGKILL"
-      kill -KILL "$pid" 2>/dev/null || true
-      sleep 1
-      o4_err "forced kill used"
-      rm -f "$(o4_pidfile)"
-      exit 5
-    fi
-    break
-  fi
-  sleep 1
-  waited=$((waited + 1))
-done
+stop_wait_rc=0
+# o4_stop_instance tries `Emulator -stop`, then escalates through
+# o4_kill_pid.  It only ever runs on a pid identity-checked by
+# o4_running_pid, so a pidfile pointing at an unrelated process is not
+# signalled here.
+o4_stop_instance "$pid" "$TIMEOUT" || stop_wait_rc=$?
 rm -f "$(o4_pidfile)"
-echo "stopped after ${waited}s"
-exit 0
+exit "$stop_wait_rc"

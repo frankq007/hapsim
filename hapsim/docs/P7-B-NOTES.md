@@ -221,7 +221,16 @@ ACE Column 默认居中且内容从状态栏下方开始、系统字体 vs 8×8 
   前也调 stop.sh，Rust 侧再停一次幂等）。因此“启动的实例在成功或失败后都停”
   在新判据下成立。模拟器是 start.sh `nohup timeout -k 10 … &` 的孙进程，
   `stop.sh` 按 `emulator/Emulator -start <instance>` pgrep 定位，pgrep 匹配
-  不到 `O4_EMULATOR` 实际路径时回退到 start.sh 记录的 pidfile。
+  不到 `O4_EMULATOR` 实际路径时回退到 start.sh 记录的 pidfile。**两条路径都
+  只对 argv 匹配的实例生效**：pidfile 自报 instance/O4_WORK，且
+  `/proc/<pid>/cmdline` 的 token 同时含 `-start <instance>` 与
+  `-instancePath <O4_WORK>/deployed`（`-start` 与实例名是两个独立 argv 元素，
+  整串 token 匹配）。无关存活 pid、已死/非数字 pid、跨 work/实例的 pidfile、
+  以及不可读 `/proc/<pid>/cmdline`（hidepid/非 Linux）一律 not-running：清
+  stale、绝不发信号。`start.sh` 写前删旧文件，exit 6 清理，exit 5/7 仅在
+  `stop.sh` 成功后清理；**被 TERM 等信号杀掉时保留 pidfile**，供 recorder 的
+  armed guard 随后 `stop.sh` 找到包装器。看守：
+  `tests/integration/p7b-stop-identity.sh`（宿主-only，无模拟器/KVM/网络）。
 - **卸载证明**：只卸载本次命令成功执行 `install` 的前缀（`install -r`
   无法区分预装副本，需干净基线，见 `P6-MULTI-MODULE.md` §6.2）。
   `bm dump -n <bundle>` 只有探测成功（`ok` 且未超时）**且**命中已登记的
@@ -255,7 +264,7 @@ ACE Column 默认居中且内容从状态栏下方开始、系统字体 vs 8×8 
 两侧大帧、差异 PNG、录制/回放树——sha 与复现命令见 `sha256sums.txt` 和
 README §4）。
 
-门禁不变：offline `cargo test`、p6d/p6e/p6h/p7a、shims、engine selftest、
-全量 `run-all` rc=0；`evidence/p6k` 不改写；差分脚本与对比工具都**不进**
+门禁不变：offline `cargo test`、p6d/p6e/p6h/p7a、p7b-stop-identity、shims、
+engine selftest、全量 `run-all` rc=0；`evidence/p6k` 不改写；差分脚本与对比工具都**不进**
 `run-all`。`p7a-replay.sh` 继续回放已入库的两帧 fixture（`--steps short`
 语义），本批不新增 fixture。

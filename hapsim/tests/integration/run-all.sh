@@ -477,6 +477,15 @@ echo "== P7-A (O5 replay fixture + hostile matrix)"
 echo "== P7-B unattended skip semantics (fake hdc)"
 "$root/tests/integration/p7b-unattended.sh" | tail -1
 
+# P7-B ③ stop identity hard gate: pidfile fallback must match the recorded
+# O4_WORK/O4_INSTANCE and the pid's argv (`-start <instance>` and
+# `-instancePath <workspace>/deployed`); an unrelated live pid is never
+# signalled, a matching stand-in is stopped through o4_kill_pid, and a
+# recorder TERM keeps the pidfile for the stop that follows.  Host-only, no
+# emulator/KVM/network, a few seconds.
+echo "== P7-B stop identity (pidfile + argv)"
+"$root/tests/integration/p7b-stop-identity.sh" | tail -1
+
 echo "== P1/P2 integration"
 "$root/tests/integration/p1.sh" | tail -1
 

@@ -102,12 +102,17 @@ echo "starting: $O4_EMULATOR ${args[*]}" >&2
 echo "logs: $logdir" >&2
 elapsed=0
 start_ts=$(date +%s)
+pidfile="$(o4_pidfile)"
 nohup timeout -k 10 "$MAX_RUNTIME" "$O4_EMULATOR" "${args[@]}" >"$startlog" 2>&1 &
 proc=$!
 # stop.sh finds the instance through this pid even when pgrep's
 # `emulator/Emulator` pattern does not match O4_EMULATOR; the recorded pid is
 # the `timeout` wrapper, which forwards the stop signals to the emulator.
-printf '%s\n' "$proc" >"$(o4_pidfile)"
+# Record the instance and work tree too: o4_running_pid refuses a pidfile
+# whose body does not match this invocation, so a stale/copied file cannot
+# make another work tree's emulator look like this instance.
+rm -f "$pidfile"
+printf 'pid=%s\ninstance=%s\nwork=%s\n' "$proc" "$O4_INSTANCE" "$O4_WORK" >"$pidfile"
 
 booted=0
 while :; do
@@ -122,13 +127,17 @@ while :; do
     echo "--- qemu.log tail" >&2
     tail -20 "$logdir/qemu.log" >&2 || true
     # The process is gone; do not leave a stale pid for stop.sh's fallback.
-    rm -f "$(o4_pidfile)"
+    rm -f "$pidfile"
     exit 6
   fi
   elapsed=$(( $(date +%s) - start_ts ))
   if [ "$elapsed" -ge "$BOOT_TIMEOUT" ]; then
     o4_err "boot timeout after ${elapsed}s; stopping the emulator"
-    "$HERE/stop.sh" >/dev/null 2>&1 || true
+    # Remove the pidfile only if the stop succeeded: a failed stop means the
+    # instance may still be alive and the file is the only handle on it.
+    if "$HERE/stop.sh" >/dev/null 2>&1; then
+      rm -f "$pidfile"
+    fi
     exit 5
   fi
   sleep 2
@@ -151,8 +160,10 @@ done
 if [ -z "$target" ]; then
   o4_err "guest booted but hdc does not have exactly one target; stopping the emulator"
   # Same shape as the boot-timeout path: never leave a booted instance behind
-  # when this run reports failure.
-  "$HERE/stop.sh" >/dev/null 2>&1 || true
+  # when this run reports failure, but keep the pidfile if the stop failed.
+  if "$HERE/stop.sh" >/dev/null 2>&1; then
+    rm -f "$pidfile"
+  fi
   exit 7
 fi
 

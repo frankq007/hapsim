@@ -4333,8 +4333,20 @@ manifest → 自检回放 → 反序卸载本次命令成功安装的前缀 → 
   幂等）。stop 失败只发 `HAPSIM-RECORD-WARN`，不改结果。停止链路：模拟器是
   `start.sh` 里 `nohup timeout -k 10 … &` 的孙进程、不是 recorder 的直接子进程，
   `stop.sh` 按 `emulator/Emulator -start <instance>` pgrep 定位它；pgrep 匹配不到
-  `O4_EMULATOR` 的实际路径时回退到 start.sh 写下的 pidfile。启动前已存在的
-  实例不动。
+  `O4_EMULATOR` 的实际路径时回退到 start.sh 写下的 pidfile。**两条路径都只对
+  argv 匹配的实例生效**：pidfile 必须自报 instance 与 O4_WORK，且
+  `/proc/<pid>/cmdline` 的 token 中同时出现 `-start <instance>` 与
+  `-instancePath <O4_WORK>/deployed`（`-start` 与实例名是两个独立 argv 元素，
+  按整串 token 匹配，不做逐元素相等）。无关存活 pid、已死/非数字 pid、跨
+  O4_WORK/实例的 pidfile，以及不可读的 `/proc/<pid>/cmdline`（hidepid/非 Linux）
+  一律视为未运行：只 `rm -f` 本实例的 pidfile，**绝不对该 pid 发信号**。
+  pidfile 除 pid 外记录 instance 与 O4_WORK；残余边界是同一 `O4_WORK` 下同名
+  实例仍视为同一实例（pgrep 主路径本来就只看实例名，比 pidfile 更宽）。
+  `start.sh` 写 pidfile 前先删旧文件，exit 6 清理；exit 5/7 只有在自身调用的
+  `stop.sh` 成功后才清；**收到 TERM 等信号被杀时保留 pidfile**——它是 recorder
+  的 armed guard 事后让 `stop.sh` 找到孙进程的唯一线索。
+  `tests/integration/p7b-stop-identity.sh`（宿主-only，无模拟器/KVM/网络）用
+  本脚本自起的替身看守上述正反格。启动前已存在的实例不动。
 - **卸载与证明**：只卸载本次命令成功执行 `install` 的前缀，按反序逐包
   `bm uninstall -n <bundle> -m <module>`。`hdc install -r` 无法区分本次新装
   与设备上原有的同 bundle 安装，因此**要求干净基线**（见

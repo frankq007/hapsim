@@ -978,8 +978,12 @@ impl EmulatorGuard {
     /// grandchild, not this process's direct child, so the stop is delegated:
     /// `tools/emulator/stop.sh` finds the instance by pgrep on
     /// `…/emulator/Emulator -start <instance>` and, when that pattern cannot
-    /// match O4_EMULATOR's path, falls back to the pidfile start.sh records,
-    /// then stops it (`Emulator -stop`, escalating to SIGTERM/SIGKILL).
+    /// match O4_EMULATOR's path, falls back to the pidfile start.sh records.
+    /// The fallback is identity-checked (the file names this instance/work and
+    /// `/proc/<pid>/cmdline` carries `-start <instance>` and
+    /// `-instancePath <work>/deployed`), so an unrelated or stale pid is never
+    /// signalled; a matching pid is stopped via `Emulator -stop`, escalating
+    /// to SIGTERM/SIGKILL.
     fn stop_now(&mut self) {
         let Some(stop) = self.stop.take() else {
             return;
