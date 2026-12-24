@@ -2240,7 +2240,10 @@ EOCD）、`hap-entry-missing`（两个元数据条目都没有）、
 stored/deflate）、`hap-zip-invalid`（结构损坏/截断/CRC/重复条目）、
 `hap-json-invalid`、`hap-metadata-invalid`（`hapsim_plan::hap_meta`
 白名单）、`hap-metadata-mismatch`（module.json 与 config.json 的
-bundleName 不同）、`hap-bundle-mismatch`（位置参数与 HAP 不一致）、
+bundleName 不同）、`hap-bundle-mismatch`（位置参数与 HAP 不一致，含
+`--via-emulator` 列表内 bundle 不一致）、`hap-package-role`
+（`--via-emulator` 包列表角色非法：0 个或多于 1 个非 shared 包；exit 2，
+hdc/data root 之前）、
 `hap-module-dependency`（`module.dependencies` 非空：单 HAP 路径拒绝需要
 外部 HSP 的包；`--via-emulator` 多包列表由设备裁决）、`hap-shared-module`
 （`module.type=shared`：HSP 不是可安装的 HAP，单 HAP 路径拒绝）。
@@ -3785,8 +3788,8 @@ engine 字段。
 - **角色与 bundle**：恰好一个 `module.type != "shared"` 的包是 entry
   （提供启动的 bundle/ability、顶层 `hap`/`hapSha256`），其余必须
   `shared`；所有包的 `app.bundleName` 必须相同且等于位置参数。角色错误
-  （0 个/多个非 shared、任一个包的 `module.name` 不是
-  `^[A-Za-z0-9_.]+$`）
+  （0 个/多个非 shared；n≥2 时任一个包的 `module.name` 不是
+  `^[A-Za-z0-9_.]+$`；单 `--hap` 没有回滚路径，不要求 token）
   → `hap-package-role`；bundle 不一致 → `hap-bundle-mismatch`；均 exit 2、
   错误点名第几个 `--hap`、路径与模块。entry 不是最后一个包时只打
   `HAPSIM-WARN emulator-entry-not-last`（stderr，不阻断、不改退出码）。
@@ -3805,7 +3808,8 @@ engine 字段。
   顶层 `hap`/`hapSha256` 保持 entry 的值。单 `--hap` 的 `packages`
   长度为 1；既有字段、事件与退出码不变。
 - **安全不变式**：回滚参数只能由常量与已校验 token 拼成（bundle/module
-  走 `is_app_token`；所有包的模块 token 校验在 hdc 之前完成）；子进程
+  走 `is_app_token`；n≥2 时所有包的 `module.name` 在 hdc 之前校验，单
+  `--hap` 无回滚命令，不要求 `module.name`）；子进程
   仍是 argv 数组，无 host shell。
 - **已知限制**：无法区分“本次新装”与“设备上原先已装”（`install -r`
   会覆盖），回滚按“本次已装”处理；本批不做 `bm dump` 预探测。engine

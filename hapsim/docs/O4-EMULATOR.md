@@ -335,7 +335,8 @@ HAP 预检（既有 hapsim_hap::preflight_with，hap-* 错误契约不变）
 运行中的反序 entry→HSP 卸载见 `08-p6-2c-rollback/`）。不用 bundle 级
 `hdc uninstall <bundle>`：它一次删除整 bundle，会让反序回滚里先前的 HSP
 步骤变成“卸载已不存在的包”的假失败。只回滚**本次已成功安装**的包，按
-相反顺序；失败包本身不卸载。
+相反顺序；失败包本身不卸载。单 `--hap` 没有回滚路径，因此不要求其
+`module.name` 是 token；n≥2 时每个包都是回滚候选，全部在 hdc 之前校验。
 
 设备选择与 O4 脚本一致：跳过 `[Empty]` 与整行 `[...]` banner；0 个 →
 `emulator-not-running`；多个且无 `--device-id` → `device-ambiguous`；

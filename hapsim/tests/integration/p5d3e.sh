@@ -760,6 +760,16 @@ done
 # ---------------------------------------------------------------------------
 # 10. P6-2C repeated --hap (narrow HSP support)
 # ---------------------------------------------------------------------------
+echo "== P6-2C: a single --hap success has no rollback path"
+data=$(new_data p6-single-no-rollback)
+run_emu ok "$tmp/targets-one" "$data"
+[ "$rc" -eq 0 ] || fail "single-package success exited $rc ($(cat "$tmp/err.log"))"
+[ "$(json_len "$tmp/out.json" packages)" -eq 1 ] || fail "single --hap packages is not length 1"
+[ "$(json_get "$tmp/out.json" packages.0.install)" = ok ] || fail "single --hap install != ok"
+json_lacks "$tmp/out.json" packages.0.uninstall || fail "a single-package success carries uninstall"
+has_shell_call 'bm uninstall' && fail "a single --hap run attempted a rollback" || true
+grep -q '^HAPSIM-EMU-ROLLBACK' "$tmp/err.log" && fail "a single --hap run emitted a rollback event" || true
+
 echo "== P6-2C: positive order installs in given order and launches the entry"
 data=$(new_data p6-multi-ok)
 run_emu_multi multi-dep "$tmp/targets-one" "$data" \

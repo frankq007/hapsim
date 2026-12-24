@@ -186,15 +186,18 @@ uitest dumpLayout                              → bounds [0,0][0,0]，children 
   `hap-metadata-invalid`。
 
 两条 reason 都走既有 `Error::Hap`，exit 2；`--json` 输出
-`code`/`reason`/`path`。因为 CLI 在 `--via-emulator` 接触 hdc 之前、以及
-`run --hap` 写 data root 之前都会先预检，所以三条入口同时变成“明确报错、
-零副作用”：
+`code`/`reason`/`path`。**P6-2B 当时**，CLI 在 `--via-emulator` 接触 hdc
+之前、以及 `run --hap` 写 data root 之前都会先预检，所以三条入口同时变成
+“明确报错、零副作用”。**P6-2C 起**，`--via-emulator` 的同一输入（声明依赖
+的单个 entry）走安装阶段失败：`install-failed`、exit 1、data-root 已建、
+hdc 已调用（真机见 `evidence/hapsim/05-p6-2c-entry-only/`）；只有
+`hapsim <hap>` 与 engine 路径仍保持预检 exit 2。
 
 > P6-2C 起，`--via-emulator` 的每个 `--hap` 改用
 > `preflight_with(EmulatorPackage)`：只放宽“shared 类型”和“非空
 > `module.dependencies`”这两条单 HAP 拒绝，ZIP/metadata/名字校验不变；
-> 角色（恰好一个非 shared entry）、同 bundle、HSP module token 由 CLI
-> 另行校验。`hapsim <hap>` 与 engine 路径仍走 `preflight`，上面的两条
+> 角色（恰好一个非 shared entry）、同 bundle、module token（n≥2 时每个
+> 包）由 CLI 另行校验。`hapsim <hap>` 与 engine 路径仍走 `preflight`，上面的两条
 > 拒绝逐字不变。
 
 ```text
@@ -205,9 +208,12 @@ $ hapsim tools/apps/multi-module/dist/entry-default-signed.hap --json
 rc=2
 
 $ hapsim run com.hapsim.p6multi --hap <entry>.hap --via-emulator …
+# P6-2B 当时：
 hapsim: hap <entry>.hap: module.dependencies requires external module(s)
         library; HSP dependencies are not supported (reason=hap-module-dependency)
 rc=2，data-root 未创建
+# P6-2C 起同一输入不再于预检拒绝：进入安装，由设备以 install-failed 失败，
+# rc=1、data-root 已建、证据为空（真机见 05-p6-2c-entry-only/）
 ```
 
 `pack.info` 不参与判定：单个 HAP 的 `module.json` 已经是权威来源，额外解析
@@ -219,10 +225,14 @@ fixture 修复后同样被 `module.dependencies` 拒绝）。这是 metadata 级
 
 ### 5.2 不改的东西
 
-- 单模块 HAP（`dependencies` 缺失或 `[]`）行为逐字节不变：`tools/apps/complex`
-  的 HAP 仍 `preflight=ok`；`p5d3e.sh` golden 全绿。
+- **P6-2B 当时**单模块 HAP（`dependencies` 缺失或 `[]`）行为逐字节不变：
+  `tools/apps/complex` 的 HAP 仍 `preflight=ok`；`p5d3e.sh` golden 全绿。
+  P6-2C 起，`--via-emulator` 新增多包安装与反序回滚、JSON `packages` 和
+  `HAPSIM-EMU-INSTALL/ROLLBACK pkg=` 事件；单包输出的语义不变，但文档因
+  多了 `packages` 键不再逐字节相同（off 路径 golden 仍逐字节一致）。
 - `pack.info`、签名、ZIP 安全面、已有限制与 exit 口径不变。
-- 不新增安装能力，不改变 `--via-emulator` 的事件/JSON 契约。
+- **P6-2B 当时**不新增安装能力、不改变 `--via-emulator` 的事件/JSON 契约；
+  P6-2C 的增量见上一条与 §6.1。
 
 ### 5.3 测试与突变自证
 
@@ -239,7 +249,7 @@ fixture 修复后同样被 `module.dependencies` 拒绝）。这是 metadata 级
 `tests/integration/run-all.sh`（本机，含真模拟器软门）：
 
 ```text
-== test counts: 220 = 198 unit + 22 CLI contract (matches README)
+== test counts: 227 = 205 unit + 22 CLI contract (matches README)
 P1-INTEGRATION-OK / P3-INTEGRATION-OK / P4-PREWORK-OK
 P5D0/P5D1/P5D2-INTEGRATION-OK
 P5D3E-INTEGRATION-OK
@@ -249,8 +259,8 @@ rc=0
 ```
 
 native shim 宿主语义仍为 198 checks（`native/shims/tests/run.sh`，未被本批
-改动）。计数已同步 README 与 `docs/P5-SUMMARY.md`（220 = 198 + 22；
-P6-2C 后为 226 = 204 + 22）。
+改动）。计数已同步 README 与 `docs/P5-SUMMARY.md`（终态
+**227 = 205 单元 + 22 CLI**；P6-2B 时为 220，P6-2C 时为 226）。
 
 ## 6. HSP 支持：窄口径已实现，更宽 scope 不做
 
@@ -259,9 +269,10 @@ P6-2C 后为 226 = 204 + 22）。
 - **CLI 形态**：`--hap FILE` 可重复；只有 `--via-emulator` 允许多个，engine
   路径多给一个是 usage error（exit 2，点名 `--hap`/`--via-emulator`）。
   列表就是**安装顺序**，角色由 `module.type` 决定：恰好一个非 shared 包
-  （entry），其余必须 shared（HSP）；所有包 bundleName 相同；每个包的
-  `module.name` 必须是 token（entry 与 HSP 都会进入回滚命令）。错误在
-  hdc/data root 之前以 `hap-package-role` / `hap-bundle-mismatch` exit 2。
+  （entry），其余必须 shared（HSP）；所有包 bundleName 相同；n≥2 时每个
+  包的 `module.name` 必须是 token（entry 与 HSP 都会进入回滚命令；单
+  `--hap` 无回滚，不额外要求）。错误在 hdc/data root 之前以
+  `hap-package-role` / `hap-bundle-mismatch` exit 2。
 - **不做依赖解析/重排**：不读 `module.dependencies` 来决定顺序，不扫描
   同目录找 HSP。entry 在前只打 `HAPSIM-WARN emulator-entry-not-last`，
   由设备安装失败。
@@ -318,7 +329,7 @@ P6-2C 后为 226 = 204 + 22）。
 | `evidence/hapsim/01-prefix-entry-only-via-emulator/` | 修复前 `install-failed` stdout/stderr |
 | `evidence/hapsim/02-with-hsp-via-emulator/` | 两包已装时成功运行 + 截图/UITree/hilog |
 | `evidence/hapsim/03-postfix-entry-preflight/` | 修复后 entry 预检 exit 2 |
-| `evidence/hapsim/04-postfix-via-emulator/` | 修复后 `--via-emulator` 在 hdc 前 exit 2 |
+| `evidence/hapsim/04-postfix-via-emulator/` | P6-2B 当时：修复后 `--via-emulator` 在 hdc 前 exit 2；P6-2C 起同输入见 `05-p6-2c-entry-only/`（exit 1 install-failed） |
 | `evidence/hapsim/05-p6-2c-entry-only/` | P6-2C 真机：只给 entry，安装失败 exit 1，设备无残留（`command.txt`、JSON/stderr、argv、`bm dump`） |
 | `evidence/hapsim/06-p6-2c-entry-first/` | P6-2C 真机：entry 在前 → `HAPSIM-WARN emulator-entry-not-last`，安装失败 exit 1，第二个包 skipped |
 | `evidence/hapsim/07-p6-2c-success/` | P6-2C 真机：HSP→entry 正序成功，`packages` 两包 ok、`appStarted=true`；UITree `FROM-HSP-LIBRARY`、hilog 标记、截图（sha 见 `evidence-sha256.txt`） |

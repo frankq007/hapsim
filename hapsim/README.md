@@ -408,7 +408,8 @@ bundleName 不同即 `hap-metadata-mismatch`。FA 条目的 `moduleType` 为
 | `hap-json-invalid` | 元数据不是合法 JSON/UTF-8 |
 | `hap-metadata-invalid` | 名称未通过 `hap_meta` 白名单（空、超 255 字节、控制字符/换行/空格等） |
 | `hap-metadata-mismatch` | module.json 与 config.json 的 bundleName 不同 |
-| `hap-bundle-mismatch` | `run <bundle>` 的位置参数与 HAP 不一致 |
+| `hap-bundle-mismatch` | `run <bundle>` 的位置参数与 HAP 不一致（含列表内 bundle 不一致） |
+| `hap-package-role` | `--via-emulator` 包列表角色不合法：0 个或多于 1 个非 shared 包；exit 2，hdc/data root 之前 |
 | `hap-module-dependency` | `module.dependencies` 非空：HAP 需要外部 HSP；单 HAP 路径拒绝（`--via-emulator` 的多包列表由设备裁决） |
 | `hap-shared-module` | `module.type` 为 `shared`：这是 HSP，不是可安装的 HAP（单 HAP 路径） |
 
