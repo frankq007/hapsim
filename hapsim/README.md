@@ -66,6 +66,7 @@ tools/                                  tools/
 | [DESIGN.md](DESIGN.md) | 完整设计规格：目标、架构、引导链、模块、CLI、协议、阶段、风险、验证 |
 | [docs/RUNTIME-FROM-IMAGE.md](docs/RUNTIME-FROM-IMAGE.md) | 用 HarmonyOS 模拟器镜像的 so 作为运行时（P0/P0.5/P0.6 已验证） |
 | [docs/O4-EMULATOR.md](docs/O4-EMULATOR.md) | P5-D4-O4：在真实模拟器上跑真实 HAP 的验证结果、脚本、证据、角色分工与接口草案（2026-12-24） |
+| [docs/P5-SUMMARY.md](docs/P5-SUMMARY.md) | P1–P5-D4 事实汇总：两条执行路径、组件能力清单、关键裁决与不做的、数字/复现、已知限制与下一步（不改变契约） |
 | [tools/image/extract_sysroot.py](tools/image/extract_sysroot.py) | 从模拟器 ext2 镜像提取 sysroot / 解析 DT_NEEDED 闭包 |
 | [Cargo.toml](Cargo.toml) | workspace：`crates/hapsim-{dscore,profile,plan,launch,run,hap,install,cli}` |
 | [crates/hapsim-cli/](crates/hapsim-cli/) | `hapsim` 命令：`run`（P4-A `--hap` 预检 + P4-B 安装/启动接线）、`<hap>`、`profiles`、`instances`、`path`、`completion`、`version`（workspace 八个 crate） |
