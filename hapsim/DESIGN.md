@@ -243,7 +243,11 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
   一次聚合的 `validate_metadata`；任一失败 → `hap-metadata-invalid`
   （message 带字段位置）。聚合调用是 §12“P4 前置验收”要求接线的项，但
   其行为是三个逐字段 helper 的合取，行为测试无法区分，接线由代码审查
-  确认；拒绝行为由逐字段路径与 fixture 覆盖。module.json 存在时
+  确认；拒绝行为由逐字段路径与 fixture 覆盖。这是**纵深冗余**：聚合的
+  `validate_metadata` 末尾会把同批字段再过一遍，删掉任一逐字段调用点仍有
+  聚合门兜底（复核实测：删 `validate_module_name(module)` 调用，P6-H 109
+  例全绿），所以名称字段用例守的是整体拒绝、不是单个调用点；单点定位
+  由代码审查确认。module.json 存在时
   config.json 只参与 bundleName 比较，该值也先过
   `validate_bundle_name`（不合语法是 `hap-metadata-invalid`，不再进入
   mismatch detail）；JSON 解析拒绝重复对象键（同值/异值都算
@@ -581,7 +585,8 @@ P6-D 打 ZIP 字节层、P6-E 打 conf/argv，本批补控制流最复杂的
   （`validate_bundle_name`/`validate_name`），非法值根本进不了 detail。
 - **已修（真问题，带回归）**：① JSON 解析器原先无深度/值/字符串上限，
   深嵌套 1 MiB metadata 可耗尽栈（abort/rc≠2）；现在 `json.rs` 在读满前
-  fail-closed，单测与 P6-H 两侧用例锁定。② 重复对象键原先由 `BTreeMap`
+  fail-closed，阈值两侧由 `json.rs` 单测锁定，“读满前就拒绝”的位置由
+  P6-H 的超大输入用例（深度/串/值数）锁定。② 重复对象键原先由 `BTreeMap`
   静默 last-wins，不同读取方可能取不同值；现在一律拒绝。③
   module.json 存在时 config.json 的 bundleName 只比较、不校验，原样插进
   `hap-metadata-mismatch` 的 detail；一个 JSON `\u000a` 就能在 stderr
