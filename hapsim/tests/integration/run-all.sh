@@ -432,6 +432,13 @@ fi
 echo "== P4 (profiles trust + HAP preflight/signature boundary)"
 "$root/tests/integration/p4.sh" | tail -1
 
+# P6-D hard gate: deterministic HAP preflight mutation fuzzing.  No network,
+# no emulator; the fuzz body is capped at 60 s and the case list is
+# byte-identical across runs.  Placed right after P4 so a preflight regression
+# surfaces next to the fixture acceptance it extends.
+echo "== P6-D (deterministic HAP preflight mutation fuzz)"
+"$root/tests/integration/p6d-fuzz.sh" | tail -1
+
 echo "== P1/P2 integration"
 "$root/tests/integration/p1.sh" | tail -1
 

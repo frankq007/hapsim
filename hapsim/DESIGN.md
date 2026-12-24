@@ -312,6 +312,42 @@ Step 2，入口见 Step 6）：
   运行。profile 内容本身没有签名/来源摘要，因此仍不应把 profile 当作
   可信输入。
 
+**P6-D：HAP 预检的确定性变异模糊（`tests/integration/p6d-fuzz.sh` +
+`p6d_fuzz.py`，owner 2026-12-24）**。把“坏包被误判 OK / panic / 非类型化
+失败”做成可门禁的测试网，只作用于 P4-A 预检，不改 engine/模拟器路径：
+
+- **变异器与种子**：Python 3 标准库（无第三方依赖）按**固定种子列表**与
+  **固定算子列表**工作；种子档案 = `tests/hap/*.hap` 的 good fixture
+  （deflate/stored/FA/stage/前置字节/带 payload）+ 运行时用 stored 方式
+  生成的“最小合法 HAP”。每 case 的字节修改由 `(base, operator, seed)`
+  唯一决定（算子内的偏移/掩码/谎言值只由整数 seed 选取），不读系统随机、
+  时钟或目录枚举顺序；变异体写入 `tempfile.mkdtemp`，不入库。算子覆盖：
+  单/多字节翻转（本地头、中央目录、EOCD、数据区）；name/extra/comment
+  长度与 compressed/uncompressed size 篡改（超上限、超声明、欠声明）；
+  EOCD offset/size/条目数/注释长度、追加与截断（头/中央目录/EOCD 中途）；
+  非 UTF-8/超长/绝对路径/`..`/反斜杠/盘符/NUL 名；符号链接标志；ZIP64
+  哨兵、多盘、加密标志、未知压缩；以及合法 EOCD 注释注入伪事件行。
+- **断言**：共用真实 CLI 子进程作为 oracle（文本 + `--json` 两种）。任何
+  case 的 rc 只能是 0 或 2（不是 101/信号），stderr/stdout 不含
+  `panicked at`/`RUST_BACKTRACE`/`stack backtrace`；失败必须 exit 2、
+  stderr 单行、`--json` 的 `error.code` 属于已知 `hap-*` 集合（限额类
+  另断言具体 token，如 `hap-entry-too-large`/`hap-zip-unsafe`）；成功只
+  允许出现在**显式 allowed-OK 表**（合法注释注入须 OK 且不回显伪事件行、
+  翻转预检从不读取的非元数据 payload），其它任何 `preflight=ok` 即失败。
+  另有一张“已知坏类 fixture 必须失败”的固定表（zip-slip/符号链接/坏名/
+  缺 entry/坏 metadata/zip64 与多盘/size 谎报等按现有 token），保证既有防护不回退。
+- **限额不可绕过**：`超上限声明`（元数据 1 MiB、总量 64 MiB）与
+  “4 MiB 中央目录附近”（声明 `cd_size` 超限 + 既有 `big-cd-lie` 实际
+  遍历超限）都断言既有类型化 token。
+- **规模与时间**：106 例（7 baseline + 25 known-bad + 74 变异），fuzz 体
+  ≤60s 硬预算（`timeout`，实测 ~0.3s）；`run-all.sh` 在 P4 之后接入。
+  同一提交两次运行用例输出逐字节一致（仅 wrapper 的 `elapsed=` 行）。
+  变异抽查：去掉符号链接拒绝、去掉 `validate_name` 白名单，各自使对应
+  case 变红（红—还原）。
+- **不覆盖及原因**：真实解压炸弹（几十 MB 全零压缩块）会耗尽测试机资源，
+  只测“声明解压尺寸超上限”的头部谎言且不解压；签名验证语义不在 P4-A
+  （预检不校验签名），设备侧行为不在进程内可测。
+
 ### Step 2 — 安装/暂存
 
 **P4-B 第 1 轮已实现（owner 2026-12-22 裁决，`crates/hapsim-install`）**：
