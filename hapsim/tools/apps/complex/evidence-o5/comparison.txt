@@ -1,6 +1,16 @@
 # O5 two-run record + host replay (2026-12-24T22:25:00Z)
 # host: Linux 6.6.87.2-microsoft-standard-WSL2, HAP sha256 0facaad4932c033b5b4aa6492435b489c5b101db93cb88e07d70ec392fd718f0
-# steps: default (P7-B six-step chain: home -> detail -> back -> settings -> toggle -> scroll)
+# steps: default
+#
+# Format: current `repro.sh full` layout (tools/apps/complex/evidence-o5/repro.sh @ b48ffe5).
+# This snapshot's session recorded run3/run4 and replayed into out3/out4; a fresh
+# repro.sh names the first/second side run1/run2.  Frames, canonical UITrees,
+# input/events.json and the replay-side SHA256SUMS/replay.json are deterministic
+# assets and should reproduce byte-for-byte.  The manifest.json row is THIS
+# session's recording identity (re-signing the HAP or a different tool/image
+# environment changes it): do not compare manifest rows across sessions.
+# The concrete step assertions this session checked are enforced by repro.sh's
+# assert_chain, not repeated in this file.
 
 ## byte-identical across the two recordings (sha256 side A / side B, cmp rc)
 2cd92e6f01054ef473d83042dd89280b904aaa1d20887503b5a180c64be8bf45  manifest.json  sha_b=2cd92e6f01054ef473d83042dd89280b904aaa1d20887503b5a180c64be8bf45  cmp_rc=0
@@ -18,15 +28,7 @@ f2dcc83e5c5d1c2eb88273038c5f9fb94c0ada12bfb2ec539d8d16226cc3501f  uitree/0005-05
 56eaf10d9323d8aeec6ed443d93baa9595690a7c1b160f13f443d7006cc18e49  uitree/0006-06-settings-scrolled.canon.txt  sha_b=56eaf10d9323d8aeec6ed443d93baa9595690a7c1b160f13f443d7006cc18e49  cmp_rc=0
 47183edfa60e439c9ff1080fe8253004bcc51cf2f4486e5e8847a167b7bf4c33  input/events.json  sha_b=47183edfa60e439c9ff1080fe8253004bcc51cf2f4486e5e8847a167b7bf4c33  cmp_rc=0
 
-## canonical chain (run3)
-01-home-initial       p6_home_title|Text|P6 COMPLEX HOME ; p6_home_count|Text|P6-COUNT: 0
-02-detail             p6_detail_title|Text|P6 DETAIL ; p6_detail_item|Text|P6-DETAIL-ITEM: alpha
-03-home-back          p6_home_count|Text|P6-COUNT: 0 (unchanged) ; pagePath pages/Index
-04-settings           p6_settings_state|Text|P6-SETTINGS-STATE: off
-05-settings-toggle    p6_settings_state|Text|P6-SETTINGS-STATE: on
-06-settings-scrolled  p6_settings_state|Text|P6-SETTINGS-STATE: on ; p6_settings_tail|Text|P6-SETTINGS-TAIL
-
-## host replay (emulator stopped); out3 replays run3, out4 replays run4
+## host replay (emulator stopped); out1 replays run1, out2 replays run2
 534f6f2000324d49f4ce1ff50782871ee560ca0ffaafe393e6121ed2ad76ec73  replay.json  sha_b=534f6f2000324d49f4ce1ff50782871ee560ca0ffaafe393e6121ed2ad76ec73  cmp_rc=0
 ab23802d1ff49c588b0907d07ac75b99b762e0d3bfd68954b3d5f6b1b2186965  SHA256SUMS  sha_b=ab23802d1ff49c588b0907d07ac75b99b762e0d3bfd68954b3d5f6b1b2186965  cmp_rc=0
 926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  frames/0001-01-home-initial.png  sha_b=926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  cmp_rc=0
@@ -42,7 +44,7 @@ e78b0e86f1c34f50b7fe607788b8d283a7bc0969457039a853494ea5bcc2736f  uitree/0004-04
 f2dcc83e5c5d1c2eb88273038c5f9fb94c0ada12bfb2ec539d8d16226cc3501f  uitree/0005-05-settings-toggle.canon.txt  sha_b=f2dcc83e5c5d1c2eb88273038c5f9fb94c0ada12bfb2ec539d8d16226cc3501f  cmp_rc=0
 56eaf10d9323d8aeec6ed443d93baa9595690a7c1b160f13f443d7006cc18e49  uitree/0006-06-settings-scrolled.canon.txt  sha_b=56eaf10d9323d8aeec6ed443d93baa9595690a7c1b160f13f443d7006cc18e49  cmp_rc=0
 
-## replay PNG == recording PNG (out3 vs run3)
+## replay PNG == recording PNG (out1 vs run1)
 926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  frames/0001-01-home-initial.png  sha_b=926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  cmp_rc=0
 495644e431845ea94914ab91170859f9bfa53af29c1d53faff399ea8b424809f  frames/0002-02-detail.png  sha_b=495644e431845ea94914ab91170859f9bfa53af29c1d53faff399ea8b424809f  cmp_rc=0
 926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  frames/0003-03-home-back.png  sha_b=926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  cmp_rc=0

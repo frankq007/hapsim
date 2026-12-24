@@ -1,7 +1,7 @@
 {
-  "aceDir": "/tmp/o5b/final/ace",
+  "aceDir": "ace",
   "aceLabel": "phone7 real ACE, record --steps none --ability FidelityAbility (frame not committed; see evidence-o5/README.md)",
-  "d1Dir": "/tmp/o5b/final/d1",
+  "d1Dir": "d1",
   "d1Label": "host D1 engine, evidence-o5/d1_frame.sh --size 418x920 (frame not committed)",
   "frames": [
     {

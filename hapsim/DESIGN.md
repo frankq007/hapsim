@@ -4291,17 +4291,21 @@ hapsim replay --bundle <name> --manifest <file> [--out <dir>]
   `frames/<seq4>-<step>.<ext>`），但不链接 engine；现有
   `png_sample.py`/`sha256sum`/`cmp`/D1 证据检查与视觉检查可直接使用。
 - 校验顺序 fail-closed：manifest 自身（JSON/schema/上限）→ `--bundle`
-  绑定 → `SHA256SUMS`（若存在；**必须覆盖它列出的每个文件，包括
-  `manifest.json` 自身**）→ 逐帧 sha/尺寸/D1 PNG 剖面（解压长度不得
-  超声明）→ 原始 UITree 与 canonical（现算再比对）→ `seq` 连续唯一
-  → 输入（事件与 `steps[].inputs` **双向**一一对应）→ 终态 → 多余文件。
+  绑定 → `SHA256SUMS`（若存在；**清单存在时必须覆盖 `manifest.json`，
+  并校验它列出的每个文件；不存在时不做完整性校验**）→ 逐帧 sha/尺寸/
+  D1 PNG 剖面（解压长度不得超声明）→ 原始 UITree 与 canonical（现算再
+  比对）→ `seq` 连续唯一 → 输入（事件与 `steps[].inputs` **双向**一一
+  对应）→ 终态 → 多余文件。
   输出先写临时目录，全部通过后原子 rename，失败不留半成品。
 - 读取上限先于读取：`SHA256SUMS` ≤1 MiB/≤4096 行、所列单资产按种类
   上限（未声明资产 ≤16 MiB）、所列资产合计 ≤64 MiB，全部按 stat 判定
   后才开始 64 KiB 分块流式摘要；帧的 2 MiB 判定同样在任何整文件读取前。
-- **信任模型**：manifest 既是唯一输入又是完整性锚点，`SHA256SUMS` 可选；
+- **信任模型**：manifest 既是唯一输入又是完整性锚点，`SHA256SUMS` 可选，
+  但**存在时必须列出 `manifest.json` 自身**（清单不完整＝输入非法）；
   replay 证明 fixture 自洽 + 主机材料化确定性，**不证明来源**。环境身份
-  可为 `unknown`/空，入库 fixture 不能仅凭仓库独立重建来源；来源证明需
+  可为 `unknown`/空（含 `profilePath`：探测失败或来源无法按检出/包根
+  归一化时，主机原文只进 `record-info.json`），入库 fixture 不能仅凭
+  仓库独立重建来源；来源证明需
   外部锚（真机两遍录制记录、镜像/版本钉住，或未来 `--expect-manifest-sha256`，
   本批不实现）。已知限制：record 的 all-or-nothing 是 Drop 级（崩溃/
   SIGKILL 会留半棵证据树）；replay `--force` 先删旧输出再 rename
@@ -4338,7 +4342,7 @@ HAPSIM-REPLAY-FAIL reason=<token> detail=<sanitized>
 | record | `collect-failed` | 1 | 同上 |
 | record | `evidence-dir-invalid` | 2 | 环境；record 自身不建证据目录，沿用 §19 词表 |
 | record | `config` | 2 | 环境 |
-| record | `record-out-exists` | 2 | 输出目录已存在（不覆盖） |
+| record | `record-out-exists` | 2 | 输出目录已存在（不覆盖；stat 本身失败归 `config`） |
 | record | `record-unstable` | 1 | 稳定窗口内 UITree 不收敛 |
 | record | `record-selfcheck-failed` | 1 | 录制后主机回放自检失败（record 不跑第二遍；两遍录制一致性由仓库外 `repro.sh` 人工比较） |
 | record | `record-expect-failed` | 1 | **P7-B**：采集成功，但某个步骤的 canonical 行/`pagePath`/“与上一步不同”断言不符 |
@@ -4348,8 +4352,8 @@ HAPSIM-REPLAY-FAIL reason=<token> detail=<sanitized>
 | replay | `bundle-mismatch` | 2 | `--bundle` 与 manifest 不符 |
 | replay | `asset-missing` / `asset-extra` | 2 | 缺失 / 多出未被引用资产 |
 | replay | `asset-unsafe-path` | 2 | 绝对路径、`..`、符号链接、反斜杠、盘符、NUL |
-| replay | `asset-sha-mismatch` | 1 | `SHA256SUMS` 摘要不符（含 manifest 自身未覆盖） |
-| replay | `sha256sums-invalid` | 2 | 清单非法 |
+| replay | `asset-sha-mismatch` | 1 | `SHA256SUMS` 摘要不符 |
+| replay | `sha256sums-invalid` | 2 | 清单非法（含「清单存在但未列 `manifest.json`」） |
 | replay | `sha256sums-too-large` | 2 | `SHA256SUMS` 超 1 MiB/4096 行，或所列资产合计超聚合上限；读取前即拒 |
 | replay | `asset-too-large` | 2 | `SHA256SUMS` 列出的未声明资产超单资产上限；读取前即拒 |
 | replay | `frame-sha-mismatch` / `uitree-sha-mismatch` / `canon-mismatch` | 1 | 内容校验失败 |

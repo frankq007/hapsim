@@ -20,7 +20,12 @@
   [docs/P7-B-NOTES.md](../../../../docs/P7-B-NOTES.md) §1）。
 - 结果：两遍录制的 manifest、6 张帧、6 份 canonical、`input/events.json`
   逐字节一致；**停模拟器后**两次回放输出逐字节一致，回放 PNG 与录制帧
-  逐字节相同。canonical 断言见 `comparison.txt` 的 “canonical chain”。
+  逐字节相同。六步链的 canonical 断言由 `repro.sh` 的 `assert_chain`
+  当场检查（不重复写进 `comparison.txt`）。
+- `comparison.txt` 用当前 `repro.sh full` 的格式（头里注明脚本 commit 与
+  两侧来源）。帧/canon/events 与回放侧 `SHA256SUMS`/`replay.json` 是确定性
+  资产；`manifest.json` 行是**该趟录制**的身份（重签 HAP 或换环境即变），
+  不要跨会话比对 manifest 行。
 - 稳定资产与豁免项：日志、原始 UITree（含易变 window id）、
   `record-info.json` 不参与逐字节一致，仍在 `comparison.txt` 中列两侧 sha。
 - 环境身份口径同 P7-A：manifest 的 `environment.emulator/uitest/signTool`
@@ -49,6 +54,9 @@
   了未实现组件的证据，也不是门禁**。
 - 差异图 `diff/0001-0001-fidelity.png` 有 1.54 MB，不入库；sha 见
   `fidelity/sha256sums.txt`。
+- `fidelity/report.json` 的 `aceDir`/`d1Dir` 只写会话内相对占位（`ace`、
+  `d1`）：当趟实际目录在 `WORK` 下（如 `/tmp/hapsim-o5-evidence/fidelity/…`），
+  不把主机绝对路径写进入库证据；帧与差异图按 `fidelity/sha256sums.txt` 核对。
 
 ## 3. 复现
 
@@ -115,7 +123,8 @@ HAPSIM-REPLAY-DONE steps=6 frames=6 out=/tmp/o5/out3 report_sha256=534f…
 
 设备帧约 1256×2760，超过 D1 的 2,097,152 像素上限；录制按固定比例最近邻
 缩放到应用窗口内的 418×920（`crop` 记录原矩形），PNG 落在 D1 剖面与
-2 MiB 文件上限内。
+2 MiB 文件上限内。回放只校验帧的 `w`/`h` 与 PNG 尺寸；`crop` 是录制
+来源的审计字段，回放**不重做裁切**。
 
 ## 5. 入库 fixture 与体积策略
 

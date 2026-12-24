@@ -42,7 +42,7 @@ fixture 的完整性与材料化的确定性，不是 hapsim 自己在进程内�
 | 归一化 | 解码 guest PNG → 裁到**应用窗口区域**（由该步 UITree 根节点 `bounds` 得出）→ 按固定遮罩列表打码易变区域 → 以 **D1 帧 sink 的 PNG 剖面**重编码 | 见 §3；只有归一化后两遍录制才可能逐字节一致 |
 | 文件 | `frames/<seq4>-<step>.png`，`<seq4>` 从 `0001` 起、与 manifest 顺序一致 | 顺序可从文件名复核 |
 | 回放格式 | 回放重建的帧**必须与 D1 帧 sink 同格式同命名**（RGBA8/PAM/PNG + `frames/<seq4>-<step>.<ext>`），即使回放不链接 engine 的 C sink | 现有 `png_sample.py`/`sha256sum`/`cmp`/D1 证据检查与视觉检查直接可用 |
-| 元数据 | 每帧记 `sha256`（整文件）、`w`/`h`（归一化后）、`crop`（相对设备屏幕的裁切矩形）、`maskRects`（该帧实际应用的遮罩） | 回放与审计都需要可复算 |
+| 元数据 | 每帧记 `sha256`（整文件）、`w`/`h`（归一化后）、`crop`（相对设备屏幕的裁切矩形）、`maskRects`（该帧实际应用的遮罩） | 回放校验 `sha256`/`w`/`h`（PNG 尺寸）；`crop`/`maskRects` 是录制来源的审计字段，回放不重做裁切 |
 | 帧号/时间戳 | manifest 记 `seq` 与相对时间 `tMs`（相对录制开始，**允许变化，不进逐字节一致要求**） | 时间戳不是证据本体 |
 | 兼容 | PNG 剖面固定为：8-bit、colour type 6（RGBA）、非交错、逐行 filter=None、stored deflate（`0x78 0x01`）、只含 IHDR/IDAT/IEND、无附属 chunk | 与 `native/framesink` 的 PNG 输出完全同构（见 `native/framesink/framesink.c` PNG 段），现有 `png_sample.py`/`sha256sum`/`cmp` 可直接读 |
 
@@ -121,7 +121,11 @@ complex 的完整设备帧（约 1256×2760）超出该像素上限，因此**�
      不同身份；实现把它放在易变的 `record-info.json`（`hapPath`）；
    - 环境身份：emulator 版本字符串、hdc 版本、uitest 版本、签名工具版本、
      system image `{apiVersion,abi,version,sha256}`、profile 相对路径与 sha。
-     **字段可为 `unknown` 或空**：环境探测失败时 record 不会伪造版本；
+     profile 路径按**稳定锚点**（检出/包根，来自运行中的可执行文件与
+     环境，不用 cwd）归一为相对身份；归一化不了（如仓外绝对路径）时
+     `profilePath` 写空串，主机原文只进 `record-info.json`（`profilePath`，
+     与 `hapPath` 同处）。**字段可为 `unknown` 或空**：环境探测失败**或
+     profile 来源无法归一化**时 record 不会伪造值；
      因此入库 fixture **不能只凭仓库内容独立重建其来源**（见 §6、§9.8）；
    - `recordScript` 相对路径与 sha；
    - `deviceSize`（如 `[1256,2760]`）与 `maskRects`（固定遮罩列表）；
@@ -131,6 +135,8 @@ complex 的完整设备帧（约 1256×2760）超出该像素上限，因此**�
      随启动变化），写入 sha 会破坏 manifest 的逐字节一致；canonical 已
      去掉这些字段，因此 canonical sha 必填。手工 fixture 可带
      `rawSha256`，回放会额外校验它；
+   - `inputs`：顶层 `{path, sha256}`，指向 `input/events.json`（回放读取并
+     校验该摘要，见 §2）；
    - `limits`：本 fixture 声明的解析上限（见 §5）；
    - `finalState`：最后一步的 canonical sha 与最后一帧 sha。
    - **不含**墙钟时间、原始 device id、主机名、耗时。
@@ -139,7 +145,7 @@ complex 的完整设备帧（约 1256×2760）超出该像素上限，因此**�
 2. `record-info.json`——**易变、仅供审计**，不要求逐字节一致：
    `recordedAt`（ISO-8601）、`durationMs`、`hostname`、
    `deviceIdSha256`（device id 的 SHA-256，**不存原文**）、
-   采集耗时、hilog 原始行数。
+   `hapPath`/`profilePath`（主机局部原文）、采集耗时、hilog 原始行数。
 
 `SHA256SUMS` 覆盖两份 manifest 与全部资产；只有 `manifest.json` 进入
 “两遍逐字节一致”的验收。
@@ -158,9 +164,11 @@ complex 的完整设备帧（约 1256×2760）超出该像素上限，因此**�
     反斜杠、盘符、NUL → fail-closed）。
 - 校验顺序（任一步失败即停，fail-closed）：
   1. `manifest.json` 自身：存在、可解析、受 §5 上限约束、schema 合法；
-  2. 与 `--bundle` 一致；`sha256sums` 若存在则先整体校验（它必须覆盖
-     其列出的每个文件，**包括 `manifest.json` 自身**；尺寸/行数/聚合
-     上限在读取前判定）；
+  2. 与 `--bundle` 一致；`sha256sums` 若存在则先整体校验：**清单存在时
+     必须覆盖 `manifest.json` 自身**（缺该行 → `sha256sums-invalid`，
+     exit 2；摘要不符 → `asset-sha-mismatch`，exit 1），并校验它列出的
+     每个文件；清单不存在则不做完整性校验，回放只证明 fixture 自洽
+     （尺寸/行数/聚合上限始终在读取前判定）；
   3. 逐帧：文件存在且**恰好一次**、`sha256` 等于 manifest、尺寸/上限
      合法、按 D1 PNG 剖面可解码（解压输出不得超声明）；
   4. 逐 UITree：原始 JSON 合法且 sha 匹配；canonical 文件 sha 匹配；
@@ -294,7 +302,7 @@ HAPSIM-REPLAY-FAIL reason=<token> detail=<sanitized>
 |---|---|---|
 | record | `hdc-missing` / `emulator-not-running` / `device-ambiguous` | 沿用 §19 |
 | record | `install-failed` / `launch-failed` / `collect-failed` / `evidence-dir-invalid` / `config` | 沿用 §19 |
-| record | `record-out-exists` | 输出目录已存在（不覆盖） |
+| record | `record-out-exists` | 输出目录已存在（不覆盖；stat 本身失败归 `config`） |
 | record | `record-unstable` | 稳定窗口内 UITree 不收敛 |
 | record | `record-selfcheck-failed` | 录制后主机回放自检失败（不做第二遍录制） |
 | record | `record-frame-too-large` | 帧无法压进 D1 上限 |
@@ -303,7 +311,7 @@ HAPSIM-REPLAY-FAIL reason=<token> detail=<sanitized>
 | replay | `bundle-mismatch` | `--bundle` 与 manifest 不符 |
 | replay | `asset-missing` / `asset-extra` | 缺失 / 多出未被引用资产 |
 | replay | `asset-unsafe-path` | 绝对/`..`/符号链接/反斜杠/盘符/NUL |
-| replay | `asset-sha-mismatch` / `sha256sums-invalid` | `SHA256SUMS` 摘要不符（含 manifest 自身）/ 清单非法 |
+| replay | `asset-sha-mismatch` / `sha256sums-invalid` | `SHA256SUMS` 摘要不符 / 清单非法（含「清单存在但未列 `manifest.json`」，exit 2） |
 | replay | `sha256sums-too-large` / `asset-too-large` | 清单超限 / 未声明资产超限；读前拒 |
 | replay | `frame-sha-mismatch` / `uitree-sha-mismatch` / `canon-mismatch` | 校验失败 |
 | replay | `frame-order` | 重复/跳号/乱序 |
@@ -421,6 +429,15 @@ stored-deflate 剖面（8-bit RGBA、filter=None、仅 IHDR/IDAT/IEND），
   不“尽量解析”。现有 `--via-emulator` 的 O_EXCL/权限/消毒不变式在
   record 路径继续适用。
 
+### 5.1 已知限制（与 DESIGN §19、README 同口径）
+
+- record 的 all-or-nothing 是 **Drop 级**：正常错误会删掉本次新建的输出
+  目录，但崩溃/SIGKILL/断电仍可能留下半棵证据树；record 不覆盖已有目录，
+  重跑必须用新的 `--out`。
+- replay 的 `--force` 先 `remove_dir_all(<out>)` 再 rename 临时树；若
+  rename 失败，**旧输出已经删除**。除这一处外，失败都发生在 rename 前，
+  不留半成品；两者都未在本批改为崩溃级/三步式。
+
 ---
 
 ## 6. provenance 与许可
@@ -462,6 +479,8 @@ stored-deflate 剖面（8-bit RGBA、filter=None、仅 IHDR/IDAT/IEND），
    - manifest 超 JSON 上限/坏 schema → `manifest-invalid`，exit 2；
    - 改 manifest 字段（含 `module`/`environment` 这类不被消费的字段）而
      不同步 `SHA256SUMS` → `asset-sha-mismatch`，exit 1；
+   - `SHA256SUMS` 存在但删掉 `manifest.json` 行 → `sha256sums-invalid`，
+     exit 2（清单不完整＝输入非法）；
    - `SHA256SUMS` 超 1 MiB/超 64 MiB 聚合、根目录大文件 →
      `sha256sums-too-large`/`asset-too-large`，exit 2（读取前即拒）；
    - 悬空 `steps[].inputs` → `input-invalid`，exit 2；

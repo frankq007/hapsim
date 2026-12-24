@@ -370,6 +370,20 @@ mod tests {
     }
 
     #[test]
+    fn rejects_a_one_byte_archive_comment() {
+        // The smallest non-empty comment.  Paired with the three-byte case
+        // below so `!= 0` and the length boundary are both covered: a check
+        // loosened to `> 1` still refuses 3 bytes and would pass that test.
+        let mut data = eocd(0, 0, 0, 0, 0, 0);
+        let len = data.len();
+        data[len - 2..].copy_from_slice(&1u16.to_le_bytes());
+        data.extend_from_slice(b"X");
+        let err = scan_limits(&data).unwrap_err();
+        assert_eq!(err.problem, Problem::Comment);
+        assert!(err.detail.contains("comment"), "{}", err.detail);
+    }
+
+    #[test]
     fn rejects_a_nonempty_archive_comment() {
         // The device refuses any non-empty EOCD comment, so preflight must
         // too: this is the benign control, not a malformed archive.

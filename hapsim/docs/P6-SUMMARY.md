@@ -331,7 +331,7 @@ P6 的实跑结果：
 
 | 项 | 实跑结果 | 命令 |
 |---|---|---|
-| workspace `cargo test` | **267 = 242 单元 + 25 CLI 黑盒**（离线、`--locked`；P6 结束时为 241 = 216 + 25，P7-A 新增 `hapsim-o5` 22 + `o5record` 3 个单测，复核批新增 1 个 sha256 增量单测） | `CARGO_NET_OFFLINE=true cargo test --workspace --locked` |
+| workspace `cargo test` | **273 = 248 单元 + 25 CLI 黑盒**（离线、`--locked`；P6 结束时为 241 = 216 + 25，P7-A 新增 `hapsim-o5` 22 + `o5record` 3 个单测，复核批新增 1 个 sha256 增量单测，复核残余批新增 5 个：replay 缺 manifest 行 1 + `o5record` profile 归一化 3 + eocd 1 字节注释 1） | `CARGO_NET_OFFLINE=true cargo test --workspace --locked` |
 | P6-D | **108 例**，`HAPSIM-P6D-OK cases=108`（实测 0.2 s） | `tests/integration/p6d-fuzz.sh` |
 | P6-E/P6-F | **165 例**（P6-E 140 + P6-F 25），`HAPSIM-P6E-OK cases=165`（实测 0.3 s） | `tests/integration/p6e-fuzz.sh` |
 | P6-H | **109 例**（4 baseline + 4 known-bad + 101 变异，24 allowed-OK 两侧），`HAPSIM-P6H-OK cases=109`（实测 0.9 s） | `tests/integration/p6h-fuzz.sh` |

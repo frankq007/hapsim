@@ -303,6 +303,18 @@ def list_frames(directory: str) -> list[str]:
     return names
 
 
+def dir_label(path: str) -> str:
+    """Session-local identity for a frame directory.
+
+    The report may be committed as evidence, so it must not embed a host
+    absolute path (the input directories live under a per-run work dir).  The
+    leaf name (`ace`, `d1`, ...) keeps the two sides distinguishable; the
+    provenance labels carry the meaning.
+    """
+    leaf = os.path.basename(os.path.normpath(path))
+    return leaf or path
+
+
 def diff_pair(
     ace_path: str, d1_path: str, pixel_threshold: int
 ) -> tuple[dict, bytes, int, int]:
@@ -526,10 +538,10 @@ def main(argv: list[str]) -> int:
             "schemaVersion": 1,
             "kind": "hapsim-o5-frame-compare",
             "note": args.note,
-            "aceDir": args.ace,
-            "d1Dir": args.d1,
-            "aceLabel": args.ace_label or args.ace,
-            "d1Label": args.d1_label or args.d1,
+            "aceDir": dir_label(args.ace),
+            "d1Dir": dir_label(args.d1),
+            "aceLabel": args.ace_label or dir_label(args.ace),
+            "d1Label": args.d1_label or dir_label(args.d1),
             "pixelThreshold": args.pixel_threshold,
             "rateThresholdPercent": args.rate_threshold,
             "frames": pairs,
@@ -540,8 +552,8 @@ def main(argv: list[str]) -> int:
         lines = [
             "# ACE vs D1 frame comparison",
             "",
-            f"- ACE: `{args.ace_label or args.ace}`",
-            f"- D1: `{args.d1_label or args.d1}`",
+            f"- ACE: `{args.ace_label or dir_label(args.ace)}`",
+            f"- D1: `{args.d1_label or dir_label(args.d1)}`",
             f"- pixel threshold: {args.pixel_threshold}; "
             f"whole-rate label threshold: {args.rate_threshold}%",
         ]

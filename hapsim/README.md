@@ -105,7 +105,7 @@ tools/                                  tools/
 | [tests/integration/p6e-fuzz.sh](tests/integration/p6e-fuzz.sh) | P6-E/P6-F **硬门禁**（无网络/无模拟器/无 KVM）：确定性 engine conf/arg 解析变异模糊。oracle 是 `native/engine/build.sh` 的宿主 engine（`cc -DHAPSIM_NO_RUNTIME`，与镜像 engine 共用 conf.c/launcher.c）加真实 CLI。固定种子列表（`[0,1,2,7,13]`）+ 固定算子，按 `(base, operator, seed)` 变异到临时目录（不入库）：`launcher.conf` 键值/引号/空值/超长行/NUL/控制字节/CRLF/重复键/未知键/保留键/非法 UTF-8/注释/BOM/缺键；`${NAME}` 未闭合/未知变量；param 合并 `param_file < conf param < persist.para`（保留键不可被 persist 覆盖）；`persist.para` 只读且坏行不假成功；engine argv 重复/缺值/`--` 值/超长；CLI 重复开关/缺值/非 UTF-8 argv/互斥组合（正反顺序同结果）。断言：exit 0/2、无 panic/abort、失败类型化（`config-error`/`usage-error`，宿主 live 为 `runtime-stub`）、**`HAPSIM-*` 物理行不可注入**（严格 `splitlines()` 下每个 `HAPSIM-` 行必须是该流允许的前缀；conf/argv 里的换行或 CR 不得伪造新事件行）、`appStarted=true` 不得出现；**P6-F 上限**：`launcher.conf` 单行 64 KiB/文件 1 MiB/条目 1024，`param_file` 与 `persist.para` 单行 64 KiB/文件 1 MiB/行数 4096，CLI argv 单元素（含 `--key=value`）64 KiB——每类都有“恰好等于阈值通过 / 超 1 字节类型化拒绝”两侧用例（C 侧 9 条 at 用例断言 rc==0，失败支路不能靠“没有 expected_reason”混过；CLI 接受侧由 `limits.cli_generated_conf_line` 端到端用例钉住——CLI rc=0 写出 conf；size 的 fstat 层与字节计数层用不同 detail 与 FIFO 用例分开看守；`conf-*`/`param-*` token、CLI `usage` exit 2，`--json` 单文档；均先于 profile/HAP/data-root/hdc 读取）；另有 1 条 CLI→engine 端到端用例钉住“CLI 单 argv 64 KiB 与 engine 单 conf 行 64 KiB 是两道防线”；**165 例**（P6-E 140 + P6-F 25：22 上限两侧 + 2 FIFO + 1 端到端），预算 ≤60s（实测 ~0.4s），门禁内跑两遍并 `cmp` 逐字节一致。不覆盖资源耗尽压测（多 GB 文件/百万行；上限不等于压测）、非规则文件/无终止符流与签名/设备行为 |
 | [tests/integration/p6h-fuzz.sh](tests/integration/p6h-fuzz.sh) | P6-H **硬门禁**（无网络/无模拟器）：确定性 HAP metadata JSON 变异模糊。语料 = `tests/hap` good fixture 里的 `module.json`/`config.json`（启动时打印 5 行语料来源，含 fixture/entry 的 SHA-256），每例用固定字段、零 DOS 时间戳的 stored ZIP 重建（容器不变，只有 JSON 变），按 `(base, operator, seed)` 生成到临时目录（不入库）。覆盖：深度（数组/对象，128 通过、129 拒绝）、值计数（262144 两侧）、单字符串/键长（256 KiB 两侧）、重复键（同值/异值）、类型错位（数字当字符串、对象当数组、字符串当布尔、null 当对象）、缺必填/多余未知、非法 UTF-8、UTF-8/UTF-16 BOM、裸 `NaN`/`Infinity`/`-Infinity`（以及字符串形态）、超长数组、孤立高/低代理、合法代理对、`\u0000`、`\u2028/\u2029`（转义与原始字节，值内、未知字段、bundleName 与名称字段）、名称字段（`module.name`/`mainElement`/`ability`）的 U+000A/U+2028、bundleName 6/7/8/128/129 与首字符/`-`、module/ability 255/256、versionName 64/65（经 `run --hap` 写前门）、versionCode 数值边界、config.json bundleName 的换行/CR/U+2028/NUL 注入。断言：exit 0/2、无 panic/abort、失败类型化（`hap-json-invalid`/`hap-metadata-invalid`/`hap-metadata-mismatch`）、限额/重复键另钉 parser message 子串（`nesting too deep`/`too many values`/`string too long`/`duplicate object key`），300/600 KiB 串与 ~938 KB 值数用例把 `at byte N` 钉在上限附近而非 EOF、**stderr 单物理行且无 `HAPSIM-`/伪造标记行**（严格 `splitlines()` 同时切 CR/VT/FF/NEL/U+2028/U+2029）、单次调用 ≤500 ms（实测整器 ~0.9 s）、两遍各 ≤60 s 且事后合计超时即红；**109 例**（4 baseline + 4 known-bad + 101 变异，其中 24 个显式 allowed-OK 两侧），门禁内跑两遍 `cmp` 逐字节一致。同一解析器也作用于 profile/UITree：含重复键的 profile 在列表中降级为 `ProfileWarning`（直接加载仍是 `profile` 错误），UITree 解析失败走既有 `collect-failed`（DESIGN P6-H）。不覆盖 P4-A 不读的 `pack.info`/`resources.index`/权限/`compileSdkVersion`（未知字段只断言被忽略）、JSON5 源码与设备侧行为 |
 | [tests/integration/p6i-extract.sh](tests/integration/p6i-extract.sh) | P6-I 工具硬门禁（无模拟器/网络/KVM）：`tools/image/extract_sysroot.py extract` 解出 0 项必须 **exit 2** 且 stderr 含 `reason=extract-empty`（qcow2-only deploy 目录即 0 项；修前以 0 退出并打印 `extracted 0 entries`，是假成功）；同一脚本用 `mke2fs`+`debugfs` 合成最小 ext2 fixture 断言非空解包仍 exit 0，并钉住既有 `--include` 缺失路径仍 exit 1 |
-| [tests/integration/p7a-replay.sh](tests/integration/p7a-replay.sh) | P7-A **硬门禁**（无模拟器/网络/KVM，≤5s）：主正例跑入库的**真实 phone7 录制裁剪 fixture**（`com.hapsim.p6complex`，裁到 P6-COUNT/TAP 区域，300×120/帧、共 323 KB），断言逐帧 sha、输出 PNG 与入库帧逐字节一致、canonical UITree、`replay.json` 绑定的 manifest/终态 sha、输出 `SHA256SUMS` 自校验、两遍回放逐字节一致；另跑 48×32 合成附加 fixture 覆盖 PAM/RGBA 的 D1 头与 RGBA8 载荷及尺寸边界；负例矩阵 **21 例**逐项钉 reason/exit（+共享 reason 的 `failureDetail` 子串）：篡改帧→`frame-sha-mismatch` 1；改 manifest 字段而不同步 `SHA256SUMS`→`asset-sha-mismatch` 1；缺帧→`asset-missing`、`frames/`/`uitree/`/`input/` 下未被引用的文件→`asset-extra`、重复/跳号→`frame-order`、符号链接/`../`/绝对路径/反斜杠/盘符/NUL→`asset-unsafe-path`（各自 detail 钉层）、超大 manifest→`manifest-invalid`、超 2 MiB PNG→`frame-size-invalid`、超 2M 像素→`frame-size-invalid`、IDAT 超声明→`frame-decode-failed`、`SHA256SUMS` 超 1 MiB 或聚合超 64 MiB→`sha256sums-too-large`、根目录大文件→`asset-too-large`、悬空 `steps[].inputs`→`input-invalid`、bundle 不符→`bundle-mismatch`、out 已存在→`out-exists`，均 2；用例数被钉死，删一例会红），并断言失败不留半成品目录；正例另断言两帧 sha 与像素都不同（把 0002 换成 0001 副本会红） |
+| [tests/integration/p7a-replay.sh](tests/integration/p7a-replay.sh) | P7-A **硬门禁**（无模拟器/网络/KVM，≤5s）：主正例跑入库的**真实 phone7 录制裁剪 fixture**（`com.hapsim.p6complex`，裁到 P6-COUNT/TAP 区域，300×120/帧、共 323 KB），断言逐帧 sha、输出 PNG 与入库帧逐字节一致、canonical UITree、`replay.json` 绑定的 manifest/终态 sha、输出 `SHA256SUMS` 自校验、两遍回放逐字节一致；另跑 48×32 合成附加 fixture 覆盖 PAM/RGBA 的 D1 头与 RGBA8 载荷及尺寸边界；负例矩阵 **22 例**逐项钉 reason/exit（+共享 reason 的 `failureDetail` 子串）：篡改帧→`frame-sha-mismatch` 1；改 manifest 字段而不同步 `SHA256SUMS`→`asset-sha-mismatch` 1；`SHA256SUMS` 存在但删掉 `manifest.json` 行→`sha256sums-invalid` 2（detail 钉 `does not list manifest.json`）；缺帧→`asset-missing`、`frames/`/`uitree/`/`input/` 下未被引用的文件→`asset-extra`、重复/跳号→`frame-order`、符号链接/`../`/绝对路径/反斜杠/盘符/NUL→`asset-unsafe-path`（各自 detail 钉层）、超大 manifest→`manifest-invalid`、超 2 MiB PNG→`frame-size-invalid`、超 2M 像素→`frame-size-invalid`、IDAT 超声明→`frame-decode-failed`、`SHA256SUMS` 超 1 MiB 或聚合超 64 MiB→`sha256sums-too-large`、根目录大文件→`asset-too-large`、悬空 `steps[].inputs`→`input-invalid`、bundle 不符→`bundle-mismatch`、out 已存在→`out-exists`，均 2；用例数被钉死，删一例会红），并断言失败不留半成品目录；正例另断言两帧 sha 与像素都不同（把 0002 换成 0001 副本会红） |
 | [arkts/bootstrap/](arkts/bootstrap/) | `bootstrap.js`/`selftest.js` 与 `hapsim-bootstrap.abc`：ES module 导出 `main(args)`；SamgrHost + 53 个注册项（2 个手写 SA + 51 个空壳） |
 | [spikes/p0/](spikes/p0/) | P0/P0.5 演示：执行 `.abc`；`hap_host` 按 `@bundle:` 记录执行 HAP 的 `ets/modules.abc` |
 | [spikes/p0/runtime-manifest.json](spikes/p0/runtime-manifest.json) | 固定运行时：image/loader/ArkVM/etsstdlib 的版本与 SHA-256；`env.sh` 校验已提取库，`verify-runtime.sh` 校验三张镜像 |
@@ -127,7 +127,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 268 个：243 单元 + 25 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 273 个：248 单元 + 25 CLI 黑盒契约）+ `p1.sh` |
 | `run --via-emulator`（默认关闭）：既有 HAP 预检 → hdc 设备选择 → 安装（可重复 `--hap`，按给定顺序装 entry+HSP，失败反序回滚）→ 启动 → 截图/UITree/hilog → 单个 JSON 文档 + `HAPSIM-EMU-*` 事件；**不启动 engine**，关闭时既有输出逐字节不变 | 已实现 | `cargo test`（emulator 单测）+ `p5d3e.sh`（fake hdc 硬门禁，含 golden 回归与 P6-2C 多包矩阵）+ `p5d3e-real.sh`（真模拟器软门禁，缺前置时 skip 不是 pass） |
 | `record --via-emulator` / `replay`（P7-A）：在真实模拟器上按固定脚本录制归一化帧/UITree/输入/日志与确定性 manifest；`replay` 在主机上不启模拟器、不依赖 p06/sysroot/engine，逐帧校验 sha/尺寸/D1 PNG 剖面、canonical UITree 与终态，并以 **D1 同格式同命名**（RGBA8/PAM/PNG、`frames/<seq4>-<step>.<ext>`）重建。**“真”发生在录制时**：replay 只证明 fixture 完整性与材料化确定性，不重跑 ACE，`appStarted=false` | 已实现（replay 硬门禁；record 需真模拟器，软验证） | `cargo test`（`hapsim-o5` 单测）+ `p7a-replay.sh`（入库 fixture 正例 + 敌意矩阵，≤5s）+ 真模拟器两遍录制（`tools/apps/complex/evidence-o5/`） |
 | `record --steps default/short/none` / `--ability`（P7-B ①）：默认脚本升级为六步链（首页 → 详情 → Back → 设置 → Toggle → 一次滚动），步骤断言失败 `record-expect-failed`；`short` 保留 P7-A 两帧脚本；`--ability` 仅用于保真度对照的 FidelityAbility | 已实现（需真模拟器，软验证） | `cargo test` + 真模拟器两遍录制/回放逐字节一致（`tools/apps/complex/evidence-o5/comparison.txt`） |
@@ -232,6 +232,10 @@ cargo run -q -p hapsim-cli -- run com.example.app --dry-run --headless --json
 cargo run -q -p hapsim-cli -- profiles
 cargo run -q -p hapsim-cli -- profiles tablet
 ```
+
+`tools/reason-exits.tsv`（token→允许的退出码机器表）与
+`tools/docs-token-check.py` 的 reason→exit 交叉核对是**人工门**：按 P6-I
+约定**不接 `run-all.sh`**，忘了跑就没有任何东西会拦下漂移。
 
 profile 目录在**运行期**解析（不依赖编译期仓库路径），顺序是：
 `$HAPSIM_PROFILES` → 可执行文件**带标记**的祖先目录下的 `config/profiles`
@@ -1286,7 +1290,10 @@ hapsim replay --bundle com.hapsim.p6complex --manifest /tmp/o5/run1/manifest.jso
 录制目录：`manifest.json`（确定性身份，两遍逐字节一致）、
 `record-info.json`（时间/设备/耗时等易变审计信息）、`SHA256SUMS`、
 `frames/`、`uitree/`（原始 JSON + canonical 文本）、`input/events.json`、
-`logs/`、`emulator/`（既有 `--via-emulator` 证据的副本）。
+`logs/`、`emulator/`（既有 `--via-emulator` 证据的副本）。确定性
+manifest 不存主机绝对路径：`--profile` 按检出/包根（运行期锚点，非
+cwd）归一为相对身份与 sha，归一化不了时写空串；`hapPath`/`profilePath`
+的主机原文只在 `record-info.json`。
 回放目录：`replay.json`、`frames/`、`uitree/`、`SHA256SUMS`，
 先写临时目录、全部校验通过后原子 rename，失败不留半成品。
 
@@ -1332,8 +1339,9 @@ realpath 必须留在 manifest 目录内，拒绝绝对路径/`..`/反斜杠/盘
 控制字节，并为 manifest JSON、单帧 PNG、解压总量、UITree、日志、步数
 和 `SHA256SUMS`（≤1 MiB/≤4096 行、单资产、≤64 MiB 聚合）设置上限，
 **所有尺寸判定都在整文件读取之前**，摘要按 64 KiB 分块流式计算；
-`SHA256SUMS` 存在时必须覆盖它列出的每个文件，**包括 `manifest.json`
-自身**。录制内容永不被执行。
+`SHA256SUMS` 存在时必须覆盖它列出的每个文件，**且必须列出
+`manifest.json` 自身**（缺该行 → `sha256sums-invalid`，exit 2）；清单
+不存在时不做完整性校验，回放只证明 fixture 自洽。录制内容永不被执行。
 
 **信任模型**：replay 证明的是 **fixture 自洽 + 主机材料化确定性**，不是
 来源真实性——manifest 既是唯一输入又是完整性锚点，今天没有录制侧签名

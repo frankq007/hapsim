@@ -1,6 +1,9 @@
 # reason-exits: machine-readable token -> allowed exit codes (DESIGN 7.13/19 + P7-A)
 # schema: token<TAB>families/side<TAB>allowed-exit-codes<TAB>note
 # allowed-exit-codes: comma-separated codes, or n/a for a diagnostic reason with no exit of its own
+# MANUAL gate: tools/docs-token-check.py cross-checks this table against the code and
+# DESIGN, but it is deliberately not part of tests/integration/run-all.sh -- forgetting
+# to run it means nothing blocks the drift.
 abc-missing	engine	2	DESIGN 7.13: classpath abc missing/unreadable
 abc-invalid	engine	2	DESIGN 7.13: classpath abc is not panda abc
 arkui-page-missing	engine	2	DESIGN 7.13 P5-D0: page abc missing
@@ -81,7 +84,7 @@ asset-missing	o5-replay	2	DESIGN 19 P7-A: referenced asset missing or unreadable
 asset-extra	o5-replay	2	DESIGN 19 P7-A: unreferenced asset present
 asset-unsafe-path	o5-replay	2	DESIGN 19 P7-A: absolute/.. /symlink/backslash/drive/NUL path
 asset-sha-mismatch	o5-replay	1	DESIGN 19 P7-A: SHA256SUMS digest mismatch (content consistency)
-sha256sums-invalid	o5-replay	2	DESIGN 19 P7-A: SHA256SUMS malformed/not UTF-8
+sha256sums-invalid	o5-replay	2	DESIGN 19 P7-A: SHA256SUMS malformed/not UTF-8, or a present list omits manifest.json
 sha256sums-too-large	o5-replay	2	DESIGN 19 P7-A: SHA256SUMS or aggregate assets exceed the read limits
 asset-too-large	o5-replay	2	DESIGN 19 P7-A: undeclared asset exceeds the single-asset limit
 frame-sha-mismatch	o5-replay	1	DESIGN 19 P7-A: frame sha differs (content consistency)
