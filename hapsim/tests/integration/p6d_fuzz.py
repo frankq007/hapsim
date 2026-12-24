@@ -75,8 +75,18 @@ INJECT_MARKER = "P6D-INJECTED-EVENT"
 
 # Committed fixtures asserted to fail preflight, with the typed reason the
 # existing tests already require.  This is the "known bad class must not be
-# OK" net and is what the mutation spot-checks (remove symlink refusal / name
-# whitelist) turn red.
+# OK" net.
+#
+# Coverage split with p4.sh: of the 74 mutations below, 43 pin only a *typed*
+# failure (any known hap-* code); the exact token and branch detail are pinned
+# by p4.sh's per-fixture assertions.  Example: dropping only one of the two
+# validate_name call sites leaves this gate green (the other still refuses)
+# while p4.sh's precise detail assertion goes red.
+#
+# Mutation spot-checks therefore go red only when the *whole* check is
+# removed: both symlink refusals or both validate_name call sites at once.
+# Removing a single branch can be covered by another and stay green here; the
+# individual branches are what p4.sh's fixture detail assertions guard.
 KNOWN_BAD_FIXTURES = [
     ("not-zip", "hap-not-zip"),
     ("bad-metadata-newline", "hap-metadata-invalid"),
