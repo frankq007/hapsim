@@ -6,6 +6,9 @@
 
 “最后更新”按 `git log -1 --format='%ad %h' --date=short -- <file>` 记录
 （P6-I 文档批之前的状态）；P6-I 文档批只改文案/索引，不改变各文档的结论。
+P6-J 文档批新增 [P6-SUMMARY.md](P6-SUMMARY.md)，并按 P6 的实际交付校正
+[P5-SUMMARY.md](P5-SUMMARY.md) 中受影响的计数、门禁位置与路径 B 表述；
+仍不改变任何契约。
 `extract` 空提取 exit 2 的行为修正单独改变 RUNTIME-FROM-IMAGE 的提取工具
 结论，已在该行注明。
 
@@ -13,7 +16,8 @@
 |---|---|---|---|
 | [README.md](README.md) | 本索引：各文档用途、状态与更新依据 | 2026-12-24 新建（P6-I） | 本批提交（P6-I） |
 | [RUNTIME-FROM-IMAGE.md](RUNTIME-FROM-IMAGE.md) | 用 HarmonyOS 模拟器镜像的 so 作运行时：镜像事实、库搜索顺序、提取工具、P0/P0.5/P0.6/P4 的 ABI 与验证 | 参考/证据文档，P0–P0.6 与 P4 入口已验证；不是门禁，契约以 DESIGN 为准；`extract` 解出 0 项 → exit 2 + `reason=extract-empty`（P6-I 行为修正，门禁 `p6i-extract.sh`） | 2026-12-24（P6-I 空提取修正）；此前 2026-12-23 `87d81c9` |
-| [P5-SUMMARY.md](P5-SUMMARY.md) | P1–P5-D4 事实汇总：两条执行路径、组件能力、关键裁决与不做项、数字/复现、已知限制 | 当前有效；计数与 README 对齐（`cargo test` 241 = 216 + 25；shim 198 checks + 消毒 9 checks） | 2026-12-24 `bcf2239`；P6-I 更新 README 章节引用与 p4 fixture 计数 |
+| [P5-SUMMARY.md](P5-SUMMARY.md) | P1–P5-D4 事实汇总：两条执行路径、组件能力、关键裁决与不做项、数字/复现、已知限制 | 当前有效；计数与 README 对齐（`cargo test` 241 = 216 + 25；shim 198 checks + 消毒 9 checks）；路径 B 已补 P6-C 窄口径多包/HSP | 2026-12-24 `f100f28`；P6-J 校正计数口径、P6 门禁位置、extract 空提取与已知限制 |
+| [P6-SUMMARY.md](P6-SUMMARY.md) | P6-A…P6-I 逐批事实汇总：做了什么、修掉的真问题与交付 commit、当前产品能力、已知限制、数字/复现 | 当前有效（基于 `247c1b4` 实跑复核）；数字以 README 为单一来源；与 [P5-SUMMARY.md](P5-SUMMARY.md) 互链 | 2026-12-24 P6-J 本批新建 |
 | [O4-EMULATOR.md](O4-EMULATOR.md) | P5-D4-O4：在真实模拟器上跑真实 HAP 的验证结果、脚本、证据、角色分工与接口草案 | 已验证证据（依赖真模拟器/hdc/签名 HAP）；软门禁 `p5d3e-real.sh` 的契约见 DESIGN §19 | 2026-12-24 `e531bb9` |
 | [P6-MULTI-MODULE.md](P6-MULTI-MODULE.md) | P6-2B 多模块/HSP 现状评估与 fail-closed 修复；P6-2C 窄口径 HSP 的 CLI/JSON/回滚契约与限制 | 当前有效：单 HAP 路径拒绝 HSP 依赖/shared 模块；`--via-emulator` 多包已实现；更宽 HSP 支持未实现 | 2026-12-24 `e531bb9` |
 | [P6-DIFFERENTIAL.md](P6-DIFFERENTIAL.md) | P6-G：静态预检 vs 模拟器 `hdc install` 的一轮差分证据（23 个样本、sha256/来源、逐条结论、bundleName 语法修复、复现命令、未覆盖项） | 一次性证据（HEAD `4f6845b` 时采集），**不接门禁**；结论用于 bundleName 规则，未在本批复跑 | 2026-12-24 `a0ff1c5` |

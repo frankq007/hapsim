@@ -71,6 +71,7 @@ tools/                                  tools/
 | [docs/RUNTIME-FROM-IMAGE.md](docs/RUNTIME-FROM-IMAGE.md) | 用 HarmonyOS 模拟器镜像的 so 作为运行时（P0/P0.5/P0.6 已验证） |
 | [docs/O4-EMULATOR.md](docs/O4-EMULATOR.md) | P5-D4-O4：在真实模拟器上跑真实 HAP 的验证结果、脚本、证据、角色分工与接口草案（2026-12-24） |
 | [docs/P5-SUMMARY.md](docs/P5-SUMMARY.md) | P1–P5-D4 事实汇总：两条执行路径、组件能力清单、关键裁决与不做的、数字/复现、已知限制与下一步（不改变契约） |
+| [docs/P6-SUMMARY.md](docs/P6-SUMMARY.md) | P6-A…P6-I 事实汇总：每批做了什么、修掉的真问题与交付 commit、当前产品能力、已知限制与数字/复现（不改变契约，与 P5-SUMMARY 互链） |
 | [tools/image/extract_sysroot.py](tools/image/extract_sysroot.py) | 从模拟器 ext2 镜像提取 sysroot / 解析 DT_NEEDED 闭包 |
 | [tools/apps/complex/](tools/apps/complex/) | P6-1B 复杂 ArkTS 验证 App（多页面 router 导航、List/ForEach、media/i18n/异步）与 `--via-emulator` 真实 hdc/uitest 交互 e2e、证据与缺口记录 |
 | [tools/apps/multi-module/](tools/apps/multi-module/) | P6-2B 多模块 demo：entry HAP 依赖 shared HSP（`module.type=shared`）；构建/签名脚本、安装顺序与失败矩阵证据 |
@@ -148,7 +149,8 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 P6-A…H 为协调侧编号（A=P6-1B、B=P6-2B、C=P6-2C、D–H 同名），无官方
 批次映射；仓库里的正式名字写在第一列。每行只写能力、门禁与代表用例，
-细节以链接文档为准。
+细节以链接文档为准；逐批的修复问题、commit 归属与实跑数字见
+[docs/P6-SUMMARY.md](docs/P6-SUMMARY.md)。
 
 | 批次 | 能力 | 门禁 / 验证 | 代表用例与限制 |
 |---|---|---|---|

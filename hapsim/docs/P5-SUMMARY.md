@@ -1,8 +1,11 @@
 # P5 事实汇总（P1–P5-D4）
 
-> 状态：事实汇总，基于提交 `17dce04`（2026-12-24）核实。本文只汇总仓库里能核到的
+> 状态：事实汇总，初版基于提交 `17dce04`（2026-12-24）核实；P6-D/E/F/H
+> 随后追加了对应行，P6-J 文档批按 `247c1b4` 校正了计数口径、门禁位置、
+> 路径 B 的窄口径多包/HSP 与已知限制。本文只汇总仓库里能核到的
 > 结论、数字与出处，**不改变任何契约**；契约与权威措辞仍以
-> [DESIGN.md](../DESIGN.md) 与 [README.md](../README.md) 为准。
+> [DESIGN.md](../DESIGN.md) 与 [README.md](../README.md) 为准。P6 的完整
+> 逐批记录见 [P6-SUMMARY.md](P6-SUMMARY.md)。
 
 本文回答三个问题：hapsim 现在到底跑到哪一步、两条执行路径各自保证什么、
 哪些事已被裁决为“不做/换路”。每节末尾给出可复核的出处。
@@ -46,6 +49,16 @@ facade）执行完成，不是应用被系统启动。`started` 事件的最终�
 [docs/O4-EMULATOR.md](O4-EMULATOR.md) §7.4）。关闭开关时既有 engine 输出
 逐字节不变（golden 快照锁在 `tests/integration/golden/`）。
 
+**P6-C 起路径 B 支持窄口径多包**：`--hap` 可重复，列表就是安装顺序
+（shared HSP 先、唯一的 entry 后），角色由 `module.type` 决定而不是位置；
+所有包必须同 bundle，n≥2 时 module 名必须是 token。任一安装失败时，对
+“本次已装”的包反序 best-effort 卸载，返回 `install-failed`/exit 1；
+JSON 增加 additive `packages[]`，顶层 `hap`/`hapSha256` 仍是 entry。CLI
+只对 entry 不在最后打 `HAPSIM-WARN emulator-entry-not-last`，不自动重排，
+由设备安装结果裁决（[README.md](../README.md) P6-C 行、
+[P6-MULTI-MODULE.md](P6-MULTI-MODULE.md) §6）。**engine 路径仍只接受单个
+HAP**，`hap-shared-module`/`hap-module-dependency` 的拒绝不变。
+
 软门禁语义：`tests/integration/p5d3e.sh` 是 fake hdc **硬门禁**，永远可跑；
 `tests/integration/p5d3e-real.sh` 是**软门禁**，前置（Emulator、hdc、
 `/dev/kvm`、签名 HAP、DISPLAY）缺失时打印 `HAPSIM-EMU-SKIPPED reason=…` 并
@@ -55,7 +68,9 @@ exit 2，只有 `HAPSIM_ALLOW_EMU_SKIP=1` 才 exit 0；**skip 不是 pass，两�
 
 ## 2. 组件与能力清单
 
-“交付了什么 / 怎么验证”逐段一行；标题与 DESIGN 目录为准。
+“交付了什么 / 怎么验证”逐段一行；标题与 DESIGN 目录为准。本表只列
+P5 能力面与 P6-D/E/F/H 门禁行；P6-A/B/C/G/I 的逐批记录（以及本节未展开
+的复核修复）见 [P6-SUMMARY.md](P6-SUMMARY.md)。
 
 | 阶段 | 交付 | 验证 | 出处 |
 |---|---|---|---|
@@ -133,6 +148,9 @@ shim 的诚实边界：它只拦截不实现，ABI 只是“调用不崩”的�
   `hapsim-plan` 的 `bundle_name_matches_the_device_bundle_manager` 单测，
   234 → 235 = 210 + 25；P6-H 新增 4 个 `hapsim-profile` JSON 上限/重复键
   单测与 2 个 `hapsim-hap` 回归单测，235 → 241 = 216 + 25）。
+  P6-J 文档批按 `247c1b4` 离线复跑 `cargo test --workspace --locked`
+  仍为 **241（216 + 25）**；P6-I 只改 CLI 文案/tool/门禁脚本，未新增
+  cargo 测试目标。
 - native shim 宿主语义：**198 checks** + runtime-shim 事件消毒 **9 checks**
   （同一 `native/shims/tests/run.sh`；后者直接调用
   `hapsim_sanitize_event_path`，见 [README.md](../README.md)「P5-A/P5-B/P5-C
@@ -152,7 +170,7 @@ shim 的诚实边界：它只拦截不实现，ABI 只是“调用不崩”的�
   `limits.*` 用例变红，还原后全绿。
 - P6-H 变异模糊门禁：`tests/integration/p6h-fuzz.sh` 是 shell 包装 +
   Python 标准库变异器（**109 例** = 4 baseline + 4 known-bad + 101 变异，
-  24 个显式 allowed-OK 两侧；深度/值/单字符串上限 262144/256 KiB 与
+  24 个显式 allowed-OK 两侧；深度/值/单字符串上限 128/262144/256 KiB 与
   bundleName/module/ability/versionName 边界；限额/重复键钉 message 子串，
   位置锁定三档把 `at byte N` 锚在上限；两遍各 ≤60s + 事后合计检查，实测
   整器 ~0.9s）；门禁内跑两遍 `cmp`，同一提交逐字节一致。六个突变（关深度
@@ -204,6 +222,12 @@ tests/integration/p5d3e.sh    # --via-emulator 硬门禁（fake hdc）
 `HAPSIM-EMU-SKIPPED reason=…`，只有 `HAPSIM_ALLOW_EMU_SKIP=1` 才 exit 0。
 三种情况都**不打印 OK**——skip 不是 pass。
 
+P6 的门禁位置（硬门禁，失败即 exit 2，不 skip）：P4 之后接 P6-D；
+P6-D 之后接 P6-E/P6-F；P6-E 之后接 P6-H；cargo 计数之后接
+`p6i-extract.sh`（需 e2fsprogs；`extract` 解出 0 项 → exit 2 +
+`reason=extract-empty`）。`tools/docs-token-check.py` 按 P6-I 约定
+**不进** `run-all.sh`。逐批范围与实跑数字见 [P6-SUMMARY.md](P6-SUMMARY.md) §4。
+
 ## 5. 已知限制与下一步选项
 
 ### 已知限制
@@ -222,6 +246,11 @@ tests/integration/p5d3e.sh    # --via-emulator 硬门禁（fake hdc）
   DISPLAY；缺任一即软门 skip（不是 pass）。截图含状态栏时钟，两次运行
   SHA 可能不同，可复现性只锁结构/权限/字段/UITree 文本
   （[docs/O4-EMULATOR.md](O4-EMULATOR.md) §7.7）。
+- **P6 门禁的覆盖边界**：P6-G 是一次性差分证据（23 个样本、不接门禁，
+  只对 bundleName 可测子集给出结论）；P6-D/E 不覆盖资源耗尽压测与非规则
+  流；P6-H 不覆盖设备侧与 P4-A 不读的字段；HSP 仅 `--via-emulator` 窄
+  口径，engine 路径仍只接受单个 HAP；`p6i-extract.sh` 需 e2fsprogs。
+  逐项见 [P6-SUMMARY.md](P6-SUMMARY.md) §3。
 - **复杂度/覆盖率限制（引用现状）**：Bootstrap 之外的 Ability/ArkUI 行为没有
   集成测试，因为对应实现不存在（[README.md](../README.md)「下一步」）；1.1
   VM 一个进程只执行一个 abc，页面与 bootstrap 必须合进同一 record
@@ -239,9 +268,11 @@ tests/integration/p5d3e.sh    # --via-emulator 硬门禁（fake hdc）
 2. **进程内 O2：真 ACE + 本地渲染面**——唯一进程内真 ACE 路线，但需 p06 硬
    依赖、GLES/窗口 ABI/页面运行时三处未通，15–30+ 周；只有 owner 明确改
    “p06 不入硬门禁”的口径才考虑（同上 §13.2 O2、§13.3）。
-3. **复杂真实 App 验证**——在 O4 路径上用更复杂的真实 ArkTS 应用验证
-   （另立，协调侧编号 P6-1B；截至本提交，仓库尚无对应里程碑记录，本文
-   不把它写成既有事实）。
+3. **复杂真实 App 验证**——P6-A（P6-1B）已交付 `tools/apps/complex/` 的
+   多页面 ArkTS App 与 `--via-emulator` 模拟器 e2e（人工运行，非门禁）；
+   更宽的 Ability/ArkUI 行为覆盖仍受“进程内没有真实 Ability/ACE”限制
+   （[P6-SUMMARY.md](P6-SUMMARY.md) §1/§2、[README.md](../README.md)
+   「P6 批次（A–H）」）。
 4. **DESIGN/README 已列的待办**：`started` 事件 B/C 裁决（DESIGN §18.2 第 5
    项）、`capabilities`、`dump-views`、控制面命令循环、P6 的 ArkUI
    `libace_compatible.z.so` + 离屏 surface 等（[README.md](../README.md)
@@ -249,7 +280,9 @@ tests/integration/p5d3e.sh    # --via-emulator 硬门禁（fake hdc）
 
 ## 6. 边界声明
 
-本文是 P1–P5-D4 的**事实汇总**：所有结论都能在链接的 README / DESIGN /
+本文是 P1–P5-D4 的**事实汇总**（P6 各批随后追加了 D/E/F/H 行，P6-J 按
+`247c1b4` 校正了受 P6 影响的事实；P6 的完整记录见
+[P6-SUMMARY.md](P6-SUMMARY.md)）：所有结论都能在链接的 README / DESIGN /
 spikes / O4 文档里核到；本文不新增契约、不改退出码、不改测试计数、不把
 “未证”写成“可行”。任何冲突以 [DESIGN.md](../DESIGN.md) 与
 [README.md](../README.md) 为准。

@@ -688,7 +688,7 @@ P1–P3 还没有 HAP 解析，CLI 自带的 bundleName 参数暂沿用转义路
 HAP 预检必须调用上述函数。
 
 `bundleName` 的 7–128 字节、首字母、无 `-` 规则不是凭空收紧：P6-G 用
-20 个样本对照模拟器 `hdc install` 实测，设备对 `1com.example.app`、
+23 个样本对照模拟器 `hdc install` 实测，设备对 `1com.example.app`、
 `abcdef`、129 字节名和 `com.ex-ample.app` 都以 `install parse profile
 prop check error` 拒绝，而旧白名单会放行；因此预检改为与设备一致
 （证据与复现见 [docs/P6-DIFFERENTIAL.md](docs/P6-DIFFERENTIAL.md)）。
