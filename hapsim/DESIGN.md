@@ -242,7 +242,11 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
   一次聚合的 `validate_metadata`；任一失败 → `hap-metadata-invalid`
   （message 带字段位置）。聚合调用是 §12“P4 前置验收”要求接线的项，但
   其行为是三个逐字段 helper 的合取，行为测试无法区分，接线由代码审查
-  确认；拒绝行为由逐字段路径与 fixture 覆盖。
+  确认；拒绝行为由逐字段路径与 fixture 覆盖。module.json 存在时
+  config.json 只参与 bundleName 比较，该值也先过
+  `validate_bundle_name`（不合语法是 `hap-metadata-invalid`，不再进入
+  mismatch detail）；JSON 解析拒绝重复对象键（同值/异值都算
+  `hap-json-invalid`），并受 P6-H 的深度/值/字符串上限约束（见下）。
 - **输出**：文本
   `HAPSIM-HAP-PREFLIGHT-OK bundle=... module=... ability=<name|-> entry=module.json|config.json`；
   `--json` 为 `{schemaVersion, hap:{bundleName,module,ability,moduleType,entry}, preflight:"ok"}`。
@@ -473,6 +477,96 @@ Step 2，入口见 Step 6）：
   资源上限才失败，不在本面的时间预算内。签名/CRC/
   设备行为不在本面（P6-D/p5d3e 负责）；`persist.para` 是用户状态，只断言
   只读，不给它特权。
+
+**P6-H：HAP metadata JSON 解析面的确定性变异模糊与加固
+（`tests/integration/p6h-fuzz.sh` + `p6h_fuzz.py`，owner 2026-12-24）**。
+P6-D 打 ZIP 字节层、P6-E 打 conf/argv，本批补控制流最复杂的
+`module.json`/`config.json`：递归 JSON、字段白名单与 module/config
+交叉校验。不改默认路径，不碰模拟器/HSP 路径，off golden 不变：
+
+- **解析面定位**：预检在 `crates/hapsim-hap` 里读 `module.json`（stage）
+  或 `config.json`（FA），用 `hapsim_profile::json` 解析，再用
+  `hapsim_plan::hap_meta` 校验；ZIP/DEFLATE 之外没有第二套 JSON 实现。
+  oracle 因此是同一条真实 CLI（`hapsim <hap>` 与
+  `hapsim <hap> --json`），无网络、无引擎、无模拟器。
+- **语料与重建**：语料 = committed `tests/hap` good fixture 内的
+  `module.json`/`config.json`（`good-stored`/`good-config-only`/
+  `good-both`/`installable-v1`）；每例打印 fixture 与 entry 的 SHA-256 和
+  来源。变异体一律用固定头字段、零 DOS 时间戳、stored 方式**重建 ZIP**，
+  容器逐字节确定，只有 JSON payload 变；临时树不入库，输出不含临时路径。
+- **算子**（固定 `(base, operator, seed)`，种子列表 `[0,1,2,7,13]`，无
+  随机/时钟/目录枚举）：深度嵌套（数组/对象各一，127/128 两侧）；值计数
+  （262144 两侧）；单键/单值长度（256 KiB 两侧）；重复键（同名同值/异
+  值）；类型错位（数字当字符串、对象当数组、字符串当布尔、null 当对象、
+  abilities 元素非对象、dependencies 非数组）；缺 `app`/`module`/
+  `bundleName`/`module.name`/`module.type`；多余未知字段；非法 UTF-8
+  （结构位/字符串内）；UTF-8 BOM、UTF-16LE/BE BOM；裸 `NaN`/
+  `Infinity`/`-Infinity` 与字符串形态；超长数组；孤立高/低代理、合法
+  代理对、`\u0000`、`\u2028`/`\u2029`（转义与原始字节，值内与未知字段）；
+  bundleName 6/7/8/128/129 字节与首字符数字/`_`/`.`、`-`；module/ability
+  255/256；versionName 64/65（见下）；versionCode 0/u32 max/负数/小数/
+  2^64±/`1e400`；config.json bundleName 的 LF/CR/U+2028/NUL 注入。
+- **断言**：rc 只能 0 或 2（不是 101/信号，无 `panicked at`/
+  `RUST_BACKTRACE`/`stack backtrace`）；失败必须 exit 2 且 `--json` 的
+  `error.code` 属于已知 `hap-*` 集合（限额类断言具体 token）；成功只允许
+  出现在显式 allowed-OK 表；**输出不可注入**——失败 stderr 必须恰为一个
+  物理行，成功 stderr 为空，任何 `HAPSIM-` 行只能是
+  `HAPSIM-HAP-PREFLIGHT-OK`，注入标记不得成为行首（`str.splitlines()`
+  同时切 CR/VT/FF/FS/GS/RS/NEL/U+2028/U+2029，原始 U+2028 无法藏第二
+  行）；单次 CLI 调用 ≤500 ms（正常 <5 ms，最慢的“值计数恰好达上限”
+  用例实测 ~28 ms；500 ms 约 18× 实测、10× 的 50 ms 目标，指数退化会在
+  撞到 subprocess 超时前先变红），整门 ≤60 s。
+- **解析上限（P6-H，fail-closed）**：共享解析器的上限对 HAP metadata、
+  profile 与设备 UI 树一视同仁；超出即普通解析错误，由各调用方映射为既有
+  token（metadata → `hap-json-invalid`，profile → `profile`）。阈值两侧
+  都有用例（恰好等于通过，+1 拒绝）：
+
+  | 检查 | 上限 | 依据 | 超限行为 |
+  |---|---|---|---|
+  | 容器嵌套深度 | 128 层（最外层容器 = 1，标量根 = 0） | 真实 metadata/profile <10 层；1 MiB 的 `[[[[…` 原本可达 ~100 万层，足以栈溢出 | `hap-json-invalid` |
+  | 值计数 | 262144 | 1 MiB 最多约 524k 个单字节值，上限可达且可测；正常 metadata 数十到数千 | `hap-json-invalid` |
+  | 单字符串（键或值） | 256 KiB（解码后字节） | 正常字段远小于此；转义按解码字节计 | `hap-json-invalid` |
+  | 重复对象键 | 0（一律拒绝） | first-wins/last-wins 歧义；编译产物无合法用途 | `hap-json-invalid` |
+  | `app.bundleName` | 7–128 字节、首字节 ASCII 字母、字母/数字/`.`/`_`、无 `-` | P6-G 设备 bundle manager 实测 | `hap-metadata-invalid` |
+  | `module.name`/`abilities[].name` | ≤255 字节、同一字符集 | 既有 `hap_meta` 规则 | `hap-metadata-invalid` |
+  | `app.versionName` | ≤64 字节、单一路径组件 | 安装目录组件；**预检不判**（P4-A 只提取） | 安装写前门 `install-version-invalid`，exit 2，零写 |
+
+  versionName 的 64/65 两侧由 `run <bundle> --hap` 的**写前**门禁证明：
+  65 字节 → `install-version-invalid`；64 字节通过版本校验后刻意停在不存在
+  的 `--profile` 上（code `profile`），两条路径都不写 data root、不碰
+  engine。预检对两者本身都报 OK，这是已裁口径（P4-A 不判 version）。
+- **已修（真问题，带回归）**：① JSON 解析器原先无深度/值/字符串上限，
+  深嵌套 1 MiB metadata 可耗尽栈（abort/rc≠2）；现在 `json.rs` 在读满前
+  fail-closed，单测与 P6-H 两侧用例锁定。② 重复对象键原先由 `BTreeMap`
+  静默 last-wins，不同读取方可能取不同值；现在一律拒绝。③
+  module.json 存在时 config.json 的 bundleName 只比较、不校验，原样插进
+  `hap-metadata-mismatch` 的 detail；一个 JSON `\u000a` 就能在 stderr
+  伪造第二行（可复现：`config.json:bundleName =
+  "com.example.app\u000aHAPSIM-… appStarted=true"`）。现在该值先过
+  `validate_bundle_name`（不合语法 → `hap-metadata-invalid`），mismatch
+  detail 也用 `{:?}` 投影；回归单测
+  `config_json_bundle_is_validated_before_the_mismatch_detail` 钉住
+  “error 不含原始换行”。
+- **规模与时间**：**101 例** = 4 baseline + 4 known-bad + 93 变异（其中
+  24 例为显式 allowed-OK 的两侧/忽略字段用例），门禁内跑两遍并 `cmp`，
+  同一提交逐字节一致；fuzz 体实测 ~0.4 s，wrapper ~0.8 s，硬预算 60 s。
+  `run-all.sh` 在 P6-E 之后接入。变异抽查（红—还原）：关掉深度检查 →
+  `deep_array_over` 红；关掉重复键拒绝 → `dup_bundle_same` 红；关掉
+  bundleName 长度上限 → `known:bad-metadata-long`（并会到
+  `bundle_len_129`）红；去掉 config bundle 校验并恢复原始字符串插值 →
+  `config_bundle_newline` 在“stderr 回显注入标记”处红。还原后 101 例全绿。
+- **不覆盖及原因**：P4-A 只读编译后的 `module.json`/`config.json`，
+  不读 `module.json5`（JSON5 源码形态）、`pack.info`、`resources.index`、
+  `requestPermissions`（除 `module.dependencies[].moduleName` 外）、
+  `compileSdkVersion`/`apiVersion`——这些字段在预检面根本不存在，本批
+  只把 `compileSdkVersion` 作为“未知字段被忽略”的 allowed-OK 用例。
+  **alias/十亿笑声不适用**：JSON 没有引用/锚点，解析器每个输入节点只建
+  一个值，重复键又被拒绝，所以 1 MiB 输入对应的树规模有界；不存在展开
+  放大。设备端对这些 metadata 形态的行为不在本批（P6-G 是另一套手动词料
+  且不接门禁）；P6-H 不启动模拟器。共享上限对设备 UI 树也生效，但正常树
+  远低于 262144 个值/128 层；若未来出现超大真实树，会以现有
+  `COLLECT_FAILED` 类型化失败而不是栈溢出，这属于模拟器面的已知边界，
+  本批不测。
 
 ### Step 2 — 安装/暂存
 

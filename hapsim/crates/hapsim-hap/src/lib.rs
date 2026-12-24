@@ -313,13 +313,21 @@ fn preflight_bytes(path: &Path, data: &[u8], mode: PreflightMode) -> Result<HapP
             // bundleName is a contradiction, not something to ignore.
             if let Some(config_text) = config {
                 let bundle = parse_config_bundle(path, &config_text)?;
+                // The config-only path validates through `validate`; when
+                // module.json wins, config.json is only compared.  Validate
+                // it here too, before it can enter the mismatch detail: the
+                // detail is printed on one line and a JSON escape such as
+                // \u000a would otherwise forge a second event-looking line.
+                hap_meta::validate_bundle_name(&bundle).map_err(|err| {
+                    metadata_invalid(path, "config.json", format!("app.bundleName: {err}"))
+                })?;
                 if bundle != stage.bundle_name {
                     return Err(hap_error(
                         path,
                         reason::HAP_METADATA_MISMATCH,
                         format!(
-                            "module.json bundleName '{}' differs from config.json bundleName '{bundle}'",
-                            stage.bundle_name
+                            "module.json bundleName {:?} differs from config.json bundleName {:?}",
+                            stage.bundle_name, bundle
                         ),
                     ));
                 }
@@ -1252,6 +1260,27 @@ mod tests {
     }
 
     #[test]
+    fn config_json_bundle_is_validated_before_the_mismatch_detail() {
+        // The JSON is valid; \u000a decodes to a raw newline.  The config-only
+        // path runs this value through `validate`, but when module.json wins
+        // config.json is only compared.  Validating it first keeps the
+        // one-line stderr contract: the mismatch detail must never carry a
+        // raw newline that could forge a second event-looking line.
+        let config = r#"{"app": {"bundleName": "com.example.app\u000aHAPSIM-FORGED appStarted=true"}}"#;
+        let bytes = zip_bytes(&[
+            ("module.json", GOOD_MODULE.as_bytes(), true),
+            ("config.json", config.as_bytes(), true),
+        ]);
+        with_temp_hap("config-inject", &bytes, |path| {
+            let err = preflight(path).unwrap_err();
+            assert_eq!(err.code(), reason::HAP_METADATA_INVALID);
+            let text = err.to_string();
+            assert!(text.contains("config.json"), "{text}");
+            assert!(!text.contains('\n'), "error is not one line: {text:?}");
+        });
+    }
+
+    #[test]
     fn missing_both_entries_is_entry_missing() {
         let bytes = zip_bytes(&[("ets/modules.abc", b"abc", true)]);
         with_temp_hap("missing", &bytes, |path| {
@@ -1295,6 +1324,25 @@ mod tests {
             let err = preflight(path).unwrap_err();
             assert_eq!(err.code(), reason::HAP_JSON_INVALID);
         });
+    }
+
+    #[test]
+    fn nested_or_duplicate_key_metadata_is_json_invalid() {
+        // Depth beyond the shared JSON parser limit; the root object plus the
+        // unknown field's arrays is one more than MAX_DEPTH.
+        let deep = format!(
+            r#"{{"app":{{"bundleName":"com.example.app"}},"module":{{"name":"entry","type":"entry"}},"x":{}{}}}"#,
+            "[".repeat(json::MAX_DEPTH),
+            "]".repeat(json::MAX_DEPTH),
+        );
+        let dup = r#"{"app":{"bundleName":"com.example.app","bundleName":"com.example.app"},"module":{"name":"entry","type":"entry"}}"#;
+        for (label, text) in [("deep", deep.as_str()), ("duplicate", dup)] {
+            let bytes = zip_bytes(&[("module.json", text.as_bytes(), true)]);
+            with_temp_hap(label, &bytes, |path| {
+                let err = preflight(path).unwrap_err();
+                assert_eq!(err.code(), reason::HAP_JSON_INVALID, "{label}: {err}");
+            });
+        }
     }
 
     #[test]
