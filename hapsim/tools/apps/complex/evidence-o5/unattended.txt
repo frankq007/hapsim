@@ -1,4 +1,4 @@
-P7-B ③ unattended record evidence (2026-12-24)
+P7-B ③ unattended record evidence (2026-12-24; absence criterion re-verified 2026-12-25)
 
 Device: phone7 emulator, windowed + software Mesa, started from a copy of the
 deployed instance by tools/emulator/start.sh and stopped by stop.sh at the end
@@ -32,10 +32,23 @@ Event sample (stderr):
 Uninstall proof (emulator/uninstall.json, also listed in SHA256SUMS):
   {"absent": true, "bundle": "com.hapsim.p6complex", "kind": "hapsim-o5-uninstall",
    "ok": true, "packages": [{"module": "entry", "uninstall": "ok"}],
+   "probeRc": 0,
    "probeSummary": "error: failed to get information and the parameters may be wrong.",
-   "schemaVersion": 1}
+   "probeVerdict": "absent", "schemaVersion": 1}
 The probeSummary is the device's own `bm dump -n com.hapsim.p6complex` answer:
-no bundle information, i.e. the package is gone.
+no bundle information, i.e. the package is gone.  Since the absence criterion
+requires `ok` plus a registered not-found reply, `absent` is only set on this
+exact answer (probeVerdict=absent); an offline `need connect-key` reply with
+rc=0 is recorded as probeVerdict=unproven and fails the run.
+
+Re-verified 2026-12-25 on the same signed HAP (hap_sha256, manifest_sha256
+b4d569… and both replay report_sha256 87a0f6… unchanged) after the absence
+criterion was tightened; that run is the source of the probeRc/probeVerdict
+fields above.  This file is updated by the commit that introduced them; use
+`git log -1 -- tools/apps/complex/evidence-o5/unattended.txt` to identify it.
+The refreshed SHA256SUMS lists both `manifest.json` and
+`emulator/uninstall.json`, and the second host replay (after uninstall.json
+joined the tree) reports the same report_sha256 as the in-record self-check.
 
 Manifest identity: recordScript.path=builtin:complex-chain-v1,
 sha256=816f0c52b2fd4a9450a193ae107573b67224aa2e330e618426500bd4a6d67815;
@@ -76,7 +89,10 @@ reason (never 124/3):
 
 With no DISPLAY/WAYLAND_DISPLAY (hdc resolvable, no target):
   HAPSIM-O5-SKIPPED reason=missing-display        (single stderr line)
-  exit=2 by default; with HAPSIM_ALLOW_EMU_SKIP=1 the same line and exit=0.
+  stdout: one hapsim-o5-record JSON with skipped=true,
+          skipReason=missing-display, exitCode=2
+  exit=2 by default; with HAPSIM_ALLOW_EMU_SKIP=1 the same line and exit=0
+  (stdout exitCode=0).
 Neither prints HAPSIM-RECORD-DONE or any OK event, and no output directory is
 created.
 

@@ -143,7 +143,10 @@ while [ "$waited" -lt 30 ]; do
   waited=$((waited + 2))
 done
 if [ -z "$target" ]; then
-  o4_err "guest booted but hdc does not have exactly one target"
+  o4_err "guest booted but hdc does not have exactly one target; stopping the emulator"
+  # Same shape as the boot-timeout path: never leave a booted instance behind
+  # when this run reports failure.
+  "$HERE/stop.sh" >/dev/null 2>&1 || true
   exit 7
 fi
 

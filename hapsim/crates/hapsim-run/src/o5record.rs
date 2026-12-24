@@ -533,8 +533,12 @@ fn parse_steps_text(text: &str) -> Result<Vec<PlanStep>, O5Error> {
 }
 
 /// Resolve a step-script file: size/line limits, then realpath containment
-/// under the app tree (`tools/apps/`).  The parser only reads this one file;
-/// it never follows a path named inside it and has no include mechanism.
+/// under the app tree (`tools/apps/`).  Script files are never followed: every
+/// symlink (even one whose target is inside the tree) is refused by
+/// `symlink_metadata` before the realpath check, unlike the entry-HAP rule,
+/// which canonicalizes and accepts an inside target.  The parser only reads
+/// this one file; it never follows a path named inside it and has no include
+/// mechanism.
 fn load_steps_file(
     file: &Path,
     apps_root: &Path,
@@ -641,6 +645,9 @@ fn check_app_allowed(
             },
         )?;
     if preflight.bundle_name != bundle {
+        // Library-layer depth only: the CLI rejects an explicit `--bundle`
+        // mismatch as `hap-bundle-mismatch` first, and derives the bundle from
+        // this HAP otherwise, so this branch is unreachable from the CLI.
         return Err(invalid(
             RECORD_APP_NOT_ALLOWED,
             format!(
@@ -812,16 +819,27 @@ fn command_timeout(request: &RecordRequest) -> Duration {
     Duration::from_millis(request.timeout_ms.unwrap_or(120_000).max(1))
 }
 
-fn start_script_path(request: &RecordRequest) -> Option<PathBuf> {
-    if let Some(path) = &request.emulator_start {
-        return Some(path.clone());
-    }
-    hapsim_dscore::dev_repo_root()
-        .map(|root| root.join("tools").join("emulator").join("start.sh"))
+/// Resolve the start/stop scripts.  An explicit `--emulator-start` always
+/// wins (its existence is checked by the probe, not here); otherwise the
+/// checkout default is used, and `None` only when no checkout root can be
+/// located.  `stop.sh` is always derived from `start.sh`, so one failure
+/// value covers both.  The caller passes the root in so the `None` branch is
+/// unit-testable without touching the process environment.
+fn emulator_scripts(
+    explicit: Option<&Path>,
+    repo_root: Option<&Path>,
+) -> Option<(PathBuf, PathBuf)> {
+    let start = match explicit {
+        Some(path) => path.to_path_buf(),
+        None => repo_root?.join("tools").join("emulator").join("start.sh"),
+    };
+    let stop = start.with_file_name("stop.sh");
+    Some((start, stop))
 }
 
-fn stop_script_path(request: &RecordRequest) -> Option<PathBuf> {
-    start_script_path(request).map(|start| start.with_file_name("stop.sh"))
+fn emulator_scripts_from_env(request: &RecordRequest) -> Option<(PathBuf, PathBuf)> {
+    let repo_root = hapsim_dscore::dev_repo_root();
+    emulator_scripts(request.emulator_start.as_deref(), repo_root.as_deref())
 }
 
 fn executable(path: &Path) -> bool {
@@ -864,34 +882,64 @@ fn o4_instance() -> String {
         .unwrap_or_else(|| "phone7".to_string())
 }
 
+/// Default KVM device node; injected so the probe order is unit-testable.
+const KVM_DEVICE: &str = "/dev/kvm";
+
+/// Everything `probe_environment` looks at, collected by the caller.  Taking
+/// the paths as values (instead of reading the process environment inside)
+/// keeps the five-branch order unit-testable without mutating global env.
+struct ProbeInputs<'a> {
+    display: bool,
+    kvm: &'a Path,
+    start: &'a Path,
+    stop: &'a Path,
+    emulator: &'a Path,
+    hdc: &'a Path,
+    instance: &'a Path,
+}
+
 /// Probe the unattended prerequisites in a fixed order.  Each answer is one
 /// of the documented `HAPSIM-O5-SKIPPED` reasons; `None` means "start it".
-fn probe_environment(
+fn probe_environment(inputs: &ProbeInputs<'_>) -> Option<&'static str> {
+    if !inputs.display {
+        return Some(O5_SKIP_MISSING_DISPLAY);
+    }
+    if fs::File::open(inputs.kvm).is_err() {
+        return Some(O5_SKIP_MISSING_KVM);
+    }
+    if !executable(inputs.start) || !executable(inputs.stop) {
+        return Some(O5_SKIP_MISSING_EMULATOR);
+    }
+    if !executable(inputs.emulator) || !executable(inputs.hdc) {
+        return Some(O5_SKIP_MISSING_TOOLS);
+    }
+    if !inputs.instance.is_dir() {
+        return Some(O5_SKIP_MISSING_INSTANCE);
+    }
+    None
+}
+
+/// Collect the environment the probe consumes and run it.
+fn probe_environment_from_env(
     hdc: &Path,
     start: &Path,
     stop: &Path,
 ) -> Option<&'static str> {
-    if env_nonempty("DISPLAY").is_none() && env_nonempty("WAYLAND_DISPLAY").is_none() {
-        return Some(O5_SKIP_MISSING_DISPLAY);
-    }
-    if fs::File::open("/dev/kvm").is_err() {
-        return Some(O5_SKIP_MISSING_KVM);
-    }
-    if !executable(start) || !executable(stop) {
-        return Some(O5_SKIP_MISSING_EMULATOR);
-    }
     let emulator = o4_path(
         "O4_EMULATOR",
         o4_clt_root().join("bin").join("Emulator"),
     );
-    if !executable(&emulator) || !executable(hdc) {
-        return Some(O5_SKIP_MISSING_TOOLS);
-    }
     let instance = o4_instance_root().join(o4_instance());
-    if !instance.is_dir() {
-        return Some(O5_SKIP_MISSING_INSTANCE);
-    }
-    None
+    probe_environment(&ProbeInputs {
+        display: env_nonempty("DISPLAY").is_some()
+            || env_nonempty("WAYLAND_DISPLAY").is_some(),
+        kvm: Path::new(KVM_DEVICE),
+        start,
+        stop,
+        emulator: &emulator,
+        hdc,
+        instance: &instance,
+    })
 }
 
 /// Tracks an emulator this run started.  Drop retries the stop on any early
@@ -997,6 +1045,15 @@ fn start_emulator(
             return Ok((device, EmulatorGuard::disarmed()));
         }
         other => {
+            // 5/6/7 mean start.sh got as far as launching (boot timeout,
+            // early exit, or booted without exactly one hdc target), so an
+            // instance may be left behind: best effort stop, warn only on a
+            // stop failure.  2/3 happen before or while launching and leave
+            // nothing to stop; 4 is handled above and never takes over.
+            if matches!(other, Some(5 | 6 | 7)) {
+                let mut guard = EmulatorGuard::armed(stop.to_path_buf(), timeout);
+                guard.stop_now();
+            }
             return Err(UnattendedEnd::Error(O5Error::new(
                 EMULATOR_START_FAILED,
                 format!(
@@ -1004,7 +1061,7 @@ fn start_emulator(
                     other.map(|c| c.to_string()).unwrap_or_else(|| "?".into())
                 ),
                 2,
-            )))
+            )));
         }
     }
     // Arm the stop before waiting: if the target never appears, the guard's
@@ -1069,9 +1126,25 @@ fn wait_for_target(
     }
 }
 
-/// Reverse-order uninstall of exactly the packages this run installed, then
-/// one `bm dump -n <bundle>` absence probe.  Returns the evidence document
-/// even when something failed, so the caller can write it before failing.
+/// Registered `bm dump -n <missing-bundle>` replies that prove absence on a
+/// clean device (`tools/apps/multi-module/evidence/hapsim/05-*` … `09-*`,
+/// `device-bm-dump-after.txt`).  The differential runner uses the same text as
+/// its absence oracle (`tools/apps/differential/run_diff.py`).  An offline
+/// device answers rc=0 with `[Fail]ExecuteCommand need connect-key? …`
+/// instead, so rc alone proves nothing.
+const BM_DUMP_NOT_FOUND: [&str; 1] = ["error: failed to get information"];
+
+/// True only for a registered not-found reply.  The comparison uses the raw
+/// merged stdout+stderr (`CmdOutput::text`), never the 240-character
+/// `probeSummary`, so a long error message cannot truncate the marker.
+fn bm_dump_reports_absent(text: &str) -> bool {
+    BM_DUMP_NOT_FOUND.iter().any(|marker| text.contains(marker))
+}
+
+/// Reverse-order uninstall of the prefix this command successfully installed,
+/// then one `bm dump -n <bundle>` absence probe.  Returns the evidence
+/// document even when something failed, so the caller can write it before
+/// failing.
 fn uninstall_and_probe(
     request: &RecordRequest,
     hdc: &Path,
@@ -1104,20 +1177,52 @@ fn uninstall_and_probe(
         &format!("bm dump -n {}", request.bundle),
         timeout,
     );
+    let probe_text = probe.text();
     let probe_summary = if probe.spawn_error.is_some() {
         "spawn-error".to_string()
     } else {
-        output_summary(&probe.text())
+        output_summary(&probe_text)
     };
-    let present = probe.spawn_error.is_none() && probe.text().contains(&request.bundle);
-    let absent = probe.spawn_error.is_none() && !probe.timed_out && !present;
+    // A probe only proves absence when it succeeded *and* printed a registered
+    // not-found reply.  An offline device returns rc=0 with a connect-key
+    // error, an empty or unrecognized reply proves nothing, and a non-zero rc
+    // (or a signal) is a failed probe: none of those may count as
+    // "uninstalled".  `probe.ok` is success && !timed_out; the raw merged
+    // text is the judge, the capped summary is evidence only.
+    let probe_rc = probe.code;
+    let succeeded = probe.spawn_error.is_none() && !probe.timed_out && probe.ok;
+    let not_found = bm_dump_reports_absent(&probe_text);
+    let present = succeeded
+        && !not_found
+        && probe_text.contains(&request.bundle);
+    let absent = succeeded && not_found;
+    let verdict = if absent {
+        "absent"
+    } else if present {
+        "present"
+    } else {
+        "unproven"
+    };
     if probe.spawn_error.is_some() {
         detail.get_or_insert_with(|| "cannot execute bm dump".to_string());
     } else if probe.timed_out {
         detail.get_or_insert_with(|| "bm dump timed out".to_string());
+    } else if !probe.ok {
+        detail.get_or_insert_with(|| {
+            format!(
+                "bm dump rc={} (absence not proven)",
+                probe.exit_label()
+            )
+        });
     } else if present {
         detail.get_or_insert_with(|| {
             format!("bundle '{}' is still present after uninstall", request.bundle)
+        });
+    } else if !absent {
+        detail.get_or_insert_with(|| {
+            format!(
+                "bm dump did not report the bundle as absent (probeSummary: {probe_summary})"
+            )
         });
     }
     let ok = detail.is_none() && absent;
@@ -1131,6 +1236,14 @@ fn uninstall_and_probe(
     root.insert("ok".to_string(), Json::Bool(ok));
     root.insert("absent".to_string(), Json::Bool(absent));
     root.insert("packages".to_string(), Json::Arr(packages));
+    root.insert(
+        "probeRc".to_string(),
+        probe_rc.map_or(Json::Null, |code| Json::Num(code as f64)),
+    );
+    root.insert(
+        "probeVerdict".to_string(),
+        Json::Str(verdict.to_string()),
+    );
     root.insert(
         "probeSummary".to_string(),
         Json::Str(probe_summary),
@@ -1206,13 +1319,10 @@ fn unattended_inner(
     let device = match target_list.len() {
         1 => target_list.into_iter().next().unwrap(),
         0 => {
-            let Some(start_script) = start_script_path(request) else {
+            let Some((start_script, stop_script)) = emulator_scripts_from_env(request) else {
                 return Err(UnattendedEnd::Skipped(O5_SKIP_MISSING_EMULATOR));
             };
-            let Some(stop_script) = stop_script_path(request) else {
-                return Err(UnattendedEnd::Skipped(O5_SKIP_MISSING_EMULATOR));
-            };
-            if let Some(reason) = probe_environment(&hdc, &start_script, &stop_script) {
+            if let Some(reason) = probe_environment_from_env(&hdc, &start_script, &stop_script) {
                 return Err(UnattendedEnd::Skipped(reason));
             }
             let (device, started) =
@@ -1234,8 +1344,11 @@ fn unattended_inner(
     let mut progress = RecordProgress::default();
     let recorded = record_inner(request, start, &mut progress);
 
-    // Cleanup runs for success and failure alike.  Only packages this run
-    // installed are touched; a pre-existing emulator is never stopped.
+    // Cleanup runs for success and failure alike.  Only the prefix this
+    // command successfully installed is touched: `install -r` cannot tell a
+    // fresh install from a pre-installed copy of the same bundle, so a clean
+    // baseline is required (docs/P6-MULTI-MODULE.md §6.2).  A pre-existing
+    // emulator is never stopped.
     let mut uninstall_json = None;
     let mut uninstall_failed = None;
     if progress.installed > 0 {
@@ -1252,35 +1365,11 @@ fn unattended_inner(
     }
     guard.stop_now();
 
-    match recorded {
-        Ok((steps, manifest_sha, document)) => {
-            if let Some(failure) = uninstall_failed {
-                return Err(UnattendedEnd::Error(O5Error::new(
-                    UNINSTALL_FAILED,
-                    format!(
-                        "{failure}; recording exists at {} (recorded, cleanup failed)",
-                        request.out.display()
-                    ),
-                    1,
-                )));
-            }
-            // Evidence was recorded: persist the uninstall proof and refresh
-            // SHA256SUMS before the final replay.
-            if let Some(json) = uninstall_json {
-                let bytes = to_bytes(&json);
-                write_0600(&request.out.join("emulator/uninstall.json"), &bytes)
-                    .map_err(UnattendedEnd::Error)?;
-                let sums = sums_for_tree(&request.out).map_err(UnattendedEnd::Error)?;
-                rewrite_0600(&request.out.join("SHA256SUMS"), sums.as_bytes())
-                    .map_err(UnattendedEnd::Error)?;
-            }
-            recheck_replay(request).map_err(UnattendedEnd::Error)?;
-            eprintln!(
-                "HAPSIM-RECORD-DONE steps={steps} frames={steps} out={} manifest_sha256={manifest_sha}",
-                hapsim_o5::sanitize_event_value(&request.out.display().to_string())
-            );
-            Ok(RecordResult { document, exit: 0 })
-        }
+    // A failed recording deletes its own output tree (OutCleanup), so there
+    // is nowhere to keep cleanup evidence; the uninstall itself still ran and
+    // printed its event above.
+    let (steps, manifest_sha, document) = match recorded {
+        Ok(recorded) => recorded,
         Err(error) => {
             if let Some(failure) = uninstall_failed {
                 eprintln!(
@@ -1288,9 +1377,41 @@ fn unattended_inner(
                     hapsim_o5::sanitize_event_value(&failure)
                 );
             }
-            Err(UnattendedEnd::Error(error))
+            return Err(UnattendedEnd::Error(error));
         }
+    };
+    // Evidence was recorded: persist the uninstall proof — success or failure
+    // alike — and refresh SHA256SUMS before judging the cleanup outcome, so a
+    // failed cleanup still leaves `emulator/uninstall.json` behind.
+    if let Some(json) = &uninstall_json {
+        persist_uninstall(request, json).map_err(UnattendedEnd::Error)?;
     }
+    if let Some(failure) = uninstall_failed {
+        return Err(UnattendedEnd::Error(O5Error::new(
+            UNINSTALL_FAILED,
+            format!(
+                "{failure}; recording exists at {} (recorded, cleanup failed)",
+                request.out.display()
+            ),
+            1,
+        )));
+    }
+    recheck_replay(request).map_err(UnattendedEnd::Error)?;
+    eprintln!(
+        "HAPSIM-RECORD-DONE steps={steps} frames={steps} out={} manifest_sha256={manifest_sha}",
+        hapsim_o5::sanitize_event_value(&request.out.display().to_string())
+    );
+    Ok(RecordResult { document, exit: 0 })
+}
+
+/// Write `emulator/uninstall.json` and refresh `SHA256SUMS` over the recorded
+/// tree.  Shared by the successful and the failed cleanup path so the failure
+/// evidence is never dropped.
+fn persist_uninstall(request: &RecordRequest, json: &Json) -> Result<(), O5Error> {
+    let bytes = to_bytes(json);
+    write_0600(&request.out.join("emulator/uninstall.json"), &bytes)?;
+    let sums = sums_for_tree(&request.out)?;
+    rewrite_0600(&request.out.join("SHA256SUMS"), sums.as_bytes())
 }
 
 fn invalid(reason: &'static str, detail: impl Into<String>) -> O5Error {
@@ -2818,7 +2939,8 @@ mod tests {
         assert_eq!(script.plan.len(), 1);
         let error = load_steps_file(&outside_file, &apps, None).unwrap_err();
         assert_eq!(error.reason, RECORD_STEPS_INVALID);
-        // A symlink whose target escapes is refused after realpath.
+        // Script files are never followed: the symlink is refused by the
+        // `symlink_metadata` regular-file check, before realpath.
         let escape = apps.join("escape.txt");
         std::os::unix::fs::symlink(&outside_file, &escape).unwrap();
         let error = load_steps_file(&escape, &apps, None).unwrap_err();
@@ -2849,6 +2971,12 @@ mod tests {
         fs::write(&inside, b"x").unwrap();
         fs::write(&escaped, b"x").unwrap();
         assert_eq!(resolve_inside_apps(&apps, &inside).unwrap(), inside);
+        // realpath, not lexical containment: an inside symlink to an inside
+        // file is accepted, while a lexically-inside symlink whose target
+        // escapes is refused.
+        let inside_link = apps.join("inside-link.hap");
+        std::os::unix::fs::symlink(&inside, &inside_link).unwrap();
+        assert_eq!(resolve_inside_apps(&apps, &inside_link).unwrap(), inside);
         let link = apps.join("link.hap");
         std::os::unix::fs::symlink(&escaped, &link).unwrap();
         let error = resolve_inside_apps(&apps, &link).unwrap_err();
@@ -3092,5 +3220,339 @@ mod tests {
             }
             other => panic!("unexpected third step: {other:?}"),
         }
+    }
+
+    fn fake_executable(dir: &Path, name: &str, body: &str) -> PathBuf {
+        // Write to a private name, then rename: a script that is exec'd while
+        // another test thread happens to fork holds a write descriptor for a
+        // moment, which surfaces as ETXTBSY.  Nothing execs the private name,
+        // so the visible file never has a writer attached.
+        let path = dir.join(name);
+        let staging = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+        fs::write(&staging, body).unwrap();
+        fs::set_permissions(&staging, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::rename(&staging, &path).unwrap();
+        path
+    }
+
+    /// Fake hdc: the uninstall always succeeds, `bm dump` runs `probe`.
+    fn fake_probe_hdc(dir: &Path, probe: &str) -> PathBuf {
+        fake_executable(
+            dir,
+            "hdc",
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in\n  *\"bm uninstall\"*) echo 'uninstall bundle successfully'; exit 0 ;;\n  *\"bm dump\"*) {probe} ;;\n  *) exit 1 ;;\nesac\n"
+            ),
+        )
+    }
+
+    /// `uninstall_and_probe` with one installed package and the given
+    /// `bm dump` behavior (`rm` the returned root afterwards).
+    fn probe_with(tag: &str, probe: &str) -> (PathBuf, Json, Option<String>) {
+        let root = test_dir(tag);
+        let hdc = fake_probe_hdc(&root, probe);
+        let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
+        let (json, failure) = uninstall_and_probe(
+            &request,
+            &hdc,
+            "127.0.0.1:5555",
+            1,
+            Duration::from_secs(10),
+        );
+        (root, json, failure)
+    }
+
+    #[test]
+    fn uninstall_probe_counts_the_registered_not_found_text_as_absent() {
+        let (root, json, failure) = probe_with(
+            "probe-absent",
+            "printf '%s\\n' 'error: failed to get information and the parameters may be wrong.'; exit 0",
+        );
+        assert_eq!(failure, None);
+        assert_eq!(json.get("ok").and_then(Json::as_bool), Some(true));
+        assert_eq!(json.get("absent").and_then(Json::as_bool), Some(true));
+        assert_eq!(json.get("probeRc").and_then(Json::as_f64), Some(0.0));
+        assert_eq!(
+            json.get("probeVerdict").and_then(Json::as_str),
+            Some("absent")
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn every_registered_not_found_reply_proves_absence() {
+        for marker in BM_DUMP_NOT_FOUND {
+            assert!(bm_dump_reports_absent(marker), "{marker}");
+            assert!(bm_dump_reports_absent(&format!(
+                "{marker} and the parameters may be wrong."
+            )));
+        }
+        // The offline reply is rc=0 too, but is not a registered absence.
+        assert!(!bm_dump_reports_absent(
+            "[Fail]ExecuteCommand need connect-key? please confirm a device by help info"
+        ));
+        assert!(!bm_dump_reports_absent(""));
+    }
+
+    #[test]
+    fn uninstall_probe_serializes_a_missing_exit_code_as_null() {
+        // Killed by a signal: code is None, so probeRc must be JSON null, not 0.
+        let (root, json, failure) = probe_with("probe-signal", "kill -TERM $$");
+        assert!(failure.is_some());
+        assert_eq!(json.get("probeRc"), Some(&Json::Null));
+        assert_eq!(json.get("absent").and_then(Json::as_bool), Some(false));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn uninstall_probe_refuses_an_offline_probe_that_exits_zero() {
+        // The offline device answers rc=0 with the connect-key text; treating
+        // "output does not name the bundle" as absence would be fail-open.
+        let (root, json, failure) = probe_with(
+            "probe-offline",
+            "printf '%s\\n' '[Fail]ExecuteCommand need connect-key? please confirm a device by help info'; exit 0",
+        );
+        let failure = failure.expect("an offline probe must not prove absence");
+        assert!(
+            failure.contains("did not report the bundle as absent"),
+            "{failure}"
+        );
+        assert_eq!(json.get("ok").and_then(Json::as_bool), Some(false));
+        assert_eq!(json.get("absent").and_then(Json::as_bool), Some(false));
+        assert_eq!(json.get("probeRc").and_then(Json::as_f64), Some(0.0));
+        assert_eq!(
+            json.get("probeVerdict").and_then(Json::as_str),
+            Some("unproven")
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn uninstall_probe_records_a_non_zero_rc_as_failure() {
+        let (root, json, failure) = probe_with("probe-rc1", "exit 1");
+        let failure = failure.expect("rc=1 probe must not prove absence");
+        assert!(failure.contains("bm dump rc=1"), "{failure}");
+        assert_eq!(json.get("ok").and_then(Json::as_bool), Some(false));
+        assert_eq!(json.get("absent").and_then(Json::as_bool), Some(false));
+        assert_eq!(json.get("probeRc").and_then(Json::as_f64), Some(1.0));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_uninstall_still_persists_its_evidence() {
+        let (probe_root, json, failure) = probe_with("persist-failed", "exit 1");
+        assert!(failure.is_some());
+        let root = test_dir("persist-out");
+        let out = root.join("out");
+        fs::create_dir_all(out.join("emulator")).unwrap();
+        fs::write(out.join("manifest.json"), b"{}\n").unwrap();
+        fs::write(out.join("SHA256SUMS"), "").unwrap();
+        let mut request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
+        request.out = out.clone();
+        persist_uninstall(&request, &json).unwrap();
+        let written = fs::read_to_string(out.join("emulator/uninstall.json")).unwrap();
+        let parsed = json::parse(&written).unwrap();
+        assert_eq!(parsed.get("ok").and_then(Json::as_bool), Some(false));
+        assert_eq!(parsed.get("absent").and_then(Json::as_bool), Some(false));
+        assert_eq!(parsed.get("probeRc").and_then(Json::as_f64), Some(1.0));
+        let sums = fs::read_to_string(out.join("SHA256SUMS")).unwrap();
+        assert!(sums.contains("  manifest.json\n"), "{sums}");
+        assert!(sums.contains("  emulator/uninstall.json\n"), "{sums}");
+        let mode = fs::metadata(out.join("emulator/uninstall.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&probe_root);
+    }
+
+    #[test]
+    fn start_failure_after_launch_stops_what_it_started() {
+        let root = test_dir("start-exit7");
+        let marker = root.join("stopped");
+        let start = fake_executable(&root, "start.sh", "#!/bin/sh\nsleep 0.2 &\nexit 7\n");
+        let stop = fake_executable(
+            &root,
+            "stop.sh",
+            &format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        );
+        let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
+        let error = match start_emulator(
+            &request,
+            &root.join("unused-hdc"),
+            &start,
+            &stop,
+            Duration::from_secs(5),
+        ) {
+            Ok(_) => panic!("expected an error"),
+            Err(error) => error,
+        };
+        match error {
+            UnattendedEnd::Error(err) => {
+                assert_eq!(err.reason, EMULATOR_START_FAILED);
+                assert_eq!(err.exit, 2);
+                assert!(err.detail.contains("rc=7"), "{}", err.detail);
+            }
+            UnattendedEnd::Skipped(_) => panic!("expected an error"),
+        }
+        assert!(marker.exists(), "stop.sh was not called after start.sh rc=7");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missing_checkout_root_is_the_missing_emulator_skip_value() {
+        // An explicit --emulator-start always resolves (its existence is the
+        // probe's job); without one, only a located checkout root yields a
+        // start script.  This `None` is the value unattended_inner maps to
+        // `missing-emulator`; stop.sh is derived from start.sh, so there is no
+        // second exit.
+        assert_eq!(emulator_scripts(None, None), None);
+        let explicit = Path::new("/tmp/no-such-dir/start.sh");
+        assert_eq!(
+            emulator_scripts(Some(explicit), None),
+            Some((
+                explicit.to_path_buf(),
+                PathBuf::from("/tmp/no-such-dir/stop.sh"),
+            ))
+        );
+        let root = Path::new("/repo");
+        assert_eq!(
+            emulator_scripts(None, Some(root)),
+            Some((
+                PathBuf::from("/repo/tools/emulator/start.sh"),
+                PathBuf::from("/repo/tools/emulator/stop.sh"),
+            ))
+        );
+    }
+
+    #[test]
+    fn probe_environment_reports_each_reason_in_the_documented_order() {
+        let root = test_dir("probe-env");
+        let start = fake_executable(&root, "start.sh", "#!/bin/sh\nexit 0\n");
+        let stop = fake_executable(&root, "stop.sh", "#!/bin/sh\nexit 0\n");
+        let emulator = fake_executable(&root, "Emulator", "#!/bin/sh\nexit 0\n");
+        let hdc = fake_executable(&root, "hdc", "#!/bin/sh\nexit 0\n");
+        let noexec = root.join("noexec");
+        fs::write(&noexec, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&noexec, fs::Permissions::from_mode(0o644)).unwrap();
+        let instance = root.join("instance");
+        fs::create_dir_all(&instance).unwrap();
+        let missing = root.join("missing-kvm");
+        // An existing readable file stands in for a usable /dev/kvm.
+        let kvm_ok = &start;
+
+        let probe = |display: bool,
+                     kvm: &Path,
+                     start: &Path,
+                     stop: &Path,
+                     emulator: &Path,
+                     hdc: &Path,
+                     instance: &Path| {
+            probe_environment(&ProbeInputs {
+                display,
+                kvm,
+                start,
+                stop,
+                emulator,
+                hdc,
+                instance,
+            })
+        };
+
+        // Fixed order: display before kvm, kvm before tools, tools before
+        // instance.
+        assert_eq!(
+            probe(false, &missing, &start, &stop, &emulator, &hdc, &instance),
+            Some(O5_SKIP_MISSING_DISPLAY)
+        );
+        assert_eq!(
+            probe(true, &missing, &start, &stop, &emulator, &hdc, &instance),
+            Some(O5_SKIP_MISSING_KVM)
+        );
+        assert_eq!(
+            probe(true, kvm_ok, &noexec, &stop, &emulator, &hdc, &instance),
+            Some(O5_SKIP_MISSING_EMULATOR)
+        );
+        assert_eq!(
+            probe(true, kvm_ok, &start, &stop, &noexec, &hdc, &instance),
+            Some(O5_SKIP_MISSING_TOOLS)
+        );
+        assert_eq!(
+            probe(true, kvm_ok, &start, &stop, &emulator, &hdc, &missing),
+            Some(O5_SKIP_MISSING_INSTANCE)
+        );
+        // Every prerequisite present: nothing to skip.
+        assert_eq!(
+            probe(true, kvm_ok, &start, &stop, &emulator, &hdc, &instance),
+            None
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn start_usage_failure_before_launch_does_not_stop() {
+        // rc=2/3 happen before or while launching: nothing to stop.
+        let root = test_dir("start-exit3");
+        let marker = root.join("stopped");
+        let start = fake_executable(&root, "start.sh", "#!/bin/sh\nexit 3\n");
+        let stop = fake_executable(
+            &root,
+            "stop.sh",
+            &format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        );
+        let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
+        let error = match start_emulator(
+            &request,
+            &root.join("unused-hdc"),
+            &start,
+            &stop,
+            Duration::from_secs(5),
+        ) {
+            Ok(_) => panic!("expected an error"),
+            Err(error) => error,
+        };
+        match error {
+            UnattendedEnd::Error(err) => {
+                assert_eq!(err.reason, EMULATOR_START_FAILED);
+                assert_eq!(err.exit, 2);
+                assert!(err.detail.contains("rc=3"), "{}", err.detail);
+            }
+            UnattendedEnd::Skipped(_) => panic!("expected an error"),
+        }
+        assert!(
+            !marker.exists(),
+            "rc=3 must not stop an instance that was never launched"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn already_running_is_accepted_without_taking_over_the_stop() {
+        let root = test_dir("start-exit4");
+        let marker = root.join("stopped");
+        let start = fake_executable(&root, "start.sh", "#!/bin/sh\nexit 4\n");
+        let stop = fake_executable(
+            &root,
+            "stop.sh",
+            &format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        );
+        let hdc = fake_executable(&root, "hdc", "#!/bin/sh\nprintf '%s\\n' '127.0.0.1:5555'\n");
+        let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
+        let (device, guard) = match start_emulator(
+            &request,
+            &hdc,
+            &start,
+            &stop,
+            Duration::from_secs(5),
+        ) {
+            Ok(pair) => pair,
+            Err(_) => panic!("exit 4 must be accepted as already running"),
+        };
+        assert_eq!(device, "127.0.0.1:5555");
+        drop(guard);
+        assert!(!marker.exists(), "exit 4 must never take over the stop");
+        let _ = fs::remove_dir_all(&root);
     }
 }
