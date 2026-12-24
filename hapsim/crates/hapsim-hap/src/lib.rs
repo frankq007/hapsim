@@ -780,7 +780,14 @@ fn module_dependencies(path: &Path, entry: &str, module: &Json) -> Result<Vec<St
             ));
         }
         let label = format!("module.dependencies[{index}].moduleName");
-        names.push(string_field(path, entry, item, "moduleName", &label)?);
+        let name = string_field(path, entry, item, "moduleName", &label)?;
+        // Same whitelist as module.name: this value reaches the refusal
+        // detail (and, on the emulator path, the package planner's error
+        // text), which is line-oriented.  A raw newline from a JSON escape
+        // must be rejected here, not rendered into an event line.
+        hap_meta::validate_module_name(&name)
+            .map_err(|err| metadata_invalid(path, entry, format!("{label}: {err}")))?;
+        names.push(name);
     }
     Ok(names)
 }
@@ -898,6 +905,8 @@ fn parse_config_json(path: &Path, text: &str) -> Result<ParsedMeta> {
         module_name,
         ability: main_ability,
         // The FA model has no stage module.type; report the model itself.
+        // FA has no HSP semantics either, so this branch reads neither
+        // module.type nor module.dependencies (not a missed check).
         module_type: "fa".to_string(),
         version_name,
         version_code,
@@ -1115,6 +1124,30 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[test]
+    fn dependency_module_name_must_pass_the_name_whitelist() {
+        // The JSON escape \u000a decodes to a raw newline.  Without the
+        // module-name whitelist that value would be interpolated verbatim
+        // into the hap-module-dependency detail and could forge a whole
+        // event line.
+        let json = GOOD_MODULE.replace(
+            "\"name\": \"entry\",",
+            "\"name\": \"entry\",\n            \
+             \"dependencies\": [{\"moduleName\": \"lib\\u000a-fake\", \"versionCode\": 1}],",
+        );
+        let bytes = zip_bytes(&[("module.json", json.as_bytes(), true)]);
+        with_temp_hap("bad-dependency-name", &bytes, |path| {
+            let err = preflight(path).unwrap_err();
+            assert_eq!(err.code(), reason::HAP_METADATA_INVALID);
+            let text = err.to_string();
+            assert!(
+                text.contains("module.dependencies[0].moduleName"),
+                "{text}"
+            );
+            assert!(!text.contains('\n'), "error is not one line: {text:?}");
+        });
     }
 
     #[test]

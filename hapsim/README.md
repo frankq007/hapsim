@@ -115,7 +115,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 226 个：204 单元 + 22 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 227 个：205 单元 + 22 CLI 黑盒契约）+ `p1.sh` |
 | `run --via-emulator`（默认关闭）：既有 HAP 预检 → hdc 设备选择 → 安装（可重复 `--hap`，按给定顺序装 entry+HSP，失败反序回滚）→ 启动 → 截图/UITree/hilog → 单个 JSON 文档 + `HAPSIM-EMU-*` 事件；**不启动 engine**，关闭时既有输出逐字节不变 | 已实现 | `cargo test`（emulator 单测）+ `p5d3e.sh`（fake hdc 硬门禁，含 golden 回归与 P6-2C 多包矩阵）+ `p5d3e-real.sh`（真模拟器软门禁，缺前置时 skip 不是 pass） |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
@@ -409,6 +409,8 @@ bundleName 不同即 `hap-metadata-mismatch`。FA 条目的 `moduleType` 为
 | `hap-metadata-invalid` | 名称未通过 `hap_meta` 白名单（空、超 255 字节、控制字符/换行/空格等） |
 | `hap-metadata-mismatch` | module.json 与 config.json 的 bundleName 不同 |
 | `hap-bundle-mismatch` | `run <bundle>` 的位置参数与 HAP 不一致 |
+| `hap-module-dependency` | `module.dependencies` 非空：HAP 需要外部 HSP；单 HAP 路径拒绝（`--via-emulator` 的多包列表由设备裁决） |
+| `hap-shared-module` | `module.type` 为 `shared`：这是 HSP，不是可安装的 HAP（单 HAP 路径） |
 
 上限与拒绝分支按覆盖层级标注（不是“全部黑盒锁定”）：
 

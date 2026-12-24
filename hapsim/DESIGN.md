@@ -227,7 +227,8 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
 - **元数据**：构建后的 HAP 携带编译后的 `module.json`（**`module.json5`
   是源码形态**；P4-A 不解析 JSON5/源码，也不读 `pack.info`）。stage 模型
   取 `app.bundleName`、`module.name`、`module.abilities[].name`、
-  `module.mainElement`、`module.type`；没有 `module.json` 时用 FA 模型的
+  `module.mainElement`、`module.type`、`module.dependencies[].moduleName`；
+  没有 `module.json` 时用 FA 模型的
   `config.json`（`app.bundleName`、`module.name`、`module.abilities[].name`、
   `module.mainAbility`，`moduleType` 报告为 `fa`）。两者都在时以
   `module.json` 为准；config.json 存在且 bundleName 不同 →
@@ -235,8 +236,9 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
   `hap-json-invalid`。P4-B 另提取 `app.versionName`（字符串）、
   `app.versionCode`（非负整数）与完整 `abilities[]` 列表供安装使用；
   它们**不进入** P4-A 的文本行或 `--json` 既有字段。
-- **校验**：bundleName、module.name、mainElement/mainAbility 以及**全部**
-  `abilities[].name` 逐项调用 `hapsim_plan::hap_meta` 的 helper，并再调用
+- **校验**：bundleName、module.name、mainElement/mainAbility、**全部**
+  `abilities[].name` 以及 `module.dependencies[].moduleName` 逐项调用
+  `hapsim_plan::hap_meta` 的 helper，并再调用
   一次聚合的 `validate_metadata`；任一失败 → `hap-metadata-invalid`
   （message 带字段位置）。聚合调用是 §12“P4 前置验收”要求接线的项，但
   其行为是三个逐字段 helper 的合取，行为测试无法区分，接线由代码审查
@@ -2238,7 +2240,10 @@ EOCD）、`hap-entry-missing`（两个元数据条目都没有）、
 stored/deflate）、`hap-zip-invalid`（结构损坏/截断/CRC/重复条目）、
 `hap-json-invalid`、`hap-metadata-invalid`（`hapsim_plan::hap_meta`
 白名单）、`hap-metadata-mismatch`（module.json 与 config.json 的
-bundleName 不同）、`hap-bundle-mismatch`（位置参数与 HAP 不一致）。
+bundleName 不同）、`hap-bundle-mismatch`（位置参数与 HAP 不一致）、
+`hap-module-dependency`（`module.dependencies` 非空：单 HAP 路径拒绝需要
+外部 HSP 的包；`--via-emulator` 多包列表由设备裁决）、`hap-shared-module`
+（`module.type=shared`：HSP 不是可安装的 HAP，单 HAP 路径拒绝）。
 
 安装拒绝（`install-*`，P4-B 第 1 轮）：文本为
 `hapsim: install <path>: <detail> (reason=<token>)`，`--json` 的 `error`

@@ -13,6 +13,9 @@
 #     and hostile/empty tags are usage errors before hdc runs;
 #   * install/launch/collect failures with typed reasons and no later step
 #     (proved by the fake's argv log), and all-or-nothing evidence cleanup;
+#   * P6-2B follow-up: a lone entry that declares an HSP dependency is
+#     accepted at preflight (P6-2C: the caller owns the package list), but it
+#     still fails closed at install when the device reports the missing HSP;
 #   * evidence-dir containment (relative and absolute escapes, symlinked dir);
 #   * flag exclusivity in both directions and byte-identical golden output for
 #     the engine path when --via-emulator is off;
@@ -524,6 +527,26 @@ grep -q '^HAPSIM-EMU-START hap=.* device=evil_device$' "$tmp/err.log" \
     || fail "the hostile device id was not sanitized: $(grep HAPSIM-EMU-START "$tmp/err.log")"
 grep -q 'HAPSIM-EMU-START .*appStarted' "$tmp/err.log" \
     && fail "a device id forged an appStarted field"
+
+# P6-2B follow-up: `--via-emulator` preflights in EmulatorPackage mode, so a
+# lone entry that declares an HSP dependency is accepted at preflight.  The
+# fail-closed point is the device install: the fake `multi-dep` mode models the
+# package manager rejecting the missing HSP (rc=0, no success marker).  This
+# case exists so deleting either the preflight mode split or the install
+# marker check cannot leave the path silently green.
+echo "== P6-2C: a lone dependency-declaring entry fails closed at install"
+dep_hap="$root/tests/hap/module-dependency.hap"
+[ -f "$dep_hap" ] || fail "missing $dep_hap"
+data=$(new_data dep-single)
+run_emu_multi multi-dep "$tmp/targets-one" "$data" --hap "$dep_hap"
+expect_reason install-failed 1
+[ "$(json_get "$tmp/out.json" packages.0.install)" = failed ] \
+    || fail "the dependency-declaring entry did not report install=failed"
+[ "$(grep -c '^ARG install$' "$tmp/log")" -eq 1 ] \
+    || fail "install was not attempted exactly once"
+has_shell_call 'aa start' && fail "launch ran after the dependency install failure" || true
+[ -z "$(ls -A "$data/run/t/evidence" 2>/dev/null)" ] \
+    || fail "a dependency install failure left evidence"
 
 # ---------------------------------------------------------------------------
 # 3. install failures (rc and marker), no launch
