@@ -3770,8 +3770,10 @@ engine 字段。
 重试 3 次（间隔 0.5 s）。随后等待目标应用真正拥有窗口：用固定 guest
 路径轮询 `uitest dumpLayout -b <bundle>`，输出含 `DumpLayout saved to`
 且 dump 描述一个真实窗口（至少一个 `attributes.type` 非空的节点）才继续
-采证；判据不依赖应用内容里是否出现 bundle 字样（正常应用不显示自己的
-bundle，O4 demo 显示了，旧判据会误拒这类应用）。上限 15 秒
+采证。旧判据把「dump 里出现 bundle 字符串」当成窗口存在，实际依赖的是
+`uitest dumpLayout -b` 在 `attributes.bundleName` 里的回显——那是框架实现
+细节，也容易被误读成「应用显示了自己的 bundle」；新判据直接看窗口是否被
+填充，不再依赖该回显。上限 15 秒
 （`HAPSIM_EMU_READY_MS` 可覆盖，供 fake hdc 门禁压到 0），超时以
 `collect-failed` 失败且不创建任何证据文件。因此证据（截图与 UITree）一定
 对应目标应用，而不是启动瞬间的 launcher。

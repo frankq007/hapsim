@@ -68,6 +68,10 @@ tools/apps/complex/build.sh --device-id "$UDID"
 | sha256 | `65a8b31def5e1296128f453a6f3494ab0074d28fcdbbd0cbb8f21e7e37b9bc6c` |
 | size | 98455 字节（约 96 KiB，远小于 5 MB，故 `dist/` HAP 入库） |
 
+注意：`build.sh` 每次重建/重签都会因签名时间戳得到不同的 HAP sha256，
+`dist/entry-default-signed.hap.sha256` 随之漂移属预期（以该文件内记录为准），
+不代表产物被替换。
+
 工具链/模拟器版本（`evidence/environment/versions.txt`）：
 
 ```text
@@ -165,7 +169,7 @@ evidence/
 | 多页面 router 跳转后 `uitest dumpLayout -b <bundle>` | 正常：`pushUrl`/`back` 后 dump 仍返回当前页 | 无需改 |
 | 长页面滚动后 UITree | 正常：swipe 后可见行集合与 `P6-SETTINGS-TAIL` 更新；触底后集合稳定 | 无需改 |
 | media / 多语言资源加载 | 正常：image 中心像素 `#1E88E5`；locale 解析为 `Hapsim English (en_US)`（base/zh_CN/en_US 均在源码） | 无需改 |
-| **就绪等待依赖应用内容** | **真缺口**：`wait_for_app` 旧判据要求 dump 文本含 bundle 字样；O4 demo 把 bundle 显示成文本所以碰巧通过，正常应用不显示自己的 bundle → 永远 `collect-failed` | **小修**：改为“dump 描述真实窗口（至少一个 `attributes.type` 非空节点）”。默认关闭语义不变，JSON/事件/权限契约不变；`p5d3e.sh` fake 改成不含 bundle 的窗口树并保留 `ready-missing` 用例，旧判据回退即红（见 §7） |
+| **就绪等待依赖框架回显的 bundleName 属性** | **真缺口（依赖实现细节）**：`wait_for_app` 旧判据把“dump 里出现 bundle 字符串”当成窗口存在；实际是 `uitest dumpLayout -b` 在 `children[0].attributes.bundleName` 回显了 bundle（框架行为，不是应用文本）——该回显是 incidental 的，且真实 dump 的带 type 节点在 `children[0]` 而不是顶层 | **小修**：改为“dump 描述真实窗口（任意节点 `attributes.type` 非空）”。默认关闭语义不变，JSON/事件/权限契约不变；`p5d3e.sh` fake 改成真实形状且不含 bundle 的窗口树并保留 `ready-missing` 用例，旧判据回退即红（见 §7） |
 | `hilog.txt` 固定 `-T HAPSIM_O4` | 已知限制：非 O4 应用该 tag 为空，`hilogLines=0`（合法） | 不改产品契约；本 App 的 `HAPSIM_P6` 由 `e2e.sh` 另抓（`runN/hilog.txt`）。已补进 `docs/O4-EMULATOR.md` §7.7 |
 | `aa force-stop` + 立即 `aa start` 的竞态 | 开发中观察到一次失败轮询中应用不在前台；修复就绪判据后两遍均未再需要额外 start 重试 | 未单独改；`launch` 已有“缺成功标记最多重试 3 次”的既有处理 |
 
@@ -178,13 +182,17 @@ if !timed_out && ok && text.contains("DumpLayout saved to") && text.contains(bun
 ```
 
 新代码：把最后一项换成 `ready_dump_is_populated(&text)`——从 “DumpLayout
-saved to” 之后的 JSON 里找至少一个 `attributes.type` 非空的节点。空窗口
-dump 是单个 `type=""` 的 hollow root，不算就绪。新增单测
-`readiness_needs_a_real_window_not_the_bundle_string`（populated/hollow/
-bundle-only/坏 JSON 四类）。
+saved to” 之后的 JSON 里找至少一个 `attributes.type` 非空的节点（切到最后一个
+`}`，尾随 stderr 不影响判断）。空窗口 dump 是 `type=""` 的 hollow root，不算
+就绪。**真实 dump 的形状是顶层 `type=""`、带 type 的 `root` 在 `children[0]`**，
+所以递归遍历子节点是必需的。单测
+`readiness_needs_a_real_window_not_the_bundle_string`（顶层 typed / 带尾随
+warning / bundle-only / 坏 JSON）与 `readiness_counts_a_real_nested_window`
+（真实嵌套形状 + 无 typed 后代）共同守住递归分支。
 
 fake-hdc 硬门禁 `tests/integration/p5d3e.sh` 的 fake 现在对就绪探针返回
-**不含 bundle 字样**的窗口树；`ready-missing` 返回 hollow root。因此：
+**真实形状且不含 bundle 字样**的窗口树（外层 `type=""`，`children[0]` 是
+`root`，其下再挂一个 `Text`）；`ready-missing` 返回 hollow root。因此：
 
 - 旧判据（回退 `&& text.contains(bundle)`）下成功流永远不就绪 → gate 失败；
 - 新判据下成功流通过，`ready-missing` 仍按 `collect-failed` 失败。
@@ -203,8 +211,14 @@ $ ./tests/integration/p5d3e.sh        # rc=0
 P5D3E-INTEGRATION-OK
 ```
 
-`cargo test -p hapsim-run`：44 passed（含新单测）。workspace 总数因此从
-212 变为 213（191 单元 + 22 CLI），README 的权威声明已同步。
+# 突变 M1（复核指出的“真机坏而门禁全绿”口子）：把
+# tree_has_typed_node 的 children 递归体删成 false（只查顶层）
+$ cargo test -p hapsim-run            # rc!=0：readiness_counts_a_real_nested_window panic
+$ ./tests/integration/p5d3e.sh        # rc=1（真实形状的 fake 窗口树不再被识别）
+# 还原后：单测绿、p5d3e rc=0
+
+`cargo test -p hapsim-run`：45 passed（新增真实嵌套形状单测）。workspace
+总数因此从 213 变为 214（192 单元 + 22 CLI），README 的权威声明已同步。
 
 ## 8. 限制 / 未做
 
@@ -214,6 +228,8 @@ P5D3E-INTEGRATION-OK
   （这是 P6-1B 的验证范围，不是产品契约）。
 - `hilog -T` 固定 tag 与 `-b <bundle>` 的窗口过滤是现有产品边界；多 ability/
   多窗口场景未在本批覆盖，若需要应另立 item。
+- 同一 device 上请串行运行 `run --via-emulator`：guest 临时文件是固定常量，
+  不支持并发。
 - `e2e.sh` 故意不接入 `run-all.sh`：它需要窗口+模拟器，属于证据工具。
 
 ## 9. 复现

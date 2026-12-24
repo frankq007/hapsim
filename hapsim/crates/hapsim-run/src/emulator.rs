@@ -595,21 +595,31 @@ fn ready_command(bundle: &str) -> String {
 
 /// Decide whether a readiness probe's output describes a real app window.
 ///
-/// The probe prints `DumpLayout saved to:...` and then the JSON file.  A
-/// window that exists always contains at least one typed node (`root`, then
-/// `Column`/`Text`/...); when no window matches `-b <bundle>` the dump is a
-/// single hollow root whose `attributes.type` is empty.  We deliberately do
-/// **not** look for the bundle string in the tree: a normal app does not
-/// display its own bundle name (the O4 demo did, which hid this gap), so
-/// matching on app content would refuse to launch every realistic app.
+/// The probe prints `DumpLayout saved to:...` and then the JSON file.  The
+/// shape `uitest` actually emits is a hollow top-level node
+/// (`attributes.type == ""`) whose first child is the typed `root`; a window
+/// that exists therefore has at least one node with a non-empty
+/// `attributes.type` *anywhere* in the tree, while no matching window yields
+/// only the hollow shell.  We deliberately do **not** look for the bundle
+/// string: `uitest dumpLayout -b` happens to echo it in
+/// `attributes.bundleName`, but that is a framework implementation detail, so
+/// the predicate keys off "the window is populated" instead.
+///
+/// The slice runs to the last `}` because [`CmdOutput::text`] appends stderr
+/// after stdout: a trailing warning line must not turn a good dump into "not
+/// ready" (which would only cost the 15 s timeout).
 fn ready_dump_is_populated(text: &str) -> bool {
     let Some(saved) = text.find("DumpLayout saved to") else {
         return false;
     };
-    let Some(brace) = text[saved..].find('{').map(|i| i + saved) else {
+    let rest = &text[saved..];
+    let (Some(start), Some(end)) = (rest.find('{'), rest.rfind('}')) else {
         return false;
     };
-    match json::parse(&text[brace..]) {
+    if end < start {
+        return false;
+    }
+    match json::parse(&rest[start..=end]) {
         Ok(tree) => tree_has_typed_node(&tree),
         Err(_) => false,
     }
@@ -1341,11 +1351,32 @@ mod tests {
         let bundle_only = "DumpLayout saved to:/data/local/tmp/x.json\n\
             {\"bundleName\":\"com.example.app\"}";
         assert!(!ready_dump_is_populated(bundle_only));
+        // A trailing warning after the JSON (stderr is appended to stdout)
+        // must not discard a good dump.
+        let trailing = "DumpLayout saved to:/x.json\n\
+            {\"attributes\":{\"type\":\"root\"},\"children\":[]}\nwarning: dump truncated\n";
+        assert!(ready_dump_is_populated(trailing));
         // No saved marker, or malformed JSON, is never ready.
         assert!(!ready_dump_is_populated("{\"attributes\":{\"type\":\"root\"}}"));
         assert!(!ready_dump_is_populated(
             "DumpLayout saved to:/x.json\n{not json"
         ));
+    }
+
+    #[test]
+    fn readiness_counts_a_real_nested_window() {
+        // The shape uitest actually emits: the top-level node's type is empty
+        // and the typed `root` (which also carries `bundleName`) is its first
+        // child. The recursion must walk into children, not just the top node.
+        let real = "DumpLayout saved to:/data/local/tmp/x.json\n\
+            {\"attributes\":{\"type\":\"\",\"bounds\":\"[0,0][1256,2760]\"},\
+             \"children\":[{\"attributes\":{\"type\":\"root\",\"bundleName\":\"com.example.app\"},\
+             \"children\":[{\"attributes\":{\"type\":\"Text\",\"text\":\"hi\"},\"children\":[]}]}]}";
+        assert!(ready_dump_is_populated(real));
+        // A hollow outer node with no typed descendant is not a window.
+        let hollow = "DumpLayout saved to:/x.json\n\
+            {\"attributes\":{\"type\":\"\"},\"children\":[{\"attributes\":{\"type\":\"\"},\"children\":[]}]}";
+        assert!(!ready_dump_is_populated(hollow));
     }
 
     #[test]
