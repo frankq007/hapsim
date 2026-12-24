@@ -737,7 +737,7 @@ pub fn record(request: &RecordRequest) -> RecordResult {
 
 fn record_manual(request: &RecordRequest, start: Instant) -> RecordResult {
     let mut progress = RecordProgress::default();
-    match record_inner(request, start, &mut progress) {
+    match record_inner(request, start, &mut progress, None) {
         Ok((steps, manifest_sha, document)) => {
             eprintln!(
                 "HAPSIM-RECORD-DONE steps={steps} frames={steps} out={} manifest_sha256={manifest_sha}",
@@ -1624,6 +1624,15 @@ fn probe_targets_once(hdc: &Path, timeout: Duration) -> Result<Vec<String>, O5Er
 /// An explicit `--device-id` is an intentional choice, not a guess: it must
 /// appear exactly once in each probe, but the list may legitimately hold other
 /// targets.  Every later hdc command names the selected target with `-t`.
+/// Render one probe's target list for the change detail.
+fn describe_targets(targets: &[String]) -> String {
+    if targets.is_empty() {
+        "[Empty]".to_string()
+    } else {
+        targets.join(", ")
+    }
+}
+
 fn probe_targets_twice(
     hdc: &Path,
     timeout: Duration,
@@ -1636,12 +1645,15 @@ fn probe_targets_twice(
         return Ok(TargetProbe::Empty);
     }
     if first != second {
+        // Name the targets: two single-target lists that name different
+        // devices are the case this error exists for, and a length-only
+        // "(1 -> 1 targets)" reads as if nothing changed.
         return Err(invalid(
             "device-ambiguous",
             format!(
-                "target list changed between two probes ({} -> {} targets)",
-                first.len(),
-                second.len()
+                "target list changed between two probes ({} -> {})",
+                describe_targets(&first),
+                describe_targets(&second)
             ),
         ));
     }
@@ -1720,7 +1732,9 @@ fn unattended_inner(
     let mut guard = started.unwrap_or_else(EmulatorGuard::disarmed);
 
     let mut progress = RecordProgress::default();
-    let recorded = record_inner(request, start, &mut progress);
+    // The prelude's rechecked device is the only target choice this run may
+    // make; `record_inner` uses it as-is and cleanup uses the same value.
+    let recorded = record_inner(request, start, &mut progress, Some(&device));
 
     // Cleanup runs for success and failure alike.  Only the prefix this
     // command successfully installed is touched: `install -r` cannot tell a
@@ -1899,10 +1913,15 @@ fn device_failure(failure: crate::emulator::Failure) -> O5Error {
     O5Error::new(failure.reason, failure.detail, 1)
 }
 
+/// Run one recording.  `preselected` is the device the unattended prelude
+/// already approved with its two probes; when it is `Some`, that id is this
+/// run's single selection point and `select_device` is never called here.
+/// `None` keeps the manual path's own single `list targets`.
 fn record_inner(
     request: &RecordRequest,
     start: Instant,
     progress: &mut RecordProgress,
+    preselected: Option<&str>,
 ) -> Result<(usize, String, Json), O5Error> {
     // Structural app selection happens before anything is created: the entry
     // HAP's realpath must be inside the repository tools/apps tree and its
@@ -1985,8 +2004,14 @@ fn record_inner(
             .map(|ms| start + Duration::from_millis(ms.max(1))),
         max_runtime_ms: request.max_runtime_ms,
     };
-    let device = select_device(&session.hdc, request.device_id.as_deref(), session.timeout)
-        .map_err(config_failure)?;
+    // Install/launch/capture/uninstall/`bm dump` all read this one value.  The
+    // unattended prelude's approved id is used verbatim: a second probe here
+    // could pick a different target than the one cleanup was told about.
+    let device = match preselected {
+        Some(id) => id.to_string(),
+        None => select_device(&session.hdc, request.device_id.as_deref(), session.timeout)
+            .map_err(config_failure)?,
+    };
     session.device = device.clone();
     let hap = &request.packages[request.entry];
     let hap_bytes =
@@ -4561,6 +4586,204 @@ mod tests {
                 "hdc command without the selected target: {line}"
             );
         }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Item 180: the two-probe approval is the *only* target selection the
+    /// run makes.  Driving `unattended_inner` itself (not just the helper),
+    /// install, launch, uninstall and the `bm dump` probe must all name the
+    /// approved id.  The fake hdc answers `5557` from the third `list targets`
+    /// on, so a reverted single-probe `select_device` inside `record_inner`
+    /// (an extra probe) makes every downstream command drift to `5557`.
+    #[test]
+    fn unattended_inner_installs_and_cleans_up_on_the_approved_target_only() {
+        let repo = hapsim_dscore::dev_repo_root()
+            .expect("the test binary must run from inside the dev tree");
+        let hap = repo
+            .join("tools")
+            .join("apps")
+            .join("complex")
+            .join("dist")
+            .join("entry-default-signed.hap");
+        assert!(hap.is_file(), "missing fixture HAP: {}", hap.display());
+        let root = test_dir("unattended-single-target");
+        let log = root.join("hdc-argv");
+        let probes = root.join("hdc-probes");
+        let hdc = fake_executable(
+            &root,
+            "hdc-single",
+            &format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' \"$*\" >> '{}'\n\
+                 case \"$*\" in\n\
+                   'list targets')\n\
+                     n=$(cat '{}' 2>/dev/null || echo 0)\n\
+                     n=$((n+1))\n\
+                     printf '%s\\n' \"$n\" > '{}'\n\
+                     if [ \"$n\" -le 2 ]; then\n\
+                       printf '%s\\n' '127.0.0.1:5555'\n\
+                     else\n\
+                       printf '%s\\n' '127.0.0.1:5557'\n\
+                     fi ;;\n\
+                   *' install '*) printf '%s\\n' 'install bundle successfully' ;;\n\
+                   *) exit 1 ;;\n\
+                 esac\n",
+                log.display(),
+                probes.display(),
+                probes.display()
+            ),
+        );
+        let out = root.join("out");
+        let mut request = dummy_request(COMPLEX_BUNDLE, hap);
+        request.unattended = true;
+        request.hdc = Some(hdc);
+        request.out = out.clone();
+        request.timeout_ms = Some(10_000);
+
+        // Launch fails on purpose: install succeeded, so cleanup still runs,
+        // and the run stops without needing the full capture chain.  The
+        // failure path removes `out`; the argv log lives outside it.
+        let err = match unattended_inner(&request, Instant::now()) {
+            Err(UnattendedEnd::Error(err)) => err,
+            Err(UnattendedEnd::Skipped(reason)) => {
+                panic!("a configured hdc must not be skipped: {reason}")
+            }
+            Ok(_) => panic!("the fake `aa start` must fail the launch"),
+        };
+        assert_eq!(err.reason, "launch-failed");
+        assert_eq!(err.exit, 1);
+        assert!(
+            !out.exists(),
+            "the failed record must remove its output dir"
+        );
+
+        let logged = fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = logged.lines().collect();
+        let list_lines = lines.iter().filter(|line| **line == "list targets").count();
+        assert_eq!(
+            list_lines, 2,
+            "record_inner must not probe again (mutating the Some branch back to select_device reds this): {logged}"
+        );
+        assert_eq!(lines.get(0), Some(&"list targets"));
+        assert_eq!(lines.get(1), Some(&"list targets"));
+        for line in &lines[2..] {
+            assert!(
+                line.starts_with("-t 127.0.0.1:5555 "),
+                "hdc command without the approved target: {line}"
+            );
+            assert!(
+                !line.contains("127.0.0.1:5557"),
+                "hdc command drifted to the post-approval target: {line}"
+            );
+        }
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("-t 127.0.0.1:5555 install")),
+            "install must name the approved target: {logged}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("-t 127.0.0.1:5555 shell")
+                    && line.contains("bm uninstall")),
+            "cleanup must uninstall on the approved target: {logged}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("-t 127.0.0.1:5555 shell")
+                    && line.contains("bm dump")),
+            "the absence probe must name the approved target: {logged}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Item 180 follow-up S2: two probes that name different targets fail
+    /// closed *before* anything else.  This is the cell that reds when
+    /// `probe_targets_twice` falls back to a single probe: the run would then
+    /// install on 5555 and end with `launch-failed`/exit 1 instead of
+    /// `device-ambiguous`/exit 2.  A1 pins the approved id; S2 pins the
+    /// disagreement itself, so neither cell carries the other's argument.
+    #[test]
+    fn unattended_inner_fails_closed_when_the_two_probes_name_different_targets() {
+        let repo = hapsim_dscore::dev_repo_root()
+            .expect("the test binary must run from inside the dev tree");
+        let hap = repo
+            .join("tools")
+            .join("apps")
+            .join("complex")
+            .join("dist")
+            .join("entry-default-signed.hap");
+        assert!(hap.is_file(), "missing fixture HAP: {}", hap.display());
+        let root = test_dir("unattended-probe-disagrees");
+        let log = root.join("hdc-argv");
+        let probes = root.join("hdc-probes");
+        let hdc = fake_executable(
+            &root,
+            "hdc-disagree",
+            &format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' \"$*\" >> '{}'\n\
+                 case \"$*\" in\n\
+                   'list targets')\n\
+                     n=$(cat '{}' 2>/dev/null || echo 0)\n\
+                     n=$((n+1))\n\
+                     printf '%s\\n' \"$n\" > '{}'\n\
+                     if [ \"$n\" -eq 1 ]; then\n\
+                       printf '%s\\n' '127.0.0.1:5555'\n\
+                     else\n\
+                       printf '%s\\n' '127.0.0.1:5557'\n\
+                     fi ;;\n\
+                   *' install '*) printf '%s\\n' 'install bundle successfully' ;;\n\
+                   *) exit 1 ;;\n\
+                 esac\n",
+                log.display(),
+                probes.display(),
+                probes.display()
+            ),
+        );
+        let out = root.join("out");
+        let mut request = dummy_request(COMPLEX_BUNDLE, hap);
+        request.unattended = true;
+        request.hdc = Some(hdc);
+        request.out = out.clone();
+        request.timeout_ms = Some(10_000);
+
+        let err = match unattended_inner(&request, Instant::now()) {
+            Err(UnattendedEnd::Error(err)) => err,
+            Err(UnattendedEnd::Skipped(reason)) => {
+                panic!("a configured hdc must not be skipped: {reason}")
+            }
+            Ok(_) => panic!("two different probe answers must fail closed"),
+        };
+        assert_eq!(err.reason, "device-ambiguous");
+        assert_eq!(err.exit, 2);
+        assert!(
+            err.detail
+                .contains("target list changed between two probes"),
+            "{}",
+            err.detail
+        );
+        // The detail must name what changed, not just repeat the length.
+        assert!(
+            err.detail.contains("127.0.0.1:5555") && err.detail.contains("127.0.0.1:5557"),
+            "{}",
+            err.detail
+        );
+
+        let logged = fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = logged.lines().collect();
+        assert_eq!(
+            lines,
+            vec!["list targets", "list targets"],
+            "a disagreement must stop before any other hdc command: {logged}"
+        );
+        assert!(
+            !logged.contains("install"),
+            "no install may run on an inconsistent target list: {logged}"
+        );
+        assert!(!out.exists(), "the prelude must not create the output dir");
         let _ = fs::remove_dir_all(&root);
     }
 

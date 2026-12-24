@@ -331,10 +331,14 @@ ACE Column 默认居中且内容从状态栏下方开始、系统字体 vs 8×8 
   不轮询）：两次都必须非空且列表相同才继续——无 `--device-id` 时还要求
   两次都是同一唯一 target；显式 `--device-id` 时该 id 必须在两次列表里
   各**恰好出现一次**（`filter(...).count()==1`，两次都成立），列表可多于
-  一台（用户选择，不算猜）。命中后每条后续 hdc 命令都以 `-t <id>` 开头，
-  不回落默认设备。`2→1` 被复查拦下并按
-  `device-ambiguous` exit 2 fail-closed；一次为空一次非空、或两次不同，
-  同样 fail-closed 且不 install；只有两次都为空才走“再拉实例”分支
+  一台（用户选择，不算猜）。这次复查批准的 id 是本次运行**唯一**的设备
+  选择点：`record_inner` 直接使用它，不再自行 `hdc list targets`（只有
+  手动录制、无 `--unattended` 时才由 `record_inner` 自选一次）。安装、
+  启动、截图、卸载与 `bm dump` 探查全部读同一个 id，每条后续 hdc 命令都
+  以 `-t <id>` 开头，不回落默认设备。`2→1` 被复查拦下并按
+  `device-ambiguous` exit 2 fail-closed，detail 带前后两次的 target 列表
+  （如 `(127.0.0.1:5555 -> 127.0.0.1:5557)`，不再只报长度）；一次为空
+  一次非空、或两次不同，同样 fail-closed 且不 install；只有两次都为空才走“再拉实例”分支
   （`1→0` 若两次同形截断仍会多拉一次，由 start 后的 target 等待兜底）。
   复查只能看见两次输出**不同**的截断，两次同形截断仍可能漏过；真 hdc
   时序未测，登记为已知边界。正向看守：读线程
@@ -349,7 +353,14 @@ ACE Column 默认居中且内容从状态栏下方开始、系统字体 vs 8×8 
   `a_duplicate_device_id_in_both_probes_fails_closed_before_install`（重复
   id 反例）、
   `every_hdc_command_after_target_selection_carries_the_chosen_id`（选定后
-  全部 `-t <id>` 的 argv 看守）看守。
+  全部 `-t <id>` 的 argv 看守）、
+  `unattended_inner_installs_and_cleans_up_on_the_approved_target_only`
+  （item 180：直接驱动 `unattended_inner`，钉住“复查批准 == 安装 == 清理”；
+  假 hdc 从第三次 `list targets` 起改答另一个 id，`record_inner` 一旦二次
+  探测/换设备即红）、
+  `unattended_inner_fails_closed_when_the_two_probes_name_different_targets`
+  （item 180 S2：两次探测各答一台不同设备，必须 `device-ambiguous` exit 2、
+  恰两条 `list targets` 且零 install；探测退回单次即红）看守。
 - **D9 ETXTBSY 有界重试**：`spawn` 只对 `Text file busy` 重试，最多 40 次、
   间隔 5 ms（等待合计 ≤200 ms，另加命令自身耗时）；耗尽返回最后一次
   原始 `spawn_error`（不吞错、不改 rc）。机制：fake 脚本 write→chmod→
