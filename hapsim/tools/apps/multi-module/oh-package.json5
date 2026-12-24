@@ -1,0 +1,6 @@
+{
+  "modelVersion": "26.0.0",
+  "description": "P6-2B multi-module demo: an entry HAP that depends on a shared HSP.",
+  "dependencies": {},
+  "devDependencies": {}
+}

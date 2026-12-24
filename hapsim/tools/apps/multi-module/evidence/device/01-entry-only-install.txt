@@ -1,0 +1,4 @@
+$ hdc install -r entry-default-signed.hap
+[Info]App install path:/home/frankq/myapksim/hapsim/tools/apps/multi-module/dist/entry-default-signed.hap msg:error: failed to install bundle. code:9568305 error: Failed to install the HAP or HSP because the dependent module does not exist. entry's dependent module: library does not exist 
+AppMod finish
+hdc_rc=0

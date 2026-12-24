@@ -1,0 +1,18 @@
+{
+  "ability": "EntryAbility",
+  "appStarted": false,
+  "bundle": "com.hapsim.p6multi",
+  "device": "127.0.0.1:5555",
+  "evidence": {},
+  "evidenceDir": "/tmp/hapsim-multi/run/p6multi/evidence",
+  "exitCode": 1,
+  "failureDetail": "hdc install rc=0",
+  "failureReason": "install-failed",
+  "hap": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/dist/entry-default-signed.hap",
+  "hapSha256": "8289a3747b3bde26fd178b198b801f894df76378ab7397bf632f5671884d3581",
+  "hilogLines": 0,
+  "hilogTag": "HAPSIM_P6MULTI",
+  "module": "entry",
+  "schemaVersion": 1,
+  "viaEmulator": true
+}

@@ -1,0 +1,9 @@
+host: Linux DESKTOP-OOFTJVN 6.6.87.2-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Thu Jun  5 18:30:46 UTC 2025 x86_64 x86_64 x86_64 GNU/Linux
+date: 2026-12-24T05:11:02Z
+hvigorw: 6.26.22
+ohpm: 26.0.1.220
+node: v24.14.1
+java: openjdk version "21.0.13.1" 2026-11-17
+hdc: Ver: 3.2.0f
+sdk: 26.0.1.130 (HarmonyOS 26.0.1, API 26) from /opt/command-line-tools/sdk
+emulator: HarmonyOS Emulator 26.0.1.200 (/opt/command-line-tools/emulator/Emulator)

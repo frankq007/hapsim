@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "P6-2B multi-module entry module"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "P6-2B multi-module validation ability"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Hapsim P6 Multi"
+    }
+  ]
+}

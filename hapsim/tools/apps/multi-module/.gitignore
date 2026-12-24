@@ -1,0 +1,16 @@
+# hvigor / build outputs (recreated by build.sh)
+.hvigor/
+**/.hvigor/
+entry/build/
+library/build/
+**/oh_modules/
+oh_modules/
+**/oh-package-lock.json5
+local.properties
+
+# generated signing intermediates (public certs/profile; build.sh recreates)
+dist/sign/
+dist/entry-default-unsigned.hap
+dist/library-default-unsigned.hsp
+
+# Keep the signed HAP/HSP, their sha256 and build.log as reproducible artifacts.

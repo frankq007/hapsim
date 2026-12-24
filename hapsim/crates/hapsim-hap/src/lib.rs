@@ -731,6 +731,36 @@ fn optional_version_code(
     }
 }
 
+/// Read `module.dependencies[].moduleName`.  Absent is an empty list; a
+/// malformed value is a metadata error.  A non-empty list is handled by the
+/// caller (it means the HAP needs an HSP, which hapsim does not support).
+fn module_dependencies(path: &Path, entry: &str, module: &Json) -> Result<Vec<String>> {
+    let items = match module.get("dependencies") {
+        None | Some(Json::Null) => return Ok(Vec::new()),
+        Some(Json::Arr(items)) => items,
+        Some(_) => {
+            return Err(metadata_invalid(
+                path,
+                entry,
+                "module.dependencies is not an array",
+            ))
+        }
+    };
+    let mut names = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        if !matches!(item, Json::Obj(_)) {
+            return Err(metadata_invalid(
+                path,
+                entry,
+                format!("module.dependencies[{index}] is not an object"),
+            ));
+        }
+        let label = format!("module.dependencies[{index}].moduleName");
+        names.push(string_field(path, entry, item, "moduleName", &label)?);
+    }
+    Ok(names)
+}
+
 fn ability_names(path: &Path, entry: &str, module: &Json) -> Result<Vec<String>> {
     let items = match module.get("abilities") {
         None | Some(Json::Null) => return Ok(Vec::new()),
@@ -768,6 +798,33 @@ fn parse_module_json(path: &Path, text: &str) -> Result<ParsedMeta> {
     let version_code = optional_version_code(path, ENTRY, app)?;
     let module_name = string_field(path, ENTRY, module, "name", "module.name")?;
     let module_type = string_field(path, ENTRY, module, "type", "module.type")?;
+    // A shared module is an HSP: a library package, not an installable HAP.
+    // hapsim is single-HAP only, so refuse it rather than report `ok` for
+    // something `hdc install` cannot install without its consumer.
+    if module_type == "shared" {
+        return Err(hap_error(
+            path,
+            reason::HAP_SHARED_MODULE,
+            "module.type is 'shared': an HSP is not an installable HAP",
+        ));
+    }
+    // `module.dependencies` lists external shared modules (HSPs) the built
+    // HAP needs; HAR dependencies are compiled into the HAP and are absent
+    // here (hvigor documents the field as "moduleName/versionCode of the HSP
+    // dependencies").  hapsim cannot provide that module, so a non-empty list
+    // must fail closed instead of passing preflight and failing on device.
+    let dependencies = module_dependencies(path, ENTRY, module)?;
+    if !dependencies.is_empty() {
+        return Err(hap_error(
+            path,
+            reason::HAP_MODULE_DEPENDENCY,
+            format!(
+                "module.dependencies requires external module(s) {}; \
+                 HSP dependencies are not supported",
+                dependencies.join(",")
+            ),
+        ));
+    }
     let main_element =
         optional_string(path, ENTRY, module, "mainElement", "module.mainElement")?;
     let abilities = ability_names(path, ENTRY, module)?;
@@ -979,6 +1036,68 @@ mod tests {
             assert_eq!(pf.module_type, "entry");
             assert_eq!(pf.entry, HapEntry::ModuleJson);
         });
+    }
+
+    #[test]
+    fn shared_module_type_is_refused_as_hsp() {
+        let json = GOOD_MODULE.replace("\"type\": \"entry\"", "\"type\": \"shared\"");
+        let bytes = zip_bytes(&[("module.json", json.as_bytes(), true)]);
+        with_temp_hap("shared", &bytes, |path| {
+            let err = preflight(path).unwrap_err();
+            assert_eq!(err.code(), reason::HAP_SHARED_MODULE);
+            assert!(err.to_string().contains("shared"), "{err}");
+        });
+    }
+
+    #[test]
+    fn external_module_dependencies_are_refused() {
+        let json = GOOD_MODULE.replace(
+            "\"name\": \"entry\",",
+            "\"name\": \"entry\",\n            \
+             \"dependencies\": [{\"moduleName\": \"library\", \"versionCode\": 1000000}],",
+        );
+        let bytes = zip_bytes(&[("module.json", json.as_bytes(), true)]);
+        with_temp_hap("dependency", &bytes, |path| {
+            let err = preflight(path).unwrap_err();
+            assert_eq!(err.code(), reason::HAP_MODULE_DEPENDENCY);
+            assert!(err.to_string().contains("library"), "{err}");
+        });
+    }
+
+    #[test]
+    fn empty_module_dependencies_are_allowed() {
+        let json = GOOD_MODULE.replace(
+            "\"name\": \"entry\",",
+            "\"name\": \"entry\",\n            \"dependencies\": [],",
+        );
+        let bytes = zip_bytes(&[("module.json", json.as_bytes(), true)]);
+        with_temp_hap("no-dependency", &bytes, |path| {
+            let pf = preflight(path).unwrap();
+            assert_eq!(pf.module_type, "entry");
+        });
+    }
+
+    #[test]
+    fn malformed_module_dependencies_are_metadata_invalid() {
+        for (label, field) in [
+            ("not-array", "\"dependencies\": 1"),
+            ("item-not-object", "\"dependencies\": [1]"),
+            ("missing-moduleName", "\"dependencies\": [{\"versionCode\": 1}]"),
+        ] {
+            let json = GOOD_MODULE.replace(
+                "\"name\": \"entry\",",
+                &format!("\"name\": \"entry\",\n            {field},"),
+            );
+            let bytes = zip_bytes(&[("module.json", json.as_bytes(), true)]);
+            with_temp_hap("bad-dependency", &bytes, |path| {
+                let err = preflight(path).unwrap_err();
+                assert_eq!(err.code(), reason::HAP_METADATA_INVALID, "{label}");
+                assert!(
+                    err.to_string().contains("module.dependencies"),
+                    "{label}: {err}"
+                );
+            });
+        }
     }
 
     #[test]

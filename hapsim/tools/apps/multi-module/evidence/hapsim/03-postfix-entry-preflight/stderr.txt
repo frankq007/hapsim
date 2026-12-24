@@ -1,0 +1,1 @@
+hapsim: hap tools/apps/multi-module/dist/entry-default-signed.hap: module.dependencies requires external module(s) library; HSP dependencies are not supported (reason=hap-module-dependency)

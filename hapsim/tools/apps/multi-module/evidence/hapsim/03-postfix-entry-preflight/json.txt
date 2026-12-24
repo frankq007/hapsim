@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "hap-module-dependency",
+    "message": "hap tools/apps/multi-module/dist/entry-default-signed.hap: module.dependencies requires external module(s) library; HSP dependencies are not supported (reason=hap-module-dependency)",
+    "path": "tools/apps/multi-module/dist/entry-default-signed.hap",
+    "reason": "hap-module-dependency"
+  },
+  "schemaVersion": 1
+}

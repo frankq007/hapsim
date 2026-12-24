@@ -1,0 +1,10 @@
+# sha256 and size
+8289a3747b3bde26fd178b198b801f894df76378ab7397bf632f5671884d3581  tools/apps/multi-module/dist/entry-default-signed.hap
+5b055c14f3b8601fc24353318abb4ca5824b80392d42642fd73419448c6df66e  tools/apps/multi-module/dist/entry-default-unsigned.hap
+a79c82a59a9d60aca6ac61dcdabf72c991cda9ae6b798d61febf2888d1f4da38  tools/apps/multi-module/dist/library-default-signed.hsp
+8bfb7e3706a42e878e4e8ae80c396b2da5b7a376fb854fdb799b4183442d4893  tools/apps/multi-module/dist/library-default-unsigned.hsp
+
+57202 tools/apps/multi-module/dist/entry-default-signed.hap
+20487 tools/apps/multi-module/dist/entry-default-unsigned.hap
+41869 tools/apps/multi-module/dist/library-default-signed.hsp
+6247 tools/apps/multi-module/dist/library-default-unsigned.hsp

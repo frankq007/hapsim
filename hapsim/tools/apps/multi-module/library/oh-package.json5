@@ -1,0 +1,9 @@
+{
+  "name": "library",
+  "version": "1.0.0",
+  "description": "P6-2B shared library packaged as an HSP.",
+  "main": "src/main/ets/Index.ets",
+  "author": "",
+  "license": "",
+  "dependencies": {}
+}

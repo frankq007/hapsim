@@ -1,0 +1,257 @@
+[90mohpm DEBUG: ParameterParsingChainManager start handle: /home/frankq/myapksim/hapsim/tools/apps/multi-module.[39m
+[90mohpm DEBUG: ParameterParsingChainManager handle: /home/frankq/myapksim/hapsim/tools/apps/multi-module succeed, result: {"modelVersion":"26.0.0","description":"P6-2B multi-module demo: an entry HAP that depends on a shared HSP.","dependencies":{},"devDependencies":{}}.[39m
+[90mohpm DEBUG: Creating node: start creating root nodes[39m
+[90mohpm DEBUG: ParameterParsingChainManager start handle: /home/frankq/myapksim/hapsim/tools/apps/multi-module/entry.[39m
+[90mohpm DEBUG: ParameterParsingChainManager handle: /home/frankq/myapksim/hapsim/tools/apps/multi-module/entry succeed, result: {"name":"entry","version":"1.0.0","description":"P6-2B entry module; depends on the shared library HSP.","main":"","author":"","license":"","dependencies":{"library":"file:../library"}}.[39m
+[90mohpm DEBUG: ParameterParsingChainManager start handle: /home/frankq/myapksim/hapsim/tools/apps/multi-module/library.[39m
+[90mohpm DEBUG: ParameterParsingChainManager handle: /home/frankq/myapksim/hapsim/tools/apps/multi-module/library succeed, result: {"name":"library","version":"1.0.0","description":"P6-2B shared library packaged as an HSP.","main":"src/main/ets/Index.ets","author":"","license":"","dependencies":{}}.[39m
+[90mohpm DEBUG: ParameterParsingChainManager start handle: /home/frankq/myapksim/hapsim/tools/apps/multi-module.[39m
+[90mohpm DEBUG: ParameterParsingChainManager handle: /home/frankq/myapksim/hapsim/tools/apps/multi-module succeed, result: {"modelVersion":"26.0.0","description":"P6-2B multi-module demo: an entry HAP that depends on a shared HSP.","dependencies":{},"devDependencies":{}}.[39m
+[90mohpm DEBUG: overrideDependencyMap config init result: false.[39m
+[90mohpm DEBUG: exclusions start, nodeName: entry.[39m
+[90mohpm DEBUG: exclusions start, nodeName: library.[39m
+[90mohpm DEBUG: exclusions start, nodeName: .[39m
+[90mohpm DEBUG: getRootNode create root node of module: "entry" succeed, rootDir: /home/frankq/myapksim/hapsim/tools/apps/multi-module/entry, dev: [], prod: ["library"].[39m
+[90mohpm DEBUG: DependencyNode create dependency node succeed, name: entry, pinnedSpec: /home/frankq/myapksim/hapsim/tools/apps/multi-module/entry, saveRoot: /home/frankq/myapksim/hapsim/tools/apps/multi-module/entry, requirements: ["library"].[39m
+[90mohpm DEBUG: getRootNode create root node of module: "library" succeed, rootDir: /home/frankq/myapksim/hapsim/tools/apps/multi-module/library, dev: [], prod: [].[39m
+[90mohpm DEBUG: DependencyNode create dependency node succeed, name: library, pinnedSpec: /home/frankq/myapksim/hapsim/tools/apps/multi-module/library, saveRoot: /home/frankq/myapksim/hapsim/tools/apps/multi-module/library, requirements: [].[39m
+[90mohpm DEBUG: getRootNode create root node of module: "" succeed, rootDir: /home/frankq/myapksim/hapsim/tools/apps/multi-module, dev: [], prod: [].[39m
+[90mohpm DEBUG: DependencyNode create dependency node succeed, name: , pinnedSpec: /home/frankq/myapksim/hapsim/tools/apps/multi-module, saveRoot: /home/frankq/myapksim/hapsim/tools/apps/multi-module, requirements: [].[39m
+[90mohpm DEBUG: Creating node: successfully created the root node, cost: 0s 11ms[39m
+[90mohpm DEBUG: GraphBuilding building dependency graphs.[39m
+[90mohpm DEBUG: start registry node: entry@/home/frankq/myapksim/hapsim/tools/apps/multi-module/entry.[39m
+[90mohpm DEBUG: start registry node: library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library.[39m
+[90mohpm DEBUG: start registry node: @/home/frankq/myapksim/hapsim/tools/apps/multi-module.[39m
+[90mohpm DEBUG: Executor Running [max_concurrent:50, retry_times:1, retry_interval:1000][39m
+[90mohpm DEBUG: start create child node of library@../library.[39m
+[90mohpm DEBUG: PackageLockerManager start building nodeData library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library.[39m
+[90mohpm DEBUG: DepNodeDataBuilder start fetching depNode metadata, fetchRequest: {
+  "name": "library",
+  "fetchSpec": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/library",
+  "rootDir": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/entry",
+  "where": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/entry",
+  "parentSaveRoot": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/entry"
+}.[39m
+[90mohpm DEBUG: InstallationMetadataFetcher get lock key library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library from lockfile succeed.[39m
+[90mohpm DEBUG: InstallationMetadataFetcher try fetch library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library result from lockPkg: {
+  "name": "library",
+  "version": "1.0.0",
+  "resolved": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/library",
+  "registryType": "local",
+  "addonSdk": false
+}[39m
+[90mohpm DEBUG: InstallationMetadataFetcher fetch library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library result from lockPkg succeed, result: undefined[39m
+[90mohpm DEBUG: ParameterParsingChainManager start handle: /home/frankq/myapksim/hapsim/tools/apps/multi-module/library.[39m
+[90mohpm DEBUG: ParameterParsingChainManager handle: /home/frankq/myapksim/hapsim/tools/apps/multi-module/library succeed, result: {"name":"library","version":"1.0.0","description":"P6-2B shared library packaged as an HSP.","main":"src/main/ets/Index.ets","author":"","license":"","dependencies":{}}.[39m
+[90mohpm DEBUG: ParameterParsingChainManager start handle: /home/frankq/myapksim/hapsim/tools/apps/multi-module/library.[39m
+[90mohpm DEBUG: ParameterParsingChainManager handle: /home/frankq/myapksim/hapsim/tools/apps/multi-module/library succeed, result: {"name":"library","version":"1.0.0","description":"P6-2B shared library packaged as an HSP.","main":"src/main/ets/Index.ets","author":"","license":"","dependencies":{}}.[39m
+[90mohpm DEBUG: exclusions start, nodeName: library.[39m
+[90mohpm DEBUG: start create child node of name: library, parent: "entry@/home/frankq/myapksim/hapsim/tools/apps/multi-module/entry".[39m
+[90mohpm DEBUG: DependencyNode create dependency node succeed, name: library, pinnedSpec: /home/frankq/myapksim/hapsim/tools/apps/multi-module/library, saveRoot: /home/frankq/myapksim/hapsim/tools/apps/multi-module/library, requirements: [].[39m
+[90mohpm DEBUG: InnerPkg start check need resolve inner pkg of library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library, parent: entry@/home/frankq/myapksim/hapsim/tools/apps/multi-module/entry.[39m
+[90mohpm DEBUG: start build children: library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library.[39m
+[90mohpm DEBUG: Find Node name: library, spec: /home/frankq/myapksim/hapsim/tools/apps/multi-module/library, keys: entry.[39m
+[90mohpm DEBUG: start registry node: library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library.[39m
+[90mohpm DEBUG: Executor all task execute finished.[39m
+[90mohpm DEBUG: Executor Run completed in 0s 5ms[39m
+[90mohpm DEBUG: InnerPkg start resolve inner pkg version conflict, max versions: [
+  {
+    "name": "library",
+    "pinnedSpec": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/library"
+  }
+].[39m
+[90mohpm DEBUG: InnerPkg start pre handle inner pkg conflict.[39m
+[90mohpm DEBUG: InnerPkg start handle inner pkg conflict.[39m
+[90mohpm DEBUG: InnerPkg resolve inner pkg version conflict succeed, max versions: [
+  {
+    "name": "library",
+    "pinnedSpec": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/library"
+  }
+].[39m
+[90mohpm DEBUG: Resolving conflicts: start resolving conflicts in all graphs[39m
+[90mohpm DEBUG: start resolve conflict to lock file of graph: /home/frankq/myapksim/hapsim/tools/apps/multi-module/library.[39m
+[90mohpm DEBUG: start resolve conflict to lock file of graph: /home/frankq/myapksim/hapsim/tools/apps/multi-module.[39m
+[90mohpm DEBUG: start resolve conflict to lock file of graph: /home/frankq/myapksim/hapsim/tools/apps/multi-module/entry.[39m
+[90mohpm DEBUG: resolveConflict rewrite lockfile specifier library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library: library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library -> library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library in /home/frankq/myapksim/hapsim/tools/apps/multi-module/entry[39m
+[90mohpm DEBUG: conflictResolve rebuilding graph to resolve conflict, roughListSize: 1, rootDirs: "/home/frankq/myapksim/hapsim/tools/apps/multi-module/library".[39m
+[90mohpm DEBUG: start registry node: library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library.[39m
+[90mohpm DEBUG: conflictResolve rebuilding graph to resolve conflict, roughListSize: 1, rootDirs: "/home/frankq/myapksim/hapsim/tools/apps/multi-module".[39m
+[90mohpm DEBUG: start registry node: @/home/frankq/myapksim/hapsim/tools/apps/multi-module.[39m
+[90mohpm DEBUG: conflictResolve rebuilding graph to resolve conflict, roughListSize: 2, rootDirs: "/home/frankq/myapksim/hapsim/tools/apps/multi-module/entry".[39m
+[90mohpm DEBUG: start registry node: entry@/home/frankq/myapksim/hapsim/tools/apps/multi-module/entry.[39m
+[90mohpm DEBUG: Executor Running [max_concurrent:50, retry_times:1, retry_interval:1000][39m
+[90mohpm DEBUG: start create child node of library@../library.[39m
+[90mohpm DEBUG: PackageLockerManager start building nodeData library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library.[39m
+[90mohpm DEBUG: DepNodeDataBuilder start fetching depNode metadata, fetchRequest: {
+  "name": "library",
+  "fetchSpec": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/library",
+  "rootDir": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/entry",
+  "where": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/entry",
+  "parentSaveRoot": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/entry"
+}.[39m
+[90mohpm DEBUG: InstallationMetadataFetcher get lock key library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library from lockfile succeed.[39m
+[90mohpm DEBUG: InstallationMetadataFetcher try fetch library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library result from lockPkg: {
+  "name": "library",
+  "version": "1.0.0",
+  "resolved": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/library",
+  "registryType": "local",
+  "dependencies": {},
+  "addonSdk": false
+}[39m
+[90mohpm DEBUG: InstallationMetadataFetcher fetch library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library result from lockPkg succeed, result: undefined[39m
+[90mohpm DEBUG: conflictResolve resolve conflict success. finalListSize: 1, rootDirs: "/home/frankq/myapksim/hapsim/tools/apps/multi-module/library"[39m
+[90mohpm DEBUG: conflictResolve  completed in 0s 2ms[39m
+[90mohpm DEBUG: conflictResolve resolve conflict success. finalListSize: 1, rootDirs: "/home/frankq/myapksim/hapsim/tools/apps/multi-module"[39m
+[90mohpm DEBUG: conflictResolve  completed in 0s 1ms[39m
+[90mohpm DEBUG: ParameterParsingChainManager start handle: /home/frankq/myapksim/hapsim/tools/apps/multi-module/library.[39m
+[90mohpm DEBUG: ParameterParsingChainManager handle: /home/frankq/myapksim/hapsim/tools/apps/multi-module/library succeed, result: {"name":"library","version":"1.0.0","description":"P6-2B shared library packaged as an HSP.","main":"src/main/ets/Index.ets","author":"","license":"","dependencies":{}}.[39m
+[90mohpm DEBUG: InstallationMetadataFetcher get lock key library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library from lockfile succeed.[39m
+[90mohpm DEBUG: InstallationMetadataFetcher try fetch library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library result from lockPkg: {
+  "name": "library",
+  "version": "1.0.0",
+  "resolved": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/library",
+  "registryType": "local",
+  "dependencies": {},
+  "addonSdk": false
+}[39m
+[90mohpm DEBUG: InstallationMetadataFetcher fetch library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library result from lockPkg succeed, result: undefined[39m
+[90mohpm DEBUG: ParameterParsingChainManager start handle: /home/frankq/myapksim/hapsim/tools/apps/multi-module/library.[39m
+[90mohpm DEBUG: ParameterParsingChainManager handle: /home/frankq/myapksim/hapsim/tools/apps/multi-module/library succeed, result: {"name":"library","version":"1.0.0","description":"P6-2B shared library packaged as an HSP.","main":"src/main/ets/Index.ets","author":"","license":"","dependencies":{}}.[39m
+[90mohpm DEBUG: exclusions start, nodeName: library.[39m
+[90mohpm DEBUG: start create child node of name: library, parent: "entry@/home/frankq/myapksim/hapsim/tools/apps/multi-module/entry".[39m
+[90mohpm DEBUG: DependencyNode create dependency node succeed, name: library, pinnedSpec: /home/frankq/myapksim/hapsim/tools/apps/multi-module/library, saveRoot: /home/frankq/myapksim/hapsim/tools/apps/multi-module/library, requirements: [].[39m
+[90mohpm DEBUG: InnerPkg start check need resolve inner pkg of library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library, parent: entry@/home/frankq/myapksim/hapsim/tools/apps/multi-module/entry.[39m
+[90mohpm DEBUG: start build children: library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library.[39m
+[90mohpm DEBUG: Find Node name: library, spec: /home/frankq/myapksim/hapsim/tools/apps/multi-module/library, keys: entry.[39m
+[90mohpm DEBUG: start registry node: library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library.[39m
+[90mohpm DEBUG: Executor all task execute finished.[39m
+[90mohpm DEBUG: Executor Run completed in 0s 3ms[39m
+[90mohpm DEBUG: conflictResolve resolve conflict success. finalListSize: 2, rootDirs: "/home/frankq/myapksim/hapsim/tools/apps/multi-module/entry"[39m
+[90mohpm DEBUG: conflictResolve  completed in 0s 3ms[39m
+[90mohpm DEBUG: Resolving conflicts: successfully resolved the conflicts in all graphs, 
+    cost: 0s 4ms[39m
+[90mohpm DEBUG: GraphBuilding all dependency graphs are built successfully, cost: 11ms.[39m
+[90mohpm DEBUG: GraphInstall installing dependency graphs.[39m
+[90mohpm DEBUG: Executor Running [max_concurrent:50, retry_times:1, retry_interval:1000][39m
+[90mohpm DEBUG: Executor all task execute finished.[39m
+[90mohpm DEBUG: Executor Run completed in 0s 0ms[39m
+[90mohpm DEBUG: Executor Running [max_concurrent:50, retry_times:1, retry_interval:1000][39m
+[90mohpm DEBUG: Executor all task execute finished.[39m
+[90mohpm DEBUG: Executor Run completed in 0s 0ms[39m
+[90mohpm DEBUG: Executor Running [max_concurrent:50, retry_times:1, retry_interval:1000][39m
+[90mohpm DEBUG: installDependency start to install depNode: library@/home/frankq/myapksim/hapsim/tools/apps/multi-module/library[39m
+[90mohpm DEBUG: Executor all task execute finished.[39m
+[90mohpm DEBUG: Executor Run completed in 0s 1ms[39m
+[90mohpm DEBUG: GraphInstall all dependency graphs are installed successfully, cost: 2ms.[39m
+[90mohpm DEBUG: start to delete useless har store directories.[39m
+[90mohpm DEBUG: found useless folder: "/home/frankq/myapksim/hapsim/tools/apps/multi-module/oh_modules/.ohpm/lock.json5"[39m
+[90mohpm DEBUG: Deleted empty directory /home/frankq/myapksim/hapsim/tools/apps/multi-module/oh_modules/.ohpm[39m
+[90mohpm DEBUG: delete useless har store directories success.[39m
+[90mohpm DEBUG: GraphSymlink Symlinking dependency graphs[39m
+[90mohpm DEBUG: Executor Running [max_concurrent:50, retry_times:1, retry_interval:1000][39m
+[90mohpm DEBUG: Executor all task execute finished.[39m
+[90mohpm DEBUG: Executor Run completed in 0s 0ms[39m
+[90mohpm DEBUG: Executor Running [max_concurrent:50, retry_times:1, retry_interval:1000][39m
+[90mohpm DEBUG: Executor Running [max_concurrent:50, retry_times:1, retry_interval:1000][39m
+[90mohpm DEBUG: Executor all task execute finished.[39m
+[90mohpm DEBUG: Executor Run completed in 0s 0ms[39m
+[90mohpm DEBUG: Executor all task execute finished.[39m
+[90mohpm DEBUG: Executor Run completed in 0s 1ms[39m
+[90mohpm DEBUG: GraphSymlink all dependency graphs are symlinked successfully, cost 2ms[39m
+[32minstall completed in 0s 57ms[39m
+[90mohpm DEBUG: audit failed, detail: Error: 00634003 Trace Log Path UnExist. Error Message: the trace log file path is not exist! trace path: /home/frankq/Library/Caches/Huawei/DevEcoStudio26.0/TraceLogData[39m
+> hvigor [32mFinished :entry:default@PreBuild... after 92 ms [39m
+> hvigor [32mFinished :library:default@PreBuild... after 54 ms [39m
+> hvigor [32mFinished :entry:default@CreateModuleInfo... after 1 ms [39m
+> hvigor [32mFinished :entry:default@PreCheckSyscap... after 1 ms [39m
+> hvigor [32mFinished :entry:default@GeneratePkgContextInfo... after 6 ms [39m
+> hvigor [32mFinished :entry:default@GeneratePkgSdkInfo... after 2 ms [39m
+> hvigor [32mFinished :entry:default@ProcessIntegratedHsp... after 1 ms [39m
+> hvigor [32mFinished :library:default@GenerateMetadata... after 1 ms [39m
+> hvigor [32mFinished :library:default@ConfigureCmake... after 1 ms [39m
+> hvigor [32mFinished :library:default@MergeProfile... after 2 ms [39m
+> hvigor [32mFinished :library:default@CreateBuildProfile... after 1 ms [39m
+> hvigor [32mFinished :library:default@GeneratePkgContextInfo... after 2 ms [39m
+> hvigor [32mFinished :entry:default@SyscapTransform... after 1 ms [39m
+> hvigor [32mFinished :entry:default@ProcessRouterMap... after 1 ms [39m
+> hvigor [32mFinished :entry:default@ProcessShareConfig... after 1 ms [39m
+> hvigor [32mFinished :entry:default@ProcessStartupConfig... after 1 ms [39m
+> hvigor [32mFinished :entry:default@GenerateMetadata... after 1 ms [39m
+> hvigor [32mFinished :library:default@BuildNativeWithCmake... after 1 ms [39m
+> hvigor [32mFinished :entry:default@MergeProfile... after 3 ms [39m
+> hvigor [32mFinished :entry:default@CreateBuildProfile... after 1 ms [39m
+> hvigor [32mFinished :library:default@ProcessProfile... after 33 ms [39m
+> hvigor [32mFinished :library:default@ProcessRouterMap... after 1 ms [39m
+> hvigor [32mFinished :library:default@ProcessShareConfig... after 1 ms [39m
+> hvigor [32mFinished :library:default@ProcessStartupConfig... after 1 ms [39m
+> hvigor [32mFinished :entry:default@ConfigureCmake... after 1 ms [39m
+> hvigor [32mFinished :library:default@BuildNativeWithNinja... after 1 ms [39m
+> hvigor [32mFinished :entry:default@MakePackInfo... after 2 ms [39m
+> hvigor [32mFinished :entry:default@ProcessProfile... after 2 ms [39m
+> hvigor [32mFinished :library:default@ProcessResource... after 2 ms [39m
+> hvigor [32mFinished :entry:default@BuildNativeWithCmake... after 1 ms [39m
+> hvigor [32mFinished :library:default@ProcessLibs... after 3 ms [39m
+> hvigor [32mFinished :entry:default@ProcessResource... after 1 ms [39m
+> hvigor [32mFinished :library:default@CompileResource... after 63 ms [39m
+> hvigor [32mFinished :library:default@DoNativeStrip... after 2 ms [39m
+> hvigor [32mFinished :entry:default@CompileResource... after 48 ms [39m
+> hvigor [32mFinished :entry:default@GenerateLoaderJson... after 4 ms [39m
+> hvigor [32mFinished :entry:default@BuildNativeWithNinja... after 1 ms [39m
+> hvigor [32mFinished :entry:default@BuildJS... after 2 ms [39m
+> hvigor [32mFinished :entry:default@ProcessLibs... after 2 ms [39m
+> hvigor [32mFinished :entry:default@DoNativeStrip... after 3 ms [39m
+> hvigor [32mFinished :entry:default@CacheNativeLibs... after 5 ms [39m
+> hvigor [32mFinished :entry:default@CompileArkTS... after 2 s 86 ms [39m
+> hvigor [32mFinished :entry:default@GeneratePkgModuleJson... after 1 ms [39m
+> hvigor [32mFinished :entry:default@ProcessCompiledResources... after 1 ms [39m
+> hvigor [32mFinished :entry:default@PackageHap... after 260 ms [39m
+> hvigor [32mFinished :entry:default@PackingCheck... after 3 ms [39m
+> hvigor [33mWARN: Will skip sign 'hos_hap'. No signingConfigs profile is configured in current project.
+             If needed, configure the signingConfigs in /home/frankq/myapksim/hapsim/tools/apps/multi-module/build-profile.json5.[39m
+> hvigor [32mFinished :entry:default@SignHap... after 1 ms [39m
+> hvigor [32mFinished :entry:default@CollectDebugSymbol... after 1 ms [39m
+> hvigor [32mFinished :entry:assembleHap... after 1 ms [39m
+> hvigor [32mBUILD SUCCESSFUL in 4 s 364 ms [39m
+
+49 tasks in total: 49 executed, 0 up-to-date
+> hvigor [32mFinished :library:default@PreBuild... after 136 ms [39m
+> hvigor [32mFinished :library:default@CreateModuleInfo... after 1 ms [39m
+> hvigor [32mFinished :library:default@GenerateMetadata... after 2 ms [39m
+> hvigor [32mFinished :library:default@ConfigureCmake... after 1 ms [39m
+> hvigor [32mFinished :library:default@MergeProfile... after 2 ms [39m
+> hvigor [32mFinished :library:default@CreateBuildProfile... after 1 ms [39m
+> hvigor [32mFinished :library:default@PreCheckSyscap... after 1 ms [39m
+> hvigor [32mFinished :library:default@GeneratePkgContextInfo... after 5 ms [39m
+> hvigor [32mFinished :library:default@GeneratePkgSdkInfo... after 1 ms [39m
+> hvigor [32mFinished :library:default@ProcessIntegratedHsp... after 1 ms [39m
+> hvigor [32mFinished :library:default@ProcessModulePrivacyProfile... after 1 ms [39m
+> hvigor [32mFinished :library:default@BuildNativeWithCmake... after 1 ms [39m
+> hvigor [32mFinished :library:default@MakePackInfo... after 2 ms [39m
+> hvigor [32mFinished :library:default@SyscapTransform... after 1 ms [39m
+> hvigor [32mFinished :library:default@ProcessProfile... after 32 ms [39m
+> hvigor [32mFinished :library:default@ProcessRouterMap... after 1 ms [39m
+> hvigor [32mFinished :library:default@ProcessShareConfig... after 1 ms [39m
+> hvigor [32mFinished :library:default@ProcessStartupConfig... after 1 ms [39m
+> hvigor [32mFinished :library:default@BuildNativeWithNinja... after 1 ms [39m
+> hvigor [32mFinished :library:default@ProcessResource... after 2 ms [39m
+> hvigor [32mFinished :library:default@GenerateLoaderJson... after 4 ms [39m
+> hvigor [32mFinished :library:default@ProcessLibs... after 3 ms [39m
+> hvigor [32mFinished :library:default@CompileResource... after 53 ms [39m
+> hvigor [32mFinished :library:default@DoNativeStrip... after 2 ms [39m
+> hvigor [32mFinished :library:default@BuildJS... after 1 ms [39m
+> hvigor [32mFinished :library:default@CacheNativeLibs... after 4 ms [39m
+> hvigor [32mFinished :library:default@CompileArkTS... after 1 s 980 ms [39m
+> hvigor [32mFinished :library:default@PrepareSharedHarResource... after 5 ms [39m
+> hvigor [32mFinished :library:default@GeneratePkgModuleJson... after 1 ms [39m
+> hvigor [32mFinished :library:default@PackageSharedHar... after 8 ms [39m
+> hvigor [32mFinished :library:default@PackageHsp... after 252 ms [39m
+> hvigor [32mFinished :library:default@PackingCheck... after 3 ms [39m
+> hvigor [33mWARN: Will skip sign 'hos_hap'. No signingConfigs profile is configured in current project.
+             If needed, configure the signingConfigs in /home/frankq/myapksim/hapsim/tools/apps/multi-module/build-profile.json5.[39m
+> hvigor [32mFinished :library:default@SignHsp... after 1 ms [39m
+> hvigor [32mFinished :library:default@CollectDebugSymbol... after 1 ms [39m
+> hvigor [32mFinished :library:default@PackageSharedTgz... after 1 ms [39m
+> hvigor [32mFinished :library:assembleHsp... after 1 ms [39m
+> hvigor [32mBUILD SUCCESSFUL in 4 s 210 ms [39m
+
+36 tasks in total: 36 executed, 0 up-to-date

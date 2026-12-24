@@ -1,0 +1,12 @@
+{
+  "module": {
+    "name": "library",
+    "type": "shared",
+    "description": "$string:library_desc",
+    "deviceTypes": [
+      "phone"
+    ],
+    "deliveryWithInstall": true,
+    "installationFree": false
+  }
+}

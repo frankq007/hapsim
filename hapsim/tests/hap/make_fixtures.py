@@ -116,16 +116,23 @@ def version_fields(version, version_code):
 
 
 def module_json(bundle="com.example.app", module="entry", main="EntryAbility", abilities=None,
-                module_type="entry", version="1.0.0", version_code=1):
+                module_type="entry", version="1.0.0", version_code=1, dependencies=None):
     if abilities is None:
         abilities = [main, "Other$Ability"]
     names = ",".join('{"name":"%s"}' % name for name in abilities)
+    dep_field = ""
+    if dependencies:
+        dep_field = ',\n             "dependencies": [%s]' % ",".join(
+            '{"moduleName":"%s","versionCode":%d}' % (name, code)
+            for name, code in dependencies
+        )
     return (
         '{\n'
         '  "app": {"bundleName": "%s"%s},\n'
         '  "module": {"name": "%s", "type": "%s", "mainElement": "%s",\n'
-        '             "abilities": [%s]}\n'
-        '}\n' % (bundle, version_fields(version, version_code), module, module_type, main, names)
+        '             "abilities": [%s]%s}\n'
+        '}\n' % (bundle, version_fields(version, version_code), module, module_type, main,
+                 names, dep_field)
     ).encode()
 
 
@@ -259,6 +266,15 @@ def main():
     write("good-both.hap",
           zip_bytes([entry("module.json", good),
                      entry("config.json", config_json(bundle="com.example.app"))]))
+
+    # P6-2B: multi-module refusals.  A HAP that declares an external shared
+    # module (HSP) dependency and an HSP itself (module.type=shared) must both
+    # fail closed instead of reporting preflight ok.
+    write("module-dependency.hap",
+          zip_bytes([entry("module.json", module_json(
+              dependencies=[("library", 1000000)]))]))
+    write("shared-module.hap",
+          zip_bytes([entry("module.json", module_json(module_type="shared"))]))
 
     # 3: hostile metadata that the hap_meta whitelist must refuse.
     # The newline is a JSON escape (\n) so the JSON itself is valid and the

@@ -1,0 +1,285 @@
+# P6-2B：多模块 HAP / HSP 支持现状评估
+
+> 状态：**评估 + 最小 fail-closed 修复（2026-12-24）**。
+> Demo：[tools/apps/multi-module/](../tools/apps/multi-module/)（entry HAP +
+> shared HSP）。本文件记录工具链版本、实测矩阵、结论、修复内容与 HSP 支持
+> 工程量。**HSP 支持本身本次不做**（理由与分阶段计划见 §6）。
+
+## 1. 结论
+
+1. **单文件多模块不存在。** 一个 HAP 只带一个 `module.json`（`module.type` =
+   `entry`/`feature`），一个 HSP 的 `module.type` = `shared`。所谓“多模块”是
+   **同一个 bundleName 下的多个包**（entry HAP + 一个或多个 HSP），每个包各有
+   自己的 `module.json`/`pack.info`。
+2. **运行路径原本就是 fail-closed，没有假绿。** 只装 entry、不装 HSP 时，
+   `hdc install` 实际失败（但 `hdc` 退出码是 0，只在消息里报
+   `dependent module does not exist`）；`hapsim --via-emulator` 检查
+   `install bundle successfully` 标记，映射为类型化 `install-failed`、
+   exit 1、`appStarted=false`、无证据文件。若先装 entry 再删 HSP，`aa start`
+   仍打印 `start ability successfully`，但进程立刻消失、UITree 是空壳；就绪
+   轮询会把这种情况判为 `collect-failed`。两条都没有假成功。
+3. **静态预检原本会误判。** `hapsim <entry.hap>` 在 `ea197d9` 上报告
+   `HAPSIM-HAP-PREFLIGHT-OK`，JSON 里也没有依赖信息：
+   - 不读 `module.dependencies`（entry 明确声明了 `library`）；
+   - 不读 `pack.info`（删掉、或伪造成多 module，都仍 OK）；
+   - 把 `.hsp` 当 HAP 预检，同样报告 OK（`moduleType=shared`、`ability=null`）。
+   这属于“对一个无法单独安装的包声称 OK”，本批已修（§5）。
+4. **HSP 支持工程量：窄口径（只 `--via-emulator`）约 10–12 个工作日，处在
+   1–2 周边界；含引擎路径/包数据模型则 2–4 周。** 建议 PM 明确 scope 后再立
+   项，本次不做（§6）。
+
+## 2. Demo 与工具链
+
+```text
+tools/apps/multi-module/
+  AppScope/app.json5          bundle com.hapsim.p6multi
+  build-profile.json5         modules: entry(HAP) + library(HSP)
+  build.sh                    ohpm install → hvigor assembleHap + assembleHsp → 分别签名
+  entry/                      type=entry；Index.ets 从 'library' 导入
+  library/                    type=shared；导出 MULTI_LABEL / buildLabel
+  dist/                       entry-default-signed.hap、library-default-signed.hsp
+  evidence/                   本文件引用的命令输出
+```
+
+构建/签名（debug profile + 模拟器 UDID）：
+
+```sh
+O4_DEVICE_ID=<udid> tools/apps/multi-module/build.sh
+```
+
+工具链（`evidence/environment/versions.txt`）：hvigorw 6.26.22、ohpm
+26.0.1.220、node v24.14.1、JDK 21、SDK 26.0.1.130（HarmonyOS 26.0.1 / API
+26）、hdc 3.2.0f、Emulator 26.0.1.200、guest 7.0.0.130。
+
+产物（`evidence/environment/artifacts.txt`）：
+
+| 文件 | 大小 | sha256 |
+|---|---|---|
+| entry-default-signed.hap | 57,202 | `8289a374…84d3581` |
+| library-default-signed.hsp | 41,869 | `a79c82a5…d1f4da38` |
+| entry-default-unsigned.hap | 20,487 | `5b055c14…6c4df66e` |
+| library-default-unsigned.hsp | 6,247 | `8bfb7e37…2d4893` |
+
+entry 的编译期 `module.json` 关键字段：
+
+```json
+"module":{"name":"entry","type":"entry",
+  "dependencies":[{"moduleName":"library","versionCode":1000000}]}
+```
+
+library 的：`"module":{"name":"library","type":"shared"}`。
+
+两个包的 `pack.info` 各只列自己一个 module（`evidence/environment/*.pack.info`）。
+hvigor 的 `process-profile.d.ts` 明确 `module.dependencies` 是“依赖 HSP 的
+moduleName 和 versionCode”；HAR 依赖被编进 HAP，不在这里。因此判断“是否
+HSP 依赖”应读 `module.dependencies`，不是 `pack.info`。
+
+## 3. 实测矩阵
+
+设备：phone7（UDID `454D5504…0000`，HarmonyOS 7.0.0.130）。所有命令都用
+`--hdc /opt/command-line-tools/sdk/default/openharmony/toolchains/hdc`。
+
+### 3.1 预检（修复前，`ea197d9`）
+
+| 输入 | 命令 | 结果 |
+|---|---|---|
+| entry HAP | `hapsim <entry>.hap` | `HAPSIM-HAP-PREFLIGHT-OK bundle=com.hapsim.p6multi module=entry ability=EntryAbility`，exit 0；JSON 无依赖字段 |
+| entry HAP | `hapsim <entry>.hap --json` | `preflight=ok`，`moduleType=entry` |
+| HSP | `hapsim <library>.hsp --json` | `preflight=ok`，`moduleType=shared`，`ability=null`，exit 0 |
+| 删除 pack.info 的 entry | 自建 fixture | 仍 `ok` |
+| pack.info 伪造成 2 module | 自建 fixture | 仍 `ok` |
+| entry+HSP 目录 | `hapsim <dir>` | `unknown command` exit 2（不会扫描目录） |
+
+结论：**静态层误判**——对需要外部 HSP 的 entry HAP、以及 HSP 本身都声称 OK。
+（复现：在 `ea197d9` 上运行上述命令。）
+
+### 3.2 `--via-emulator`：只装 entry（HSP 未装）
+
+```sh
+hapsim run com.hapsim.p6multi \
+  --hap tools/apps/multi-module/dist/entry-default-signed.hap \
+  --via-emulator --hilog-tag HAPSIM_P6MULTI \
+  --data-root /tmp/hapsim-multi --instance p6multi
+```
+
+结果（`evidence/hapsim/01-prefix-entry-only-via-emulator/`）：
+
+```text
+stdout: { "appStarted": false, "exitCode": 1,
+          "failureReason": "install-failed", "failureDetail": "hdc install rc=0", ... }
+stderr: HAPSIM-EMU-FAIL reason=install-failed detail=hdc_install_rc_0
+rc=1，evidenceDir 为空，无证据文件
+```
+
+底层 `hdc install`（`evidence/device/01-entry-only-install.txt`）：
+
+```text
+msg:error: failed to install bundle. code:9568305 error: Failed to install the
+HAP or HSP because the dependent module does not exist.
+entry's dependent module: library does not exist
+hdc_rc=0        ← hdc 退出码是 0，只有消息表明失败
+```
+
+判定：**没有假绿**。hapsim 不看退出码，看 `install bundle successfully` 标记。
+
+### 3.3 手动先装 HSP、再装 entry
+
+`evidence/device/02-install-hsp.txt`、`03-install-entry.txt`：两个包都输出
+`install bundle successfully`，rc 0。启动后（`04-with-hsp/`）：
+
+- `ps` 有 `com.hapsim.p6multi` 进程；
+- UITree `pagePath=pages/Index`，文本含 `FROM-HSP-LIBRARY`；
+- hilog `HAPSIM_P6MULTI_HOME_APPEAR label=P6-LIBRARY: FROM-HSP-LIBRARY`。
+
+安装顺序结论：**HSP 必须先装**。反向顺序 entry 安装直接失败（3.2）。
+
+### 3.4 `--via-emulator`：entry + HSP 都已安装
+
+`evidence/hapsim/02-with-hsp-via-emulator/`：一次 `collect-failed`（重装正在
+运行的应用后 `aa start` 返回成功但请求被丢弃的既有竞态），紧接着一次
+`appStarted=true`、exit 0，证据齐全（screenshot/uitree/hilog，权限 0600）。
+这与多模块无关，是 P5-D3e 已有的 launch 重试窗口；两个方向都 fail-closed
+（失败时不采集、不报成功）。
+
+### 3.5 删除 HSP 后的运行行为
+
+`evidence/device/05-hsp-removed/`：
+
+```text
+bm uninstall -n com.hapsim.p6multi -m library   → uninstall bundle successfully
+aa start -a EntryAbility -b com.hapsim.p6multi → start ability successfully
+ps                                             → 空（进程已退出）
+uitest dumpLayout                              → bounds [0,0][0,0]，children 为空，无 type=root
+```
+
+判定：`aa start` 的“成功”不可信；hapsim 的就绪判定要求树里至少有一个非空
+`attributes.type` 节点，因此会 `collect-failed`，不会把 launcher/空壳当成功。
+
+### 3.6 卸载
+
+- `hdc uninstall com.hapsim.p6multi` 一次移除 entry + HSP。
+- `bm uninstall -n <bundle> -m library` 只移除 HSP，entry 保留但无法启动（3.5）。
+  未来支持路径必须把“卸载 HSP 前先移除/停用依赖它的 HAP”纳入设计。
+
+## 4. 当前判定（修复前）
+
+| 层 | 行为 | 判定 |
+|---|---|---|
+| `hapsim <hap>` 静态预检 | 对 HSP 依赖/HSP 本体报 OK | **误判**（已修） |
+| `run --via-emulator` 只装 entry | `install-failed` exit 1，无证据 | fail-closed，但 reason 不点明缺 HSP |
+| `run --via-emulator` 安装成功但运行失败 | 就绪轮询 `collect-failed` exit 1 | fail-closed |
+| 引擎路径（`run --hap`，无 `--via-emulator`） | 预检后安装到本地 data root，不涉及真机 | 见 §5：与预检同步拒绝多模块 |
+
+## 5. 修复：多模块/HSP fail-closed
+
+### 5.1 行为
+
+`hapsim-hap` 的 `parse_module_json` 现在：
+
+- 若 `module.type == "shared"` → `hap-shared-module`（exit 2）；
+- 若 `module.dependencies` 非空 → `hap-module-dependency`，detail 列出模块名
+  （exit 2）；`dependencies` 存在但不是数组/项不是对象/缺 `moduleName` →
+  `hap-metadata-invalid`。
+
+两条 reason 都走既有 `Error::Hap`，exit 2；`--json` 输出
+`code`/`reason`/`path`。因为 CLI 在 `--via-emulator` 接触 hdc 之前、以及
+`run --hap` 写 data root 之前都会先预检，所以三条入口同时变成“明确报错、
+零副作用”：
+
+```text
+$ hapsim tools/apps/multi-module/dist/entry-default-signed.hap --json
+{ "error": { "code": "hap-module-dependency",
+             "message": "… module.dependencies requires external module(s)
+                         library; HSP dependencies are not supported …" } }
+rc=2
+
+$ hapsim run com.hapsim.p6multi --hap <entry>.hap --via-emulator …
+hapsim: hap <entry>.hap: module.dependencies requires external module(s)
+        library; HSP dependencies are not supported (reason=hap-module-dependency)
+rc=2，data-root 未创建
+```
+
+`pack.info` 不参与判定：单个 HAP 的 `module.json` 已经是权威来源，额外解析
+`pack.info` 会引入第二真相源；伪造/删除 `pack.info` 不影响结论（§3.1 的两个
+fixture 修复后同样被 `module.dependencies` 拒绝）。这是 metadata 级检查，不是
+签名/防篡改：把 `dependencies` 改成 `[]` 的 fixture 能过预检，但设备上的
+`hdc install` 仍会因缺 HSP 失败，运行路径依旧 fail-closed
+（`evidence/fixtures/`）。
+
+### 5.2 不改的东西
+
+- 单模块 HAP（`dependencies` 缺失或 `[]`）行为逐字节不变：`tools/apps/complex`
+  的 HAP 仍 `preflight=ok`；`p5d3e.sh` golden 全绿。
+- `pack.info`、签名、ZIP 安全面、已有限制与 exit 口径不变。
+- 不新增安装能力，不改变 `--via-emulator` 的事件/JSON 契约。
+
+### 5.3 测试与突变自证
+
+- 单测（`crates/hapsim-hap`）：shared 类型、非空依赖、空依赖、三种畸形依赖。
+- `tests/hap/` 新增 `module-dependency.hap`、`shared-module.hap`（由
+  `make_fixtures.py` 生成，脚本已支持 `dependencies` 参数）；`p4.sh` 断言
+  `run --hap --dry-run` 与裸 `hapsim <hap>` 两条路径都 exit 2、code 正确、
+  detail 含 `library`。
+- 突变自证：把 `if module_type == "shared"` 与 `if !dependencies.is_empty()`
+  同时改成 `if false && …` 后，两条新单测 FAILED（其余绿）；还原后 7/7 通过。
+
+### 5.4 门禁
+
+`tests/integration/run-all.sh`（本机，含真模拟器软门）：
+
+```text
+== test counts: 220 = 198 unit + 22 CLI contract (matches README)
+P1-INTEGRATION-OK / P3-INTEGRATION-OK / P4-PREWORK-OK
+P5D0/P5D1/P5D2-INTEGRATION-OK
+P5D3E-INTEGRATION-OK
+P5D3E-REAL-OK runs=2 …
+HAPSIM-P1-P3-OK
+rc=0
+```
+
+native shim 宿主语义仍为 198 checks（`native/shims/tests/run.sh`，未被本批
+改动）。计数已同步 README 与 `docs/P5-SUMMARY.md`（220 = 198 + 22）。
+
+## 6. HSP 支持：工程量与计划（本次不做）
+
+### 6.1 为什么不是“顺手加个参数”
+
+- **安装顺序/原子性**：必须先装全部 HSP 再装 HAP；中途失败要回滚已装包，
+  否则设备留下半套 bundle。当前 `--via-emulator` 是单包、无回滚。
+- **依赖解析**：读每个包的 `module.dependencies`，校验 bundleName 一致、
+  `moduleName` 唯一、`versionCode` 满足、HSP 依赖 HSP 的传递闭包与环。
+- **CLI 形态**：`--hap` 单值 → 需要 `--hsp FILE…` 或 `--bundle-dir`，并定义
+  与 `--hap` 的互斥/组合、preflight 的多输入错误口径、JSON 文档形状。
+- **证据与卸载**：证据 JSON 需要记录每个包的 sha/安装结果；卸载要按
+  HAP→HSP 顺序，且处理“只删 HSP”导致 HAP 起不来的状态（§3.5）。
+- **引擎路径**：P4-B 的 data-root 安装是“一个 HAP 一个版本目录”，bundle 级
+  多包安装、bootstrap 选哪个 abc 都是新的语义决策；1.1 VM 一进程一个 abc。
+  建议明确 **引擎路径不支持 HSP**，只做 `--via-emulator`。
+
+### 6.2 窄口径计划（只 `--via-emulator`，约 10–12 个工作日）
+
+| 阶段 | 内容 | 估时 |
+|---|---|---|
+| 1 | CLI：`--hsp`（可重复）与多输入预检；同 bundle/唯一 module/版本校验；类型化 reason；JSON 文档扩展 | 3d |
+| 2 | 安装编排：HSP 先、entry 后；逐包失败回滚；卸载反序；证据 JSON 记录每包 sha/结果 | 3d |
+| 3 | fake-hdc 硬门禁：安装顺序/回滚/缺包/版本不符/重复 module/卸载矩阵 | 2d |
+| 4 | 真模拟器 e2e：两包安装→启动→证据；删 HSP 的负例；文档 | 2–4d |
+
+**风险**：签名/版本匹配在真机上的行为、回滚时 `bm uninstall` 的幂等性、
+以及并发/重装竞态（§3.4）；若要求引擎路径或跨 bundle HSP，则超出 1–2 周。
+**建议**：本批不做；由 PM 决定是否按 6.2 立项，scope 明确排除引擎路径。
+
+## 7. 证据索引
+
+| 路径 | 内容 |
+|---|---|
+| `evidence/device/01-entry-only-install.txt` | 只装 entry：hdc rc=0 但依赖缺失 |
+| `evidence/device/02-install-hsp.txt` / `03-install-entry.txt` | HSP→entry 顺序成功 |
+| `evidence/device/04-with-hsp/` | 进程、UITree（`FROM-HSP-LIBRARY`）、hilog |
+| `evidence/device/05-hsp-removed/` | 删 HSP 后 `aa start` 成功但空壳树 |
+| `evidence/hapsim/01-prefix-entry-only-via-emulator/` | 修复前 `install-failed` stdout/stderr |
+| `evidence/hapsim/02-with-hsp-via-emulator/` | 两包已装时成功运行 + 截图/UITree/hilog |
+| `evidence/hapsim/03-postfix-entry-preflight/` | 修复后 entry 预检 exit 2 |
+| `evidence/hapsim/04-postfix-via-emulator/` | 修复后 `--via-emulator` 在 hdc 前 exit 2 |
+| `evidence/fixtures/` | pack.info 删除/伪造、dependencies 清空三种变体与构造脚本说明 |
+| `evidence/environment/` | 版本、产物 sha/大小、build.log、两个 pack.info |

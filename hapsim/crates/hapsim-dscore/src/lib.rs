@@ -405,6 +405,14 @@ pub mod reason {
     /// The `run <bundleName>` positional argument does not match the HAP's
     /// `app.bundleName`.
     pub const HAP_BUNDLE_MISMATCH: &str = "hap-bundle-mismatch";
+    /// The HAP's `module.dependencies` is non-empty: it needs an external
+    /// module (a shared HSP) that hapsim does not build or install.  hapsim
+    /// is single-HAP only, so this fails closed instead of reporting a
+    /// preflight `ok` for a bundle that cannot be installed on its own.
+    pub const HAP_MODULE_DEPENDENCY: &str = "hap-module-dependency";
+    /// The archive's `module.type` is `shared`: it is a shared library (HSP),
+    /// not an installable HAP.
+    pub const HAP_SHARED_MODULE: &str = "hap-shared-module";
 
     // ---- bundle installation (P4-B) -------------------------------------
     /// The HAP's metadata has no `app.versionName`, so no install directory

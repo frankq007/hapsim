@@ -411,6 +411,10 @@ best-effort `aa force-stop`：`install -r` 可能仍在拆除旧进程，紧接�
 - 不点击、不做像素/文本断言（真实脚本只断言 UITree 含应用标题与 bundle、
   hilog 非空）。截图 SHA 两次运行可能不同（状态栏时钟），这是预期；两次
   运行的可复现性只锁“结构/权限/字段/UITree 文本”。
+- **只支持单 HAP / 单 module（P6-2B）**：HAP 声明外部 shared module（HSP）
+  依赖时，preflight 在 hdc 之前以 `hap-module-dependency` exit 2；`.hsp`
+  以 `hap-shared-module` 拒绝。安装顺序、实测与支持计划见
+  [P6-MULTI-MODULE.md](P6-MULTI-MODULE.md)。
 - 原始 deployed 实例不被写：`start.sh` 复制实例到 `$O4_WORK`；e2e 前后
   比较 `config.ini`/`hardware-qemu.ini`/`huawei-settings.cfg` 的 sha 与
   qcow2 的 mtime/size。

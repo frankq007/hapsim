@@ -1574,6 +1574,22 @@ p4a_fail bad-space "$hap_dir/bad-metadata-space.hap" hap-metadata-invalid
 p4a_fail bad-long "$hap_dir/bad-metadata-long.hap" hap-metadata-invalid
 p4a_fail missing-both "$hap_dir/missing-both.hap" hap-entry-missing
 p4a_fail mismatch "$hap_dir/metadata-mismatch.hap" hap-metadata-mismatch
+# P6-2B: multi-module is not supported.  A HAP that needs an external shared
+# module (HSP) and an HSP archive itself both fail closed; the dependency
+# detail names the module so the caller can see what is missing.
+p4a_fail module-dependency "$hap_dir/module-dependency.hap" hap-module-dependency
+grep -qF 'library' "$tmp/p4a-module-dependency.err" \
+    || { cat "$tmp/p4a-module-dependency.err"; fail "P4-A module-dependency: missing the module name"; }
+p4a_fail shared-module "$hap_dir/shared-module.hap" hap-shared-module
+# The bare `hapsim <hap>` form must refuse it too (same preflight, no run).
+set +e
+"$cli" "$hap_dir/module-dependency.hap" --json >"$tmp/p4a-module-dependency-bare.json" 2>"$tmp/p4a-module-dependency-bare.err"
+p4a_dep_bare_code=$?
+set -e
+[ "$p4a_dep_bare_code" -eq 2 ] \
+    || { cat "$tmp/p4a-module-dependency-bare.err"; fail "P4-A module-dependency bare: expected exit 2, got $p4a_dep_bare_code"; }
+grep -qF '"code": "hap-module-dependency"' "$tmp/p4a-module-dependency-bare.json" \
+    || { cat "$tmp/p4a-module-dependency-bare.json"; fail "P4-A module-dependency bare: wrong code"; }
 
 echo "== P4-A ZIP refusals"
 p4a_fail zip-slip "$hap_dir/zip-slip.hap" hap-zip-unsafe

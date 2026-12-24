@@ -1,0 +1,4 @@
+$ hdc install -r library-default-signed.hsp
+[Info]App install path:/home/frankq/myapksim/hapsim/tools/apps/multi-module/dist/library-default-signed.hsp msg:install bundle successfully. 
+AppMod finish
+hdc_rc=0

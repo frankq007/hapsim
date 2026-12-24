@@ -1,0 +1,4 @@
+$ hdc install -r entry-default-signed.hap
+[Info]App install path:/home/frankq/myapksim/hapsim/tools/apps/multi-module/dist/entry-default-signed.hap msg:install bundle successfully. 
+AppMod finish
+hdc_rc=0

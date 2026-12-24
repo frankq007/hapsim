@@ -1,0 +1,3 @@
+$ hdc shell bm uninstall -n com.hapsim.p6multi -m library
+uninstall bundle successfully.
+hdc_rc=0
