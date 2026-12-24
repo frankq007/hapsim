@@ -22,6 +22,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static const char *g_conf_path = "launcher.conf";
 static HapsimFailHook g_fail_hook;
@@ -115,17 +117,54 @@ static int valid_key(const char *key)
     return 1;
 }
 
+static void entry_push_limited(HapsimConf *conf, const char *key,
+                               const char *value)
+{
+    entry_push(conf, key, value);
+    if (conf->len > HAPSIM_CONF_MAX_ENTRIES)
+        hapsim_die_reason("conf-too-many-keys",
+                          "%s: %zu keys exceed the limit of %u",
+                          g_conf_path, conf->len, HAPSIM_CONF_MAX_ENTRIES);
+}
+
+/* Reject an oversized regular file before reading it: getline() would
+ * otherwise grow its buffer up to the file size.  A non-regular file has no
+ * trustworthy size here, so the byte counter in parse() still fails closed. */
+static void check_file_size(FILE *fp)
+{
+    struct stat st;
+    if (fstat(fileno(fp), &st) == 0 && S_ISREG(st.st_mode) &&
+        (unsigned long long)st.st_size > HAPSIM_CONF_MAX_FILE_BYTES)
+        hapsim_die_reason("conf-too-large",
+                          "%s: file size %lld exceeds the limit of %u bytes",
+                          g_conf_path, (long long)st.st_size,
+                          HAPSIM_CONF_MAX_FILE_BYTES);
+}
+
 static void parse(FILE *fp, HapsimConf *conf)
 {
     char *line = NULL;
     size_t cap = 0;
     ssize_t n;
     size_t lineno = 0;
+    unsigned long long total = 0;
 
+    check_file_size(fp);
     while ((n = getline(&line, &cap, fp)) >= 0) {
+        total += (unsigned long long)n;
+        if (total > HAPSIM_CONF_MAX_FILE_BYTES)
+            hapsim_die_reason("conf-too-large",
+                              "%s: file exceeds the limit of %u bytes",
+                              g_conf_path, HAPSIM_CONF_MAX_FILE_BYTES);
         lineno++;
         while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r'))
             line[--n] = '\0';
+        if ((size_t)n > HAPSIM_CONF_MAX_LINE_BYTES)
+            hapsim_die_reason("conf-line-too-long",
+                              "%s:%zu: line length %zu exceeds the limit of "
+                              "%u bytes",
+                              g_conf_path, lineno, (size_t)n,
+                              HAPSIM_CONF_MAX_LINE_BYTES);
 
         int indented = (n > 0) && isspace((unsigned char)line[0]);
         char *text = trim(line);
@@ -135,7 +174,7 @@ static void parse(FILE *fp, HapsimConf *conf)
         if (indented) {
             if (conf->len == 0)
                 hapsim_die("%s:%zu: continuation line without a key", g_conf_path, lineno);
-            entry_push(conf, conf->items[conf->len - 1].key, text);
+            entry_push_limited(conf, conf->items[conf->len - 1].key, text);
             continue;
         }
 
@@ -147,7 +186,7 @@ static void parse(FILE *fp, HapsimConf *conf)
         char *value = trim(eq + 1);
         if (!valid_key(key))
             hapsim_die("%s:%zu: invalid key '%s'", g_conf_path, lineno, key);
-        entry_push(conf, key, value);
+        entry_push_limited(conf, key, value);
     }
     free(line);
 }

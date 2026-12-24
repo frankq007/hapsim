@@ -387,9 +387,10 @@ Step 2，入口见 Step 6）：
   `<TMP>`。算子覆盖：值内原始 LF（结构注入）、值内 CR、键内 CR、NUL、
   非法 UTF-8、BOM、`${` 未闭合/未知变量、重复键/未知键/保留键、续行无键、
   缺必需键、空 `main_module`/`main_function`、引号、字面 `\n`、超长行
-  （8 KiB–1 MiB）、多键（64–1024）、注释注入、CRLF、param 文件坏行、
-  `persist.para` 坏行/保留键/只读性、engine argv 重复/缺值/`--` 值/超长/
-  换行注入、CLI 重复开关/缺值/非 UTF-8 argv/互斥组合正反顺序。
+  （8–48 KiB，上限边界由 P6-F 用例单独锁）、多键（64–700）、注释注入、
+  CRLF、param 文件坏行、`persist.para` 坏行/保留键/只读性、engine argv
+  重复/缺值/`--` 值/超长/换行注入、CLI 重复开关/缺值/非 UTF-8 argv/互斥
+  组合正反顺序。P6-F 另加 22 例上限两侧用例（见下表）。
 - **断言**：rc 只能 0 或 2（不是信号）；无 `panicked at`/`RUST_BACKTRACE`/
   abort 标记；失败必须一处 `HAPSIM-ENGINE-START-FAILED` 且
   `appStarted=false`，`reason` ∈ {`config-error`,`usage-error`}（宿主 live
@@ -411,16 +412,38 @@ Step 2，入口见 Step 6）：
   “安全集外换 `_`”不同，以免破坏 `Persisted Model` 这类合法 param 值），
   所有引擎 stderr 诊断经 `note()` 单行投影，`die_v`/`conf_print` 同样投影；
   正常输入输出逐字节不变（`selftest.sh` 与 golden 仍绿）。
-- **限额**：conf 解析器**没有**行数/行长/键数上限（`getline` 动态增长），
-  因此“上限不可绕过”在此面为空；不新增上限（会改语义）。只在中档规模
-  （1 MiB 行、1024 键）断言不 abort，资源耗尽压测明确不做。
-- **规模与时间**：140 例，fuzz 体 ≤60 s 硬预算（实测 ~0.2 s）；门禁内把
-  变异器跑两遍并 `cmp`，同一提交逐字节一致；`run-all.sh` 在 P6-D 之后接入。
-  变异抽查：把 `hapsim_line_safe_copy` 改成直通 → 21 个注入 case 红；把
-  `collect_utf8_args` 改成 lossy → 4 个非 UTF-8 case 红（均红—还原绿）。
-- **不覆盖及原因**：资源耗尽（GB 级文件、百万行）会拖死测试机/超 60 s；
-  签名/CRC/设备行为不在本面（P6-D/p5d3e 负责）；`persist.para` 是用户状态，
-  只断言只读，不给它特权。
+- **解析上限（P6-F，fail-closed）**：conf/param 由 `getline` 动态增长，
+  P6-E 复核时确认为空项。现在在解析前/解析中给出确定上限；“超限”是类型化
+  exit 2，**不截断、不忽略**（不是把输入裁到上限继续跑）。文件大小先
+  `fstat` 拒绝，避免 `getline` 为超大文件分配；非规则文件无可靠 `st_size`
+  时由循环内的字节计数器兜底。诊断回显走 `hapsim_line_safe_copy`
+  （`die_v` 既有路径），不会伪造第二行/事件。阈值**恰好等于时通过**，多 1
+  字节拒绝（两侧用例见 `tests/integration/p6e_fuzz.py` 的 `limits.*`）。
+  默认行为不变：正常 conf/param 的 off 路径 golden 逐字节一致；模拟器路径
+  （`emulator.rs`/`--via-emulator`）零改动。
+
+  | 输入 | 上限 | 依据 | 超限行为 |
+  |---|---|---|---|
+  | `launcher.conf` 单行 | 64 KiB（内容，不含行终止符） | 实测正常生成的最长行 **464 B**（complex/multi-module 的 config-only 与 arkui/wm/frame/want 组合；`LD_LIBRARY_PATH` 行），留 140× 余量 | `conf-line-too-long`，exit 2 |
+  | `launcher.conf` 文件 | 1 MiB | 实测最大生成文件 **3.6 KiB**（61 条目，同样的 on 开关组合；P4-B 真实安装 conf 为 3.0 KiB/51 条目），留 ~280× 余量 | `conf-too-large`，exit 2；先 `fstat` |
+  | `launcher.conf` 条目数（键行 + 续行） | 1024 | 实测最多 **61 条**（同上；P4-B 51 条），留 ~16× 余量 | `conf-too-many-keys`，exit 2 |
+  | `param_file`/`persist.para` 单行 | 64 KiB | 与 conf 对齐；dev sysroot 的 `system.para`/`hapsim.para` 远小于此 | `param-line-too-long`，exit 2 |
+  | `param_file`/`persist.para` 文件 | 1 MiB | 与 conf 对齐，正常 param 文件为 KB 级 | `param-too-large`，exit 2；先 `fstat` |
+  | `param_file`/`persist.para` 行数 | 4096 | 与 conf 对齐；正常 param 文件数百行以内 | `param-too-many-lines`，exit 2 |
+  | CLI argv 单个元素（含 `--key=value` 整体） | 64 KiB | 正常 bundle/路径/值远小于此；在任何 profile/HAP/data-root/hdc 读取之前由 `collect_utf8_args` 统一检查，覆盖 `parse_run`/`validate_emulator_flags`/`parse_want`/`json_requested_os` 的输入 | `usage`，exit 2；`--json` 仍是单文档错误 |
+
+  `persist.para` 仍是只读用户状态：上限检查不写回、不改权限口径。
+- **规模与时间**：162 例（P6-E 140 + P6-F 22），fuzz 体 ≤60 s 硬预算（实测
+  ~0.3–0.4 s）；门禁内把变异器跑两遍并 `cmp`，同一提交逐字节一致；
+  `run-all.sh` 在 P6-D 之后接入。变异抽查：把 `hapsim_line_safe_copy` 改成
+  直通 → 21 个注入 case 红；把 `collect_utf8_args` 改成 lossy → 4 个非
+  UTF-8 case 红；P6-F 三个上限突变（conf 单行、param 单行、CLI argv）分别
+  使 `limits.conf_line_over`、`limits.param_line_over` + `limits.persist_line_over`、
+  `limits.cli_arg_{over,inline_over,json_over}` 变红，还原后全绿。
+- **不覆盖及原因**：资源耗尽压测（GB 级文件、百万行）仍不做——上限不等于
+  压测，且会拖死测试机/超 60 s；本面只证明“超限 fail-closed”。签名/CRC/
+  设备行为不在本面（P6-D/p5d3e 负责）；`persist.para` 是用户状态，只断言
+  只读，不给它特权。
 
 ### Step 2 — 安装/暂存
 
@@ -2236,6 +2259,12 @@ P1–P3 已实现）：
 |---|---:|---|
 | `usage-error` | 2 | engine argv 用法错误/未知选项 |
 | `config-error` | 2 | conf 解析/缺键/变量错误、实例名非法、`instance` 在 conf 里重复（`main` 的 `conf_count(&conf, "instance") > 1` 检查）、`--instance`/`--bundle` 不匹配 |
+| `conf-line-too-long` | 2 | **P6-F**：`launcher.conf` 某行内容（不含 CR/LF）超过 64 KiB；不截断 |
+| `conf-too-large` | 2 | **P6-F**：`launcher.conf` 超过 1 MiB（先 `fstat`，非规则文件由字节计数兜底） |
+| `conf-too-many-keys` | 2 | **P6-F**：`launcher.conf` 解析条目（键行 + 续行）超过 1024 |
+| `param-line-too-long` | 2 | **P6-F**：`param_file`/`persist.para` 某行内容超过 64 KiB |
+| `param-too-large` | 2 | **P6-F**：`param_file`/`persist.para` 超过 1 MiB（先 `fstat`） |
+| `param-too-many-lines` | 2 | **P6-F**：`param_file`/`persist.para` 超过 4096 行 |
 | `data-root-not-dedicated` | 2 | `--data-root` 不是专用目录（CLI，在任何 mkdir/chmod/写文件之前；见 §18.1 第 14 项）；engine 的纵深防御也用它拒绝被符号链接替换的 `instance_root`/实例目录 |
 | `fresh-partial` | 2 | `--fresh` 有子树未完全删除：逐个报告 `freshDeleted`/`freshRemaining`，不建目录树、不启动 bootstrap（§18.1 第 15 项）；成功路径不产生该 token |
 | `world-writable-file` | 2 | 回退推导的最终 exec 目标（`<host>/bin/hapsim_engine`）`mode & 0022 != 0`：CLI 在 spawn 前拒绝，不 exec；stderr 打印路径与 mode 证据（§18.1 第 17 项）。显式 `--engine`/`$HAPSIM_ENGINE` 豁免 |
@@ -2310,6 +2339,16 @@ engine argv 里的 LF/CR 都不能提前结束一行、伪造 `HAPSIM-*` 事件�
 仍是 conf/realpath/合并表原文，事件行只承担展示。`HAPSIM-ENGINE-PARAM` 是
 原始校验通道（值可含空格），不是按空格分字段的状态行；状态结论只看
 `HAPSIM-ENGINE-START-FAILED`/`HAPSIM-ENGINE-CONFIG-OK`。
+
+**P6-F（2026-12-24）：conf/param/argv 解析上限**。P6-E 复核留下的“conf 无
+行/键/数量上限”空项已补：`native/engine/conf.h` 集中定义
+`HAPSIM_CONF_MAX_*`/`HAPSIM_PARAM_MAX_*`，`conf.c` 与 `launcher.c` 在解析前
+（`fstat`）和解析中（字节/行/条目计数）执行，超限走 `hapsim_die_reason`
+（`conf-*`/`param-*` token）exit 2，经既有 `die_v` 投影，不截断不忽略。
+CLI 侧在 `collect_utf8_args` 统一检查单元素 ≤64 KiB（`--key=value` 计整体），
+发生在 dispatch 之前。数值、依据与两侧用例见上方 P6-E“解析上限”表。
+实际生成的 conf 仍逐字节不变（off 路径 golden），模拟器路径零改动。
+
 真实落盘路径以 conf 的 `frame_out` 与 realpath 后的目标为准，事件行不承担
 路径权威。文件
 `O_WRONLY|O_CREAT|O_CLOEXEC|O_NOFOLLOW`、0600；

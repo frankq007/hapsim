@@ -77,6 +77,29 @@ NEVER_LINE_START = (
 
 SEEDS = [0, 1, 2, 7, 13]
 
+# P6-F parse limits.  These mirror native/engine/conf.h; the fuzz states the
+# expected numbers independently so a drift in either side turns a case red.
+# Exactly the limit must be accepted, one more unit must be a typed refusal.
+CONF_MAX_LINE = 64 * 1024
+CONF_MAX_FILE = 1024 * 1024
+CONF_MAX_ENTRIES = 1024
+PARAM_MAX_LINE = 64 * 1024
+PARAM_MAX_FILE = 1024 * 1024
+PARAM_MAX_LINES = 4096
+CLI_MAX_ARG = 64 * 1024
+
+# Engine reasons a bounded parse may report (P6-F).  They join the ordinary
+# parse/config reasons; anything else (internal-error, a signal, a forged
+# event) is still a failure.
+LIMIT_REASONS = {
+    "conf-too-large",
+    "conf-line-too-long",
+    "conf-too-many-keys",
+    "param-too-large",
+    "param-too-many-lines",
+    "param-line-too-long",
+}
+
 REQUIRED_KEYS = [
     "var.H",
     "var.SYSROOT",
@@ -214,6 +237,10 @@ def assert_engine(rc, out_b, err_b, mode, expected_reason, tmp):
             raise CaseError("injected token reached an event line: %r" % line)
 
     if rc == 0:
+        if expected_reason is not None:
+            raise CaseError(
+                "expected failure reason %r but the run succeeded" % expected_reason
+            )
         if mode != "check":
             raise CaseError("live host run must not exit 0")
         if count_prefix(olines, "HAPSIM-ENGINE-CONFIG-OK") != 1:
@@ -232,7 +259,11 @@ def assert_engine(rc, out_b, err_b, mode, expected_reason, tmp):
         if not m:
             raise CaseError("START-FAILED has no typed reason: %r" % line)
         reason = m.group(1)
-        allowed = {"config-error", "usage-error"} if mode == "check" else {"runtime-stub"}
+        allowed = (
+            {"config-error", "usage-error"} | LIMIT_REASONS
+            if mode == "check"
+            else {"runtime-stub"}
+        )
         if reason not in allowed:
             raise CaseError("unexpected reason %r (allowed %s)" % (reason, sorted(allowed)))
         if expected_reason is not None and reason != expected_reason:
@@ -359,12 +390,16 @@ def op_escaped_newline(base, seed):
 
 
 def op_long_line(base, seed):
-    size = [8, 64, 256, 1][seed % 4] * 1024
+    # Stays under the P6-F 64 KiB line cap: the boundary cases below own the
+    # accept/reject edge.
+    size = [8, 16, 32, 48][seed % 4] * 1024
     return base.replace(MODEL_LINE, MODEL_LINE + ("a" * size)), None
 
 
 def op_many_keys(base, seed):
-    n = [64, 256, 1024][seed % 3]
+    # Stays under the P6-F 1024-entry cap (base already contributes entries);
+    # the boundary cases below own the accept/reject edge.
+    n = [64, 256, 700][seed % 3]
     extra = "".join("param = const.bulk%d=%d\n" % (i, i) for i in range(n))
     return base + extra, None
 
@@ -411,6 +446,72 @@ TEXT_OPS = [
     ("control_bytes", op_control_bytes),
     ("unknown_key", op_unknown_key),
 ]
+
+
+# ---------------------------------------------------------------------------
+# P6-F limit fixtures
+# ---------------------------------------------------------------------------
+
+
+def entry_count(text):
+    """Count the entries the conf parser would push (key lines + continuations).
+
+    Blank lines and comments are skipped; an indented continuation is itself
+    an entry, so every non-blank, non-comment physical line counts once.
+    """
+    n = 0
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#"):
+            n += 1
+    return n
+
+
+def pad_conf_to_size(text, target):
+    """Append whole comment lines until the encoded file is exactly `target`
+    bytes.  Each appended line stays far below the per-line cap, so a size
+    case cannot fail on the line cap instead."""
+    need = target - len(text.encode("utf-8"))
+    if need < 0:
+        raise CaseError("base conf is larger than the size target")
+    pad = []
+    payload = 997
+    while need > 0:
+        if need >= payload + 2:
+            pad.append("#" + "x" * payload + "\n")
+            need -= payload + 2
+        elif need == 1:
+            pad.append("\n")
+            need = 0
+        else:
+            pad.append("#" + "x" * (need - 2) + "\n")
+            need = 0
+    return text + "".join(pad)
+
+
+def add_conf_entries(base, total_entries):
+    have = entry_count(base)
+    if total_entries < have:
+        raise CaseError("base conf already has %d entries" % have)
+    extra = "".join(
+        "param = const.bulk%d=%d\n" % (i, i) for i in range(total_entries - have)
+    )
+    return base + extra
+
+
+def with_param_file(base, path):
+    return re.sub(r"(?m)^param_file\s*=.*$", "param_file = " + path, base, count=1)
+
+
+def param_comment_file(size, line_bytes=512):
+    """A param file of exactly `size` bytes made of `line_bytes`-sized comment
+    lines (so file-size cases stay under the line-count and line-length caps)."""
+    body = "#" + "x" * (line_bytes - 2) + "\n"
+    count, rest = divmod(size, line_bytes)
+    text = body * count
+    if rest:
+        text += "#" + "x" * (rest - 2) + "\n" if rest >= 2 else "\n"
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -691,7 +792,173 @@ def build_cases(r):
         }
     )
 
-    # 5. the Rust CLI switch parser
+    # 5. P6-F parse limits: exactly the limit is accepted, one more unit is a
+    #    typed refusal.  Each case asserts the exact reason token, not merely
+    #    "it failed".
+    def engine_limit_case(text, expected, label):
+        def run():
+            path = r.write_case(text)
+            p = r.run_engine([path, "--check"])
+            assert_no_panic(p.returncode, p.stdout, p.stderr, label)
+            return assert_engine(
+                p.returncode, p.stdout, p.stderr, "check", expected, r.tmp
+            )
+
+        return run
+
+    def add_limit(label, op, text, expected):
+        cases.append(
+            {
+                "case": label,
+                "seed": 0,
+                "op": op,
+                "base": "fixture",
+                "run": engine_limit_case(text, expected, label),
+            }
+        )
+
+    # launcher.conf: one line at / over 64 KiB.
+    line_prefix = len(MODEL_LINE)
+    at_line = r.base.replace(
+        MODEL_LINE, MODEL_LINE + "a" * (CONF_MAX_LINE - line_prefix)
+    )
+    over_line = r.base.replace(
+        MODEL_LINE, MODEL_LINE + "a" * (CONF_MAX_LINE - line_prefix + 1)
+    )
+    add_limit("limits.conf_line_at", "conf_line_limit", at_line, None)
+    add_limit(
+        "limits.conf_line_over", "conf_line_limit", over_line, "conf-line-too-long"
+    )
+
+    # launcher.conf: file exactly 1 MiB / one byte more.
+    add_limit(
+        "limits.conf_size_at",
+        "conf_size_limit",
+        pad_conf_to_size(r.base, CONF_MAX_FILE),
+        None,
+    )
+    add_limit(
+        "limits.conf_size_over",
+        "conf_size_limit",
+        pad_conf_to_size(r.base, CONF_MAX_FILE + 1),
+        "conf-too-large",
+    )
+
+    # launcher.conf: exactly 1024 / 1025 parsed entries.
+    add_limit(
+        "limits.conf_keys_at",
+        "conf_key_limit",
+        add_conf_entries(r.base, CONF_MAX_ENTRIES),
+        None,
+    )
+    add_limit(
+        "limits.conf_keys_over",
+        "conf_key_limit",
+        add_conf_entries(r.base, CONF_MAX_ENTRIES + 1),
+        "conf-too-many-keys",
+    )
+
+    # param_file (system.para/hapsim.para layer): size, line count, line
+    # length, at and over each cap.
+    def param_file_case(text, expected, label):
+        path = os.path.join(r.tmp, "param-%s.para" % label)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return engine_limit_case(with_param_file(r.base, path), expected, label)
+
+    def add_param_file_limit(label, text, expected):
+        cases.append(
+            {
+                "case": label,
+                "seed": 0,
+                "op": "param_file_limit",
+                "base": "param_file",
+                "run": param_file_case(text, expected, label),
+            }
+        )
+
+    add_param_file_limit(
+        "limits.param_size_at", param_comment_file(PARAM_MAX_FILE), None
+    )
+    add_param_file_limit(
+        "limits.param_size_over",
+        param_comment_file(PARAM_MAX_FILE + 1),
+        "param-too-large",
+    )
+    add_param_file_limit("limits.param_lines_at", "#\n" * PARAM_MAX_LINES, None)
+    add_param_file_limit(
+        "limits.param_lines_over",
+        "#\n" * (PARAM_MAX_LINES + 1),
+        "param-too-many-lines",
+    )
+    add_param_file_limit(
+        "limits.param_line_at", "#" + "x" * (PARAM_MAX_LINE - 1) + "\n", None
+    )
+    add_param_file_limit(
+        "limits.param_line_over",
+        "#" + "x" * PARAM_MAX_LINE + "\n",
+        "param-line-too-long",
+    )
+
+    # persist.para (user state, read-only): same three caps.  The file is
+    # removed after each case so later cases see no persist layer.
+    def persist_case(content, expected, label):
+        def run():
+            pdir = os.path.join(r.tmp, "run", "selftest", "data", "param")
+            os.makedirs(pdir, mode=0o700, exist_ok=True)
+            persist = os.path.join(pdir, "persist.para")
+            with open(persist, "wb") as f:
+                f.write(content.encode("utf-8"))
+            try:
+                path = r.write_case(r.base)
+                p = r.run_engine([path, "--check"])
+                assert_no_panic(p.returncode, p.stdout, p.stderr, label)
+                return assert_engine(
+                    p.returncode, p.stdout, p.stderr, "check", expected, r.tmp
+                )
+            finally:
+                try:
+                    os.remove(persist)
+                except FileNotFoundError:
+                    pass
+
+        return run
+
+    def add_persist_limit(label, content, expected):
+        cases.append(
+            {
+                "case": label,
+                "seed": 0,
+                "op": "persist_limit",
+                "base": "persist",
+                "run": persist_case(content, expected, label),
+            }
+        )
+
+    add_persist_limit(
+        "limits.persist_size_at", param_comment_file(PARAM_MAX_FILE), None
+    )
+    add_persist_limit(
+        "limits.persist_size_over",
+        param_comment_file(PARAM_MAX_FILE + 1),
+        "param-too-large",
+    )
+    add_persist_limit("limits.persist_lines_at", "#\n" * PARAM_MAX_LINES, None)
+    add_persist_limit(
+        "limits.persist_lines_over",
+        "#\n" * (PARAM_MAX_LINES + 1),
+        "param-too-many-lines",
+    )
+    add_persist_limit(
+        "limits.persist_line_at", "#" + "x" * (PARAM_MAX_LINE - 1) + "\n", None
+    )
+    add_persist_limit(
+        "limits.persist_line_over",
+        "#" + "x" * PARAM_MAX_LINE + "\n",
+        "param-line-too-long",
+    )
+
+    # 6. the Rust CLI switch parser
     def cli_assert(p, label):
         assert_no_panic(p.returncode, p.stdout, p.stderr, label)
         if p.returncode != 2:
@@ -837,6 +1104,65 @@ def build_cases(r):
                 "run": cli_simple([s.encode() for s in argv], name),
             }
         )
+
+    # 7. CLI argv length cap (P6-F): <= 64 KiB per element (the whole
+    #    `--key=value` token counts), over it is a usage error before any
+    #    data-root/HAP/hdc work.
+    def cli_at_size():
+        p = r.run_cli([b"run", b"com.example", b"--profile", b"p" * CLI_MAX_ARG])
+        cli_assert(p, "arg-len-at")
+        err = decode(p.stderr)
+        if "argument is too long" in err:
+            raise CaseError("arg-len-at: the exact limit was rejected for length")
+        return decode(p.stdout), err
+
+    def cli_over_size():
+        data = os.path.join(r.tmp, "cli-data-over")
+        p = r.run_cli(
+            [
+                b"run",
+                b"com.example",
+                b"--data-root",
+                os.fsencode(data),
+                b"--profile",
+                b"p" * (CLI_MAX_ARG + 1),
+            ]
+        )
+        cli_assert(p, "arg-len-over")
+        if "argument is too long" not in decode(p.stderr):
+            raise CaseError("arg-len-over: the length error token is missing")
+        if os.path.exists(data):
+            raise CaseError("arg-len-over: the data root was created")
+        return decode(p.stdout), decode(p.stderr)
+
+    def cli_over_size_inline():
+        # `--profile=<value>` is one element; the combined length is capped.
+        token = b"--profile=" + b"p" * (CLI_MAX_ARG - len(b"--profile=") + 1)
+        p = r.run_cli([b"run", b"com.example", token])
+        cli_assert(p, "arg-len-inline-over")
+        if "argument is too long" not in decode(p.stderr):
+            raise CaseError("arg-len-inline-over: the length error token is missing")
+        return decode(p.stdout), decode(p.stderr)
+
+    def cli_over_size_json():
+        p = r.run_cli(
+            [b"run", b"com.example", b"--json", b"--profile", b"p" * (CLI_MAX_ARG + 1)]
+        )
+        cli_assert(p, "arg-len-json")
+        out = decode(p.stdout)
+        if '"code": "usage"' not in out or "schemaVersion" not in out:
+            raise CaseError(
+                "arg-len-json: not the one-document form: %r" % one_line(out)
+            )
+        return out, decode(p.stderr)
+
+    for name, op, fn in [
+        ("limits.cli_arg_at", "cli_arg_limit", cli_at_size),
+        ("limits.cli_arg_over", "cli_arg_limit", cli_over_size),
+        ("limits.cli_arg_inline_over", "cli_arg_limit", cli_over_size_inline),
+        ("limits.cli_arg_json_over", "cli_arg_limit", cli_over_size_json),
+    ]:
+        cases.append({"case": name, "seed": 0, "op": op, "base": "argv", "run": fn})
 
     return cases
 

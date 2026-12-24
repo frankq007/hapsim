@@ -898,3 +898,66 @@ fn non_utf8_argv_is_a_usage_error_not_a_panic() {
     assert!(!data.exists(), "a rejected argv created the data root");
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// P6-F: an argv element over 64 KiB is a usage error before any profile, HAP,
+/// data-root or hdc work; exactly the limit is not rejected for its length.
+#[test]
+fn overlong_argv_is_a_usage_error_before_the_run() {
+    let root = temp_dir("argv-limit");
+    let engine = script(&root, "engine-marker", "true");
+    let at = "p".repeat(64 * 1024);
+    let over = "p".repeat(64 * 1024 + 1);
+
+    let accepted_for_length = run(&root, &engine, &["--profile", &at]);
+    assert!(
+        !accepted_for_length.stderr.contains("argument is too long"),
+        "the exact limit was rejected for its length:\n{}",
+        accepted_for_length.stderr
+    );
+
+    let rejected = run(&root, &engine, &["--profile", &over]);
+    assert_eq!(rejected.code, 2, "stderr:\n{}", rejected.stderr);
+    assert!(
+        rejected.stderr.contains("argument is too long"),
+        "the length error is missing:\n{}",
+        rejected.stderr
+    );
+    assert!(
+        !rejected.stderr.contains("HAPSIM-RUN exit"),
+        "the run started despite an oversized argument:\n{}",
+        rejected.stderr
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// P6-F: an oversized argv under `--json` keeps the one-document contract;
+/// the limit is checked before the data root is touched.
+#[test]
+fn overlong_argv_with_json_is_one_error_document() {
+    let root = temp_dir("argv-limit-json");
+    let data = root.join("data");
+    let over = "p".repeat(64 * 1024 + 1);
+    let output = Command::new(env!("CARGO_BIN_EXE_hapsim"))
+        .args(["run", "com.example.app", "--json"])
+        .args(["--profile", &over])
+        .args(["--config-only", "--data-root", data.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let doc = hapsim_profile::json::parse(&stdout)
+        .unwrap_or_else(|err| panic!("stdout is not one JSON document ({err}): {stdout}"));
+    let error = doc.get("error").expect("no error object");
+    assert_eq!(error.get("code").unwrap().as_str(), Some("usage"));
+    assert!(
+        error
+            .get("message")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .contains("argument is too long"),
+        "the JSON message lost the limit token: {stdout}"
+    );
+    assert!(!data.exists(), "a rejected argv created the data root");
+    std::fs::remove_dir_all(&root).unwrap();
+}

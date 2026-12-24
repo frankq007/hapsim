@@ -3,6 +3,20 @@
 
 #include <stddef.h>
 
+/* Parse limits (P6-F).  A hand-edited launcher.conf or param file is
+ * untrusted input; these caps turn an oversized file into a typed, fail-closed
+ * error instead of unbounded allocation.  They are far above anything
+ * `hapsim-launch` writes (measured: longest generated line 464 bytes, 61
+ * entries for the complex/multi-module conf), so normal input is unchanged.
+ * Exactly the limit is accepted; one more byte is rejected. */
+#define HAPSIM_CONF_MAX_LINE_BYTES (64u * 1024u)
+#define HAPSIM_CONF_MAX_FILE_BYTES (1024u * 1024u)
+#define HAPSIM_CONF_MAX_ENTRIES 1024u
+
+#define HAPSIM_PARAM_MAX_LINE_BYTES (64u * 1024u)
+#define HAPSIM_PARAM_MAX_FILE_BYTES (1024u * 1024u)
+#define HAPSIM_PARAM_MAX_LINES 4096u
+
 /* One occurrence of a key.  Repeated keys keep file order; an indented
  * continuation line adds another occurrence of the previous key. */
 typedef struct {

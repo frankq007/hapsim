@@ -52,6 +52,23 @@ Produced by `hapsim-launch` (`hapsim run --config-only`).
   drops Unicode line terminators from the interpolated values, so a raw CR/LF
   cannot split a stderr line or forge a `HAPSIM-*` event (P6-E).
 
+**Parse limits (P6-F, fail-closed).**  A hand-edited conf is untrusted, so the
+parser rejects rather than truncates:
+
+| input | limit | refusal |
+|---|---|---|
+| `launcher.conf` line (content, no CR/LF) | 64 KiB | `conf-line-too-long`, exit 2 |
+| `launcher.conf` size | 1 MiB (checked with `fstat` first) | `conf-too-large`, exit 2 |
+| `launcher.conf` entries (key lines + continuations) | 1024 | `conf-too-many-keys`, exit 2 |
+| `param_file`/`persist.para` line | 64 KiB | `param-line-too-long`, exit 2 |
+| `param_file`/`persist.para` size | 1 MiB (`fstat` first) | `param-too-large`, exit 2 |
+| `param_file`/`persist.para` lines | 4096 | `param-too-many-lines`, exit 2 |
+
+Exactly a limit is accepted; one more byte is rejected.  The values are far
+above anything `hapsim-launch` writes (measured: longest generated line 464 B,
+61 entries), so normal confs are unaffected.  A missing `param_file` is still
+only a warning; only an existing oversized one fails.
+
 Required keys: `var.H`, `var.SYSROOT`, `ark_lib`, `ui_lib`, `ability_lib`,
 `bundle_lib`, `window_lib`, `samgr_lib`, `instance_root`, `instance`, `env`,
 `classpath_abc`, `main_module`, `main_function`, `param_file`, `param`.
@@ -283,7 +300,9 @@ bootstrapOnly=false reason=runtime-stub` on stdout before exiting 2 (never
 `READY`).  Every fatal path — including `hapsim_die`, conf parsing and
 usage — emits the same START-FAILED event with a reason token, so the
 distinction between exit-2 causes is the token, not the exit code:
-`usage-error`, `config-error`, `instance-locked`, `socket-error`,
+`usage-error`, `config-error`, `conf-line-too-long`, `conf-too-large`,
+`conf-too-many-keys`, `param-line-too-long`, `param-too-large`,
+`param-too-many-lines`, `instance-locked`, `socket-error`,
 `abc-missing`, `abc-invalid`, `runtime-lib`, `runtime-stub`,
 `bootstrap-entry-missing`, `fresh-partial`, `internal-error` (all exit 2),
 `symbols`/`jsvm-create` (exit 3), `bootstrap-failed` (exit 1), and

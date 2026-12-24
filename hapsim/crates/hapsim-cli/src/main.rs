@@ -44,14 +44,34 @@ fn main() -> ExitCode {
     }
 }
 
+/// Largest accepted single argv element, in bytes (P6-F).  This bounds every
+/// `--flag value` and `--flag=value` token as a whole: argv is user input and
+/// a multi-megabyte argument has no legitimate use here.  Checked before
+/// dispatch, so no profile/HAP/data-root/hdc work starts for an oversized
+/// command line.  Exactly the limit is accepted; one more byte is a usage
+/// error (exit 2), with the usual one-document `--json` error when requested.
+const MAX_ARG_BYTES: usize = 64 * 1024;
+
 /// Convert the raw argv to UTF-8 strings, or reject it as a usage error.  A
 /// non-UTF-8 argument cannot be a flag, bundle or path this CLI understands,
-/// so failing closed is the only deterministic answer.
+/// so failing closed is the only deterministic answer.  Every subcommand
+/// receives its arguments from this one function, so the length cap here also
+/// covers `parse_run`, `validate_emulator_flags`, `parse_want` and
+/// `json_requested_os` without a second check.
 fn collect_utf8_args(raw: &[std::ffi::OsString]) -> Result<Vec<String>> {
     let mut args = Vec::with_capacity(raw.len());
     for arg in raw {
         match arg.clone().into_string() {
-            Ok(value) => args.push(value),
+            Ok(value) => {
+                if value.len() > MAX_ARG_BYTES {
+                    return Err(Error::usage(format!(
+                        "argument is too long ({} bytes; limit {} bytes)",
+                        value.len(),
+                        MAX_ARG_BYTES
+                    )));
+                }
+                args.push(value);
+            }
             Err(_) => {
                 return Err(Error::usage(
                     "argument is not valid UTF-8 (hapsim only accepts UTF-8 argv)",
@@ -1751,6 +1771,32 @@ fn run_json(outcome: &hapsim_run::Outcome, paths: &LaunchPaths) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P6-F: a single argv element is capped at 64 KiB before any dispatch.
+    /// Exactly the limit passes; one more byte is a typed usage error (exit 2).
+    /// The `--flag=value` form is measured as the whole token.
+    #[test]
+    fn overlong_argument_is_a_usage_error_at_the_64_kib_boundary() {
+        let at = std::ffi::OsString::from("p".repeat(MAX_ARG_BYTES));
+        let args = collect_utf8_args(&[at]).unwrap();
+        assert_eq!(args[0].len(), MAX_ARG_BYTES);
+
+        let over = std::ffi::OsString::from("p".repeat(MAX_ARG_BYTES + 1));
+        let err = collect_utf8_args(&[over]).unwrap_err();
+        assert!(matches!(err, Error::Usage(_)), "{err}");
+        assert_eq!(err.exit_code(), 2);
+        assert!(err.to_string().contains("argument is too long"), "{err}");
+
+        // Inline `--flag=value` is one element, so its combined length is what
+        // the cap sees.
+        let inline = std::ffi::OsString::from(format!(
+            "--profile={}",
+            "p".repeat(MAX_ARG_BYTES - "--profile=".len() + 1)
+        ));
+        assert_eq!(inline.len(), MAX_ARG_BYTES + 1);
+        let err = collect_utf8_args(&[inline]).unwrap_err();
+        assert!(matches!(err, Error::Usage(_)), "{err}");
+    }
 
     #[test]
     fn timeout_accepts_fractions_and_zero() {

@@ -423,12 +423,51 @@ static void param_load_file_layer(ParamMap *map, const char *path, int persist_l
         note("engine: warning: param_file %s: %s\n", path, strerror(errno));
         return;
     }
+    /* P6-F limits: a param file (including a user-maintained persist.para) is
+     * untrusted.  Reject an oversized regular file before getline() allocates
+     * for it; the byte/line counters below also cover streamed input. */
+    struct stat st;
+    if (fstat(fileno(fp), &st) == 0 && S_ISREG(st.st_mode) &&
+        (unsigned long long)st.st_size > HAPSIM_PARAM_MAX_FILE_BYTES) {
+        fclose(fp);
+        hapsim_die_reason("param-too-large",
+                          "%s: file size %lld exceeds the limit of %u bytes",
+                          path, (long long)st.st_size,
+                          HAPSIM_PARAM_MAX_FILE_BYTES);
+    }
     char *line = NULL;
     size_t cap = 0;
     ssize_t n;
+    unsigned long long total = 0;
+    size_t lineno = 0;
     while ((n = getline(&line, &cap, fp)) >= 0) {
+        total += (unsigned long long)n;
+        if (total > HAPSIM_PARAM_MAX_FILE_BYTES) {
+            free(line);
+            fclose(fp);
+            hapsim_die_reason("param-too-large",
+                              "%s: file exceeds the limit of %u bytes", path,
+                              HAPSIM_PARAM_MAX_FILE_BYTES);
+        }
+        lineno++;
+        if (lineno > HAPSIM_PARAM_MAX_LINES) {
+            free(line);
+            fclose(fp);
+            hapsim_die_reason("param-too-many-lines",
+                              "%s: %zu lines exceed the limit of %u", path,
+                              lineno, HAPSIM_PARAM_MAX_LINES);
+        }
         while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r'))
             line[--n] = '\0';
+        if ((size_t)n > HAPSIM_PARAM_MAX_LINE_BYTES) {
+            free(line);
+            fclose(fp);
+            hapsim_die_reason("param-line-too-long",
+                              "%s:%zu: line length %zu exceeds the limit of "
+                              "%u bytes",
+                              path, lineno, (size_t)n,
+                              HAPSIM_PARAM_MAX_LINE_BYTES);
+        }
         char *text = line;
         while (*text && isspace((unsigned char)*text))
             text++;
