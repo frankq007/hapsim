@@ -2003,6 +2003,45 @@ p4b_size_residue=$(find "$p4b_size_data" \
     || fail "P4-B size-lie: temporary/old directories remain: $p4b_size_residue"
 [ ! -e "$p4b_marker" ] || fail "P4-B size-lie: the engine ran for a refused HAP"
 
+echo "== P4-B a non-empty EOCD comment is refused on the install path"
+# The device refuses any non-empty EOCD comment.  Preflight shares
+# read_and_verify, but this exercises the real install command (not --dry-run)
+# so an independent install-side precheck cannot silently regress.  The
+# comment length field is the last two EOCD bytes when the archive has none.
+p4b_comment=$tmp/comment-1byte.hap
+cp "$hap_dir/good-deflate.hap" "$p4b_comment"
+comment_size=$(wc -c <"$p4b_comment" | tr -d ' ')
+printf '\001\000' | dd of="$p4b_comment" bs=1 seek=$((comment_size - 2)) \
+    count=2 conv=notrunc 2>/dev/null
+printf 'X' >>"$p4b_comment"
+p4b_comment_data=$p4b/comment-data
+rm -f "$p4b_marker"
+set +e
+"$cli" run com.example.app --hap "$p4b_comment" --profile phone --headless \
+    --instance p4bc --data-root "$p4b_comment_data" \
+    --host "$p4b_host" --sysroot "$p4b_sysroot" \
+    --engine "$p4b_host/bin/hapsim_engine" \
+    >"$tmp/p4b-comment.out" 2>"$tmp/p4b-comment.err"
+p4b_comment_code=$?
+"$cli" run com.example.app --hap "$p4b_comment" --profile phone --headless \
+    --instance p4bc --data-root "$p4b_comment_data" \
+    --host "$p4b_host" --sysroot "$p4b_sysroot" \
+    --engine "$p4b_host/bin/hapsim_engine" --json \
+    >"$tmp/p4b-comment.json" 2>"$tmp/p4b-comment-json.err"
+p4b_comment_json_code=$?
+set -e
+[ "$p4b_comment_code" -eq 2 ] \
+    || { cat "$tmp/p4b-comment.err"; fail "P4-B comment: expected exit 2, got $p4b_comment_code"; }
+grep -q 'reason=hap-zip-comment' "$tmp/p4b-comment.err" \
+    || { cat "$tmp/p4b-comment.err"; fail "P4-B comment: reason is not hap-zip-comment"; }
+[ "$p4b_comment_json_code" -eq 2 ] \
+    || fail "P4-B comment --json: expected exit 2, got $p4b_comment_json_code"
+grep -q '"code": "hap-zip-comment"' "$tmp/p4b-comment.json" \
+    || { cat "$tmp/p4b-comment.json"; fail "P4-B comment --json: code is not hap-zip-comment"; }
+[ ! -e "$p4b_comment_data/data/bundles/com.example.app" ] \
+    || fail "P4-B comment: created a bundle tree despite the refusal"
+[ ! -e "$p4b_marker" ] || fail "P4-B comment: the engine ran for a refused HAP"
+
 echo "== P4-B install failure keeps the previous version"
 if [ "$(id -u)" -eq 0 ]; then
     echo "HAPSIM-P4B-ATOMIC-SKIPPED reason=root" >&2

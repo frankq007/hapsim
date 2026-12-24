@@ -398,6 +398,13 @@ def op_eocd_comment_len_bad(buf, model, seed):
     struct.pack_into("<H", buf, model["eocd"] + 20, 3 + seed)
 
 
+def op_comment_one_byte(buf, model, seed):
+    # The smallest non-empty EOCD comment: the guard is ``!= 0``, not ``> 1``.
+    comment = b"X"
+    struct.pack_into("<H", buf, model["eocd"] + 20, len(comment))
+    buf.extend(comment)
+
+
 def op_comment_benign(buf, model, seed):
     # A legal EOCD comment with no forged line.  The device refuses any
     # non-empty EOCD comment, so preflight must refuse it as hap-zip-comment.
@@ -578,6 +585,7 @@ SPECS = [
     ("lie_entries_under", "good-both", "fail", "hap-zip-invalid", [1]),
     ("lie_entries_over", "good-both", "fail", "hap-zip-invalid", [1]),
     ("eocd_comment_len_bad", "good-deflate", "fail", "hap-not-zip", [1, 2]),
+    ("comment_one_byte", "good-deflate", "fail", "hap-zip-comment", [1]),
     ("comment_benign", "good-deflate", "fail", "hap-zip-comment", [1]),
     ("comment_inject_valid", "good-deflate", "fail", "hap-zip-comment", [1, 2]),
     ("trailing_append", "good-deflate", "fail", "hap-not-zip", [1, 2]),
