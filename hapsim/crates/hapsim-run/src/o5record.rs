@@ -3604,6 +3604,29 @@ mod tests {
         fs::read(marker).map(|bytes| bytes.len()).unwrap_or(0)
     }
 
+    /// `Command::spawn` can report ETXTBSY when another test thread forks
+    /// while this fake script's write descriptor is briefly inherited (the
+    /// same fork/exec window the lock test documents).  Retry only that
+    /// symptom, briefly; every other outcome is returned unchanged.
+    fn start_emulator_retrying_text_busy(
+        request: &RecordRequest,
+        hdc: &Path,
+        start: &Path,
+        stop: &Path,
+        timeout: Duration,
+        start_timeout: Duration,
+    ) -> Result<(String, EmulatorGuard), UnattendedEnd> {
+        for _ in 0..40 {
+            match start_emulator(request, hdc, start, stop, timeout, start_timeout) {
+                Err(UnattendedEnd::Error(err)) if err.detail.contains("Text file busy") => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                other => return other,
+            }
+        }
+        start_emulator(request, hdc, start, stop, timeout, start_timeout)
+    }
+
     fn expect_start_failure(
         result: Result<(String, EmulatorGuard), UnattendedEnd>,
     ) -> O5Error {
@@ -3629,7 +3652,7 @@ mod tests {
             start_stop_pair(&root, "e7", "#!/bin/sh\nsleep 0.2 &\nexit 7\n", 0);
         let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
         let err = expect_start_failure(
-            start_emulator(
+            start_emulator_retrying_text_busy(
                 &request,
                 &root.join("unused-hdc"),
                 &start,
@@ -3650,7 +3673,7 @@ mod tests {
             start_stop_pair(&root, "e6", "#!/bin/sh\nsleep 0.2 &\nexit 6\n", 0);
         let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
         let err = expect_start_failure(
-            start_emulator(
+            start_emulator_retrying_text_busy(
                 &request,
                 &root.join("unused-hdc"),
                 &start,
@@ -3671,7 +3694,7 @@ mod tests {
             start_stop_pair(&root, "e5", "#!/bin/sh\nsleep 0.2 &\nexit 5\n", 0);
         let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
         let err = expect_start_failure(
-            start_emulator(
+            start_emulator_retrying_text_busy(
                 &request,
                 &root.join("unused-hdc"),
                 &start,
@@ -3701,7 +3724,7 @@ mod tests {
             );
             let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
             let err = expect_start_failure(
-                start_emulator(
+                start_emulator_retrying_text_busy(
                     &request,
                     &root.join("unused-hdc"),
                     &start,
@@ -3735,7 +3758,7 @@ mod tests {
         let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
         let began = Instant::now();
         let err = expect_start_failure(
-            start_emulator(
+            start_emulator_retrying_text_busy(
                 &request,
                 &root.join("unused-hdc"),
                 &start,
@@ -3763,7 +3786,7 @@ mod tests {
             start_stop_pair(&root, "signal", "#!/bin/sh\nkill -TERM $$\n", 0);
         let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
         let err = expect_start_failure(
-            start_emulator(
+            start_emulator_retrying_text_busy(
                 &request,
                 &root.join("unused-hdc"),
                 &start,
@@ -3785,7 +3808,7 @@ mod tests {
         let (_, stop, marker) = start_stop_pair(&root, "spawn", "#!/bin/sh\nexit 0\n", 0);
         let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
         let err = expect_start_failure(
-            start_emulator(
+            start_emulator_retrying_text_busy(
                 &request,
                 &root.join("unused-hdc"),
                 &root.join("no-such-start.sh"),
@@ -4014,7 +4037,7 @@ mod tests {
         );
         let hdc = fake_executable(&root, "hdc", "#!/bin/sh\nprintf '%s\\n' '127.0.0.1:5555'\n");
         let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
-        let (device, guard) = match start_emulator(
+        let (device, guard) = match start_emulator_retrying_text_busy(
             &request,
             &hdc,
             &start,
