@@ -14,9 +14,10 @@ use hapsim_profile::json::{self, Json};
 use hapsim_profile::{Profile, ProfileWarning, StickySource};
 
 const NOTE: &str =
-    "P1-P3: plan + launcher.conf + engine exec + ArkVM bootstrap (53 fake SAs); \
-     P4-A: HAP preflight; P4-B: atomic bundle install into data/bundles \
-     (engine Bootstrap.main and appStarted remain round 2)";
+    "Implemented: plan + launcher.conf + engine exec + ArkVM bootstrap (53 fake SAs), \
+     HAP preflight, atomic bundle install, native samgr/ipc shims, software frame sink \
+     and local window facade, and the --via-emulator path.  appStarted stays false \
+     until an AppRunner exists.";
 
 fn main() -> ExitCode {
     // `std::env::args()` panics on a non-UTF-8 argument (e.g. a bundle name
@@ -157,13 +158,15 @@ fn error_json(err: &Error) -> Json {
 
 fn dispatch(args: &[String]) -> Result<u8> {
     match args.first().map(String::as_str) {
-        None => Err(Error::usage("missing command")),
+        None => Err(Error::usage(
+            "missing command (expected 'hapsim <hap>' or 'hapsim run <bundleName>')",
+        )),
         Some("help" | "--help" | "-h") => {
             print_help();
             Ok(0)
         }
         Some("version" | "--version" | "-V") => {
-            println!("hapsim {} (P1-P3)", env!("CARGO_PKG_VERSION"));
+            println!("hapsim {}", env!("CARGO_PKG_VERSION"));
             Ok(0)
         }
         Some("run") => run_cmd(&args[1..]),
@@ -184,7 +187,7 @@ fn dispatch(args: &[String]) -> Result<u8> {
 fn print_help() {
     println!(
         "\
-hapsim {} — run one HarmonyOS HAP on the host (P1-P3 + P4-A + P4-B)
+hapsim {} — run one HarmonyOS HAP on the host
 
 USAGE
   hapsim <hap> [--json]             preflight metadata; never installs/runs

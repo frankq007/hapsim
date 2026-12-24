@@ -76,7 +76,7 @@ grep -q '"names"' "$tmp/names.json" || fail "profiles --names --json is not a na
 grep -q '"warnings": \[' "$tmp/names.json" || fail "profiles --names --json has no warnings array"
 
 echo "== version / completion"
-"$cli" version | grep -q '^hapsim [0-9][^ ]* (P1-P3)$' || fail "version did not print a version line"
+"$cli" version | grep -q '^hapsim [0-9][0-9A-Za-z.+-]*$' || fail "version did not print a version line"
 completion=$("$cli" completion bash) || fail "completion bash failed"
 [ -n "$completion" ] || fail "completion bash printed nothing"
 printf '%s\n' "$completion" | grep -q 'complete' || fail "completion bash has no completion body"

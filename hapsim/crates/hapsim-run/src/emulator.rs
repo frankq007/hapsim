@@ -740,7 +740,7 @@ fn select_device(hdc: &Path, wanted: Option<&str>, timeout: Duration) -> Result<
             if targets.is_empty() {
                 Err(Failure::run(
                     EMULATOR_NOT_RUNNING,
-                    "hdc has no connected target",
+                    "hdc has no connected target; start the emulator, then check 'hdc list targets'",
                 ))
             } else if targets.iter().any(|target| target == id) {
                 Ok(id.to_string())
@@ -754,7 +754,7 @@ fn select_device(hdc: &Path, wanted: Option<&str>, timeout: Duration) -> Result<
         None => match targets.len() {
             0 => Err(Failure::run(
                 EMULATOR_NOT_RUNNING,
-                "hdc has no connected target",
+                "hdc has no connected target; start the emulator, then check 'hdc list targets'",
             )),
             1 => Ok(targets.into_iter().next().unwrap()),
             n => Err(Failure::run(
