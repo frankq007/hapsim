@@ -30,6 +30,16 @@
             ]
           }
         ]
+      },
+      {
+        "name": "FidelityAbility",
+        "srcEntry": "./ets/entryability/FidelityAbility.ets",
+        "description": "$string:EntryAbility_desc",
+        "icon": "$media:app_icon",
+        "label": "$string:EntryAbility_label",
+        "startWindowIcon": "$media:start_icon",
+        "startWindowBackground": "$color:start_window_background",
+        "exported": true
       }
     ]
   }

@@ -79,6 +79,9 @@ pub const RECORD_UNSTABLE: &str = "record-unstable";
 pub const RECORD_FRAME_TOO_LARGE: &str = "record-frame-too-large";
 pub const RECORD_APP_NOT_ALLOWED: &str = "record-app-not-allowed";
 pub const RECORD_SELFCHECK_FAILED: &str = "record-selfcheck-failed";
+/// P7-B: a captured step did not match the fixed script's canonical/page
+/// expectation (the device collection itself succeeded).
+pub const RECORD_EXPECT_FAILED: &str = "record-expect-failed";
 
 /// Mirror of `hapsim_sanitize_event_value` (`native/engine/event_sanitize.c`):
 /// drop C0/C1/U+2028/U+2029, replace every code unit outside

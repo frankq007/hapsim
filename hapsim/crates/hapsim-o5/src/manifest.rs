@@ -63,7 +63,13 @@ pub struct Event {
     pub id: Option<String>,
     pub x: i64,
     pub y: i64,
+    /// Swipe end point (P7-B).  Absent for click/key events.
+    pub x2: Option<i64>,
+    pub y2: Option<i64>,
     pub duration_ms: u64,
+    /// Swipe velocity (`uitest uiInput swipe`'s 5th argument, 200..=40000).
+    /// Absent for click/key events.
+    pub velocity: Option<u64>,
     /// The step whose stable tree this input acted on.
     pub step_id: String,
     /// Canonical sha of that step's tree (binds "where" to "what was shown").
@@ -714,13 +720,49 @@ impl InputEvents {
             if !hex64(&canon_sha256) {
                 return Err(invalid(format!("event {seq} canonSha256 is not a SHA-256")));
             }
+            let opt_i64 = |key: &str| -> Result<Option<i64>, O5Error> {
+                match e.get(key) {
+                    None | Some(Json::Null) => Ok(None),
+                    Some(_) => Ok(Some(req_i64(e, key)?)),
+                }
+            };
+            let x2 = opt_i64("x2")?;
+            let y2 = opt_i64("y2")?;
+            let velocity = match e.get("velocity") {
+                None | Some(Json::Null) => None,
+                Some(_) => Some(req_u64(e, "velocity")?),
+            };
+            // P7-B: a swipe carries its end point and velocity; click/key
+            // must not.  The uitest velocity range is 200..=40000.
+            match (kind.as_str(), x2, y2, velocity) {
+                ("swipe", Some(_), Some(_), Some(v)) if (200..=40_000).contains(&v) => {}
+                ("swipe", Some(_), Some(_), Some(v)) => {
+                    return Err(invalid(format!(
+                        "event {seq} swipe velocity {v} is outside 200..=40000"
+                    )));
+                }
+                ("swipe", _, _, _) => {
+                    return Err(invalid(format!(
+                        "event {seq} swipe needs x2/y2 and velocity"
+                    )));
+                }
+                (_, None, None, None) => {}
+                (_, _, _, _) => {
+                    return Err(invalid(format!(
+                        "event {seq} kind '{kind}' must not carry x2/y2/velocity"
+                    )));
+                }
+            }
             events.push(Event {
                 seq,
                 kind,
                 id,
                 x: req_i64(e, "x")?,
                 y: req_i64(e, "y")?,
+                x2,
+                y2,
                 duration_ms: req_u64(e, "durationMs")?,
+                velocity,
                 step_id: req_str(e, "step")?.to_string(),
                 canon_sha256,
             });
@@ -745,6 +787,13 @@ impl InputEvents {
                 );
                 obj.insert("x".to_string(), Json::Num(event.x as f64));
                 obj.insert("y".to_string(), Json::Num(event.y as f64));
+                if let (Some(x2), Some(y2)) = (event.x2, event.y2) {
+                    obj.insert("x2".to_string(), Json::Num(x2 as f64));
+                    obj.insert("y2".to_string(), Json::Num(y2 as f64));
+                }
+                if let Some(velocity) = event.velocity {
+                    obj.insert("velocity".to_string(), Json::Num(velocity as f64));
+                }
                 obj.insert(
                     "durationMs".to_string(),
                     Json::Num(event.duration_ms as f64),
@@ -882,7 +931,10 @@ mod tests {
                 id: Some("p6_home_tap".into()),
                 x: 628,
                 y: 885,
+                x2: None,
+                y2: None,
                 duration_ms: 0,
+                velocity: None,
                 step_id: "01-home-initial".into(),
                 canon_sha256: sha('f'),
             }],
@@ -892,5 +944,42 @@ mod tests {
         let mut bad = events.clone();
         bad.events[0].kind = "tap".into();
         assert!(InputEvents::parse(&to_bytes(&bad.to_json())).is_err());
+    }
+
+    #[test]
+    fn swipe_events_require_end_point_and_velocity() {
+        let swipe = Event {
+            seq: 1,
+            kind: "swipe".into(),
+            id: Some("p6_settings_rows".into()),
+            x: 628,
+            y: 2328,
+            x2: Some(628),
+            y2: Some(854),
+            duration_ms: 0,
+            velocity: Some(20_000),
+            step_id: "05-settings-toggle".into(),
+            canon_sha256: sha('f'),
+        };
+        let events = InputEvents {
+            events: vec![swipe],
+        };
+        let bytes = to_bytes(&events.to_json());
+        assert_eq!(InputEvents::parse(&bytes).unwrap(), events);
+
+        // P7-B: swipe must carry both end coordinates and a velocity in
+        // uitest's 200..=40000 range; click/key must carry none of them.
+        let mut missing_velocity = events.clone();
+        missing_velocity.events[0].velocity = None;
+        assert!(InputEvents::parse(&to_bytes(&missing_velocity.to_json())).is_err());
+        let mut missing_end = events.clone();
+        missing_end.events[0].y2 = None;
+        assert!(InputEvents::parse(&to_bytes(&missing_end.to_json())).is_err());
+        let mut out_of_range = events.clone();
+        out_of_range.events[0].velocity = Some(40_001);
+        assert!(InputEvents::parse(&to_bytes(&out_of_range.to_json())).is_err());
+        let mut click_with_end = events.clone();
+        click_with_end.events[0].kind = "click".into();
+        assert!(InputEvents::parse(&to_bytes(&click_with_end.to_json())).is_err());
     }
 }

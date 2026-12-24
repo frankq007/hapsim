@@ -71,6 +71,7 @@ evidence-dir-invalid	emulator	2	DESIGN 19: evidence directory unsafe or outside 
 record-out-exists	o5-record	2	DESIGN 19 P7-A: output directory already exists
 record-unstable	o5-record	1	DESIGN 19 P7-A: UITree did not converge inside the stable window
 record-selfcheck-failed	o5-record	1	DESIGN 19 P7-A: post-record host replay self-check failed
+record-expect-failed	o5-record	1	DESIGN 19 P7-B: a recorded step missed its canonical/page expectation
 record-frame-too-large	o5-record	2	DESIGN 19 P7-A: frame cannot fit the D1 caps
 record-app-not-allowed	o5-record	2	DESIGN 19 P7-A: bundle is outside the recording whitelist
 manifest-missing	o5-replay	2	DESIGN 19 P7-A: manifest or fixture dir unreadable

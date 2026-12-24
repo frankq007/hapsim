@@ -6,8 +6,12 @@
 //! self-checked by running the host replay over the freshly written fixture
 //! before it is reported as done.
 //!
-//! The built-in step script is fixed (DESIGN §P7-A §8): `01-home-initial` ->
-//! click `p6_home_tap` -> `02-home-tap`, and the app whitelist is
+//! The built-in step scripts are fixed (DESIGN §P7-A §8 / §P7-B §1): the
+//! default chain is `01-home-initial` -> click `p6_item_0` -> `02-detail` ->
+//! back -> `03-home-back` -> click `p6_home_settings` -> `04-settings` ->
+//! click `p6_settings_toggle` -> `05-settings-toggle` -> swipe the settings
+//! list -> `06-settings-scrolled`; `short` keeps the P7-A two-frame script and
+//! `none` records a single frame.  The app whitelist is
 //! `com.hapsim.p6complex`.
 
 use std::collections::BTreeMap;
@@ -25,7 +29,8 @@ use hapsim_o5::manifest::{
 };
 use hapsim_o5::png::{decode_guest_png, encode_d1_png, Frame};
 use hapsim_o5::{
-    O5Error, RECORD_APP_NOT_ALLOWED, RECORD_OUT_EXISTS, RECORD_SELFCHECK_FAILED, RECORD_UNSTABLE,
+    O5Error, RECORD_APP_NOT_ALLOWED, RECORD_EXPECT_FAILED, RECORD_OUT_EXISTS,
+    RECORD_SELFCHECK_FAILED, RECORD_UNSTABLE,
 };
 use hapsim_profile::json::{self, Json};
 
@@ -35,9 +40,16 @@ use crate::emulator::{
 };
 
 const ALLOWED_BUNDLE: &str = "com.hapsim.p6complex";
-const DEFAULT_TAP_ID: &str = "p6_home_tap";
-const SCRIPT_ID: &str = "builtin:complex-two-step-v1";
-const SCRIPT_BODY: &str = "capture:01-home-initial;click:p6_home_tap;capture:02-home-tap";
+const SHORT_SCRIPT_ID: &str = "builtin:complex-two-step-v1";
+const SHORT_SCRIPT_BODY: &str =
+    "capture:01-home-initial;click:p6_home_tap;capture:02-home-tap";
+const CHAIN_SCRIPT_ID: &str = "builtin:complex-chain-v1";
+const CHAIN_SCRIPT_BODY: &str = "capture:01-home-initial;click:p6_item_0;capture:02-detail;\
+key:Back;capture:03-home-back;click:p6_home_settings;capture:04-settings;\
+click:p6_settings_toggle;capture:05-settings-toggle;swipe:p6_settings_rows;\
+capture:06-settings-scrolled";
+const NONE_SCRIPT_ID: &str = "builtin:complex-capture-only-v1";
+const NONE_SCRIPT_BODY: &str = "capture:01-initial";
 /// Fixed guest paths (never user text).
 const GUEST_PNG: &str = "/data/local/tmp/hapsim-o5.png";
 const GUEST_TREE: &str = "/data/local/tmp/hapsim-o5.json";
@@ -47,12 +59,15 @@ const STATUS_BAR_H: i64 = 136;
 const STABLE_WINDOW_MS: u64 = 5_000;
 const POLL_MS: u64 = 250;
 const CLICK_SETTLE_MS: u64 = 2_000;
+const SWIPE_SETTLE_MS: u64 = 3_000;
 const O_NOFOLLOW: i32 = 0o400000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordSteps {
-    /// `01-home-initial` -> tap -> `02-home-tap`.
+    /// The P7-B chain: home -> detail -> back -> settings -> toggle -> scroll.
     Default,
+    /// The P7-A two-frame script: `01-home-initial` -> tap -> `02-home-tap`.
+    Short,
     /// One capture only (`01-initial`), no injected input.
     None,
 }
@@ -81,9 +96,151 @@ pub struct RecordResult {
     pub exit: u8,
 }
 
+/// Record-time expectation for one captured step.  These are assertions made
+/// against the live UITree; they are not stored in the manifest.
+struct Expect {
+    /// Exact canonical lines (`id|type|text`) that must be present.
+    lines: &'static [&'static str],
+    /// The typed root's `pagePath` must equal this value.
+    page_path: Option<&'static str>,
+    /// The canonical text must differ from the previous capture.
+    changed: bool,
+}
+
+const fn expect(lines: &'static [&'static str], page_path: Option<&'static str>) -> Expect {
+    Expect {
+        lines,
+        page_path,
+        changed: false,
+    }
+}
+
+const HOME_INITIAL: Expect = expect(
+    &[
+        "p6_home_title|Text|P6 COMPLEX HOME",
+        "p6_home_count|Text|P6-COUNT: 0",
+        "p6_item_0|Button|OPEN alpha",
+    ],
+    Some("pages/Index"),
+);
+const DETAIL: Expect = expect(
+    &[
+        "p6_detail_title|Text|P6 DETAIL",
+        "p6_detail_item|Text|P6-DETAIL-ITEM: alpha",
+        "p6_detail_field|Text|P6-DETAIL-FIELD: region=east",
+    ],
+    Some("pages/Detail"),
+);
+/// Back from Detail: the app returns to Index and the counter is untouched
+/// (this chain never taps `p6_home_tap`).
+const HOME_BACK: Expect = expect(
+    &[
+        "p6_home_title|Text|P6 COMPLEX HOME",
+        "p6_home_count|Text|P6-COUNT: 0",
+        "p6_home_settings|Button|SETTINGS",
+    ],
+    Some("pages/Index"),
+);
+const SETTINGS: Expect = expect(
+    &[
+        "p6_settings_title|Text|P6 SETTINGS",
+        "p6_settings_state|Text|P6-SETTINGS-STATE: off",
+    ],
+    Some("pages/Settings"),
+);
+const SETTINGS_TOGGLE: Expect = expect(
+    &["p6_settings_state|Text|P6-SETTINGS-STATE: on"],
+    Some("pages/Settings"),
+);
+const SETTINGS_SCROLLED: Expect = Expect {
+    lines: &[
+        "p6_settings_state|Text|P6-SETTINGS-STATE: on",
+        "p6_settings_tail|Text|P6-SETTINGS-TAIL",
+    ],
+    page_path: Some("pages/Settings"),
+    changed: true,
+};
+const NO_EXPECT: Expect = expect(&[], None);
+
 enum PlanStep {
-    Capture(&'static str),
+    Capture {
+        id: &'static str,
+        expect: &'static Expect,
+    },
     Click(&'static str),
+    /// A named key event (only `Back` today), sent with `uitest uiInput keyEvent`.
+    Key(&'static str),
+    /// A vertical swipe inside a node, from 95% to 5% of its height.
+    Swipe {
+        id: &'static str,
+        /// uitest uiInput swipe's velocity (200..=40000).
+        velocity: u64,
+    },
+}
+
+fn plan_for(steps: RecordSteps) -> &'static [PlanStep] {
+    const CHAIN: &[PlanStep] = &[
+        PlanStep::Capture {
+            id: "01-home-initial",
+            expect: &HOME_INITIAL,
+        },
+        PlanStep::Click("p6_item_0"),
+        PlanStep::Capture {
+            id: "02-detail",
+            expect: &DETAIL,
+        },
+        PlanStep::Key("Back"),
+        PlanStep::Capture {
+            id: "03-home-back",
+            expect: &HOME_BACK,
+        },
+        PlanStep::Click("p6_home_settings"),
+        PlanStep::Capture {
+            id: "04-settings",
+            expect: &SETTINGS,
+        },
+        PlanStep::Click("p6_settings_toggle"),
+        PlanStep::Capture {
+            id: "05-settings-toggle",
+            expect: &SETTINGS_TOGGLE,
+        },
+        PlanStep::Swipe {
+            id: "p6_settings_rows",
+            velocity: 20_000,
+        },
+        PlanStep::Capture {
+            id: "06-settings-scrolled",
+            expect: &SETTINGS_SCROLLED,
+        },
+    ];
+    const SHORT: &[PlanStep] = &[
+        PlanStep::Capture {
+            id: "01-home-initial",
+            expect: &HOME_INITIAL,
+        },
+        PlanStep::Click("p6_home_tap"),
+        PlanStep::Capture {
+            id: "02-home-tap",
+            expect: &NO_EXPECT,
+        },
+    ];
+    const NONE: &[PlanStep] = &[PlanStep::Capture {
+        id: "01-initial",
+        expect: &NO_EXPECT,
+    }];
+    match steps {
+        RecordSteps::Default => CHAIN,
+        RecordSteps::Short => SHORT,
+        RecordSteps::None => NONE,
+    }
+}
+
+fn script_for(steps: RecordSteps) -> (&'static str, &'static str) {
+    match steps {
+        RecordSteps::Default => (CHAIN_SCRIPT_ID, CHAIN_SCRIPT_BODY),
+        RecordSteps::Short => (SHORT_SCRIPT_ID, SHORT_SCRIPT_BODY),
+        RecordSteps::None => (NONE_SCRIPT_ID, NONE_SCRIPT_BODY),
+    }
 }
 
 struct Session {
@@ -97,6 +254,8 @@ struct Session {
 
 struct Captured {
     step: Step,
+    tree: Json,
+    canon: String,
     raw_tree_bytes: Vec<u8>,
     log_bytes: Vec<u8>,
     full_png: Vec<u8>,
@@ -179,14 +338,8 @@ fn record_inner(
             ),
         ));
     }
-    let plan: &[PlanStep] = match request.steps {
-        RecordSteps::Default => &[
-            PlanStep::Capture("01-home-initial"),
-            PlanStep::Click(DEFAULT_TAP_ID),
-            PlanStep::Capture("02-home-tap"),
-        ],
-        RecordSteps::None => &[PlanStep::Capture("01-initial")],
-    };
+    let plan = plan_for(request.steps);
+    let (script_id, script_body) = script_for(request.steps);
 
     // A new output directory, atomically created.  A partial run removes
     // exactly this directory; nothing else is ever deleted.
@@ -313,10 +466,18 @@ fn record_inner(
 
     for plan_step in plan {
         match plan_step {
-            PlanStep::Capture(id) => {
+            PlanStep::Capture { id, expect } => {
                 step_seq += 1;
                 let captured =
                     capture_step(&mut session, request, step_seq, id, &mut device_size)?;
+                let previous_canon = last_captured.as_ref().map(|(_, sha)| sha.as_str());
+                check_expectations(
+                    id,
+                    expect,
+                    &captured.tree,
+                    &captured.canon,
+                    previous_canon,
+                )?;
                 if first_provenance.is_none() {
                     first_provenance = Some((
                         captured.full_png.clone(),
@@ -344,18 +505,7 @@ fn record_inner(
                 let (raw, tree, _canon, _polls) =
                     dump_stable_tree(&mut session, request)?;
                 let _ = raw;
-                let node = find_node(&tree, node_id).ok_or_else(|| {
-                    collect_failed(format!("UITree has no node '{node_id}' to click"))
-                })?;
-                let bounds = node
-                    .get("attributes")
-                    .and_then(|a| a.get("bounds"))
-                    .and_then(Json::as_str)
-                    .and_then(parse_bounds)
-                    .ok_or_else(|| {
-                        collect_failed(format!("node '{node_id}' has no bounds"))
-                    })?;
-                let (x, y) = ((bounds.0 + bounds.2) / 2, (bounds.1 + bounds.3) / 2);
+                let (x, y) = node_center(&tree, node_id, "click")?;
                 let out = hdc_shell(
                     &session.hdc,
                     &session.device,
@@ -375,7 +525,10 @@ fn record_inner(
                     id: Some(node_id.to_string()),
                     x,
                     y,
+                    x2: None,
+                    y2: None,
                     duration_ms: 0,
+                    velocity: None,
                     step_id: current_id,
                     canon_sha256: canon_sha,
                 });
@@ -390,14 +543,113 @@ fn record_inner(
                         hapsim_o5::sanitize_event_value(node_id)
                     ),
                 );
-                let settle_ms = std::env::var("HAPSIM_O5_CLICK_SETTLE_MS")
-                    .ok()
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .unwrap_or(CLICK_SETTLE_MS);
-                let settle_ms = request
-                    .timeout_ms
-                    .map_or(settle_ms, |limit| settle_ms.min(limit));
-                sleep_ms(settle_ms);
+                sleep_ms(input_settle_ms(request, CLICK_SETTLE_MS));
+            }
+            PlanStep::Key(key) => {
+                let (current_id, canon_sha) = last_captured
+                    .clone()
+                    .ok_or_else(|| invalid("config", "key step before any captured step"))?;
+                let out = hdc_shell(
+                    &session.hdc,
+                    &session.device,
+                    &format!("uitest uiInput keyEvent {key}"),
+                    session.timeout,
+                );
+                if out.spawn_error.is_some() {
+                    return Err(invalid("hdc-missing", "cannot execute hdc"));
+                }
+                if out.timed_out || !out.ok {
+                    return Err(collect_failed(format!(
+                        "uitest uiInput keyEvent rc={}",
+                        out.exit_label()
+                    )));
+                }
+                event_seq += 1;
+                input_events.push(Event {
+                    seq: event_seq,
+                    kind: "key".into(),
+                    id: Some(key.to_string()),
+                    x: 0,
+                    y: 0,
+                    x2: None,
+                    y2: None,
+                    duration_ms: 0,
+                    velocity: None,
+                    step_id: current_id,
+                    canon_sha256: canon_sha,
+                });
+                if let Some(step) = steps.last_mut() {
+                    step.inputs.push(event_seq);
+                }
+                event_timings.push((event_seq, start.elapsed().as_millis() as u64));
+                event(
+                    &mut session,
+                    format!(
+                        "HAPSIM-RECORD-INPUT seq={event_seq} kind=key id={} duration_ms=0",
+                        hapsim_o5::sanitize_event_value(key)
+                    ),
+                );
+                sleep_ms(input_settle_ms(request, CLICK_SETTLE_MS));
+            }
+            PlanStep::Swipe { id, velocity } => {
+                let (current_id, canon_sha) = last_captured
+                    .clone()
+                    .ok_or_else(|| invalid("config", "swipe step before any captured step"))?;
+                let (raw, tree, _canon, _polls) =
+                    dump_stable_tree(&mut session, request)?;
+                let _ = raw;
+                let (x0, y0, x1, y1) = node_bounds(&tree, id, "swipe")?;
+                // Vertical swipe inside the node, bottom-to-top: from 95% to
+                // 5% of its height, at the horizontal centre.  A high
+                // uitest velocity (20000) flings the list into its scroll
+                // clamp, so the final offset -- and therefore the frame -- is
+                // identical across recordings; a low velocity leaves a
+                // mid-list offset that varies by tens of pixels.  Never a
+                // hard-coded pixel.
+                let cx = (x0 + x1) / 2;
+                let from_y = y0 + (y1 - y0) * 19 / 20;
+                let to_y = y0 + (y1 - y0) / 20;
+                let out = hdc_shell(
+                    &session.hdc,
+                    &session.device,
+                    &format!("uitest uiInput swipe {cx} {from_y} {cx} {to_y} {velocity}"),
+                    session.timeout,
+                );
+                if out.spawn_error.is_some() {
+                    return Err(invalid("hdc-missing", "cannot execute hdc"));
+                }
+                if out.timed_out || !out.ok {
+                    return Err(collect_failed(format!(
+                        "uitest uiInput swipe rc={}",
+                        out.exit_label()
+                    )));
+                }
+                event_seq += 1;
+                input_events.push(Event {
+                    seq: event_seq,
+                    kind: "swipe".into(),
+                    id: Some(id.to_string()),
+                    x: cx,
+                    y: from_y,
+                    x2: Some(cx),
+                    y2: Some(to_y),
+                    duration_ms: 0,
+                    velocity: Some(*velocity),
+                    step_id: current_id,
+                    canon_sha256: canon_sha,
+                });
+                if let Some(step) = steps.last_mut() {
+                    step.inputs.push(event_seq);
+                }
+                event_timings.push((event_seq, start.elapsed().as_millis() as u64));
+                event(
+                    &mut session,
+                    format!(
+                        "HAPSIM-RECORD-INPUT seq={event_seq} kind=swipe id={} x={cx} y={from_y} x2={cx} y2={to_y} velocity={velocity}",
+                        hapsim_o5::sanitize_event_value(id)
+                    ),
+                );
+                sleep_ms(input_settle_ms(request, SWIPE_SETTLE_MS));
             }
         }
     }
@@ -428,8 +680,8 @@ fn record_inner(
         hap_sha256: hap_sha256.clone(),
         hap_size: hap_bytes.len() as u64,
         environment,
-        record_script_path: SCRIPT_ID.into(),
-        record_script_sha256: sha256_hex(SCRIPT_BODY.as_bytes()),
+        record_script_path: script_id.into(),
+        record_script_sha256: sha256_hex(script_body.as_bytes()),
         device_size: [width as i64, height as i64],
         mask_rects,
         final_canon_sha256,
@@ -516,6 +768,99 @@ fn sleep_ms(ms: u64) {
     while Instant::now() < deadline {
         std::thread::sleep((deadline - Instant::now()).min(Duration::from_millis(100)));
     }
+}
+
+/// `HAPSIM_O5_CLICK_SETTLE_MS` overrides the per-input settle time (tests use
+/// it to shorten runs); `--timeout` can only lower it.
+fn input_settle_ms(request: &RecordRequest, default_ms: u64) -> u64 {
+    let settle_ms = std::env::var("HAPSIM_O5_CLICK_SETTLE_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(default_ms);
+    request
+        .timeout_ms
+        .map_or(settle_ms, |limit| settle_ms.min(limit))
+}
+
+/// Bounds of a named node, or a collect failure naming the action.
+fn node_bounds(tree: &Json, node_id: &str, action: &str) -> Result<(i64, i64, i64, i64), O5Error> {
+    let node = find_node(tree, node_id).ok_or_else(|| {
+        collect_failed(format!("UITree has no node '{node_id}' to {action}"))
+    })?;
+    node.get("attributes")
+        .and_then(|a| a.get("bounds"))
+        .and_then(Json::as_str)
+        .and_then(parse_bounds)
+        .ok_or_else(|| collect_failed(format!("node '{node_id}' has no bounds")))
+}
+
+fn node_center(tree: &Json, node_id: &str, action: &str) -> Result<(i64, i64), O5Error> {
+    let (x0, y0, x1, y1) = node_bounds(tree, node_id, action)?;
+    Ok(((x0 + x1) / 2, (y0 + y1) / 2))
+}
+
+/// The typed root's `pagePath` (empty when the dump has none).
+fn page_path(tree: &Json) -> Option<&str> {
+    fn walk<'a>(node: &'a Json, out: &mut Option<&'a str>) {
+        if out.is_some() {
+            return;
+        }
+        if let Some(attrs) = node.get("attributes") {
+            if attrs.get("type").and_then(Json::as_str) == Some("root") {
+                if let Some(path) = attrs.get("pagePath").and_then(Json::as_str) {
+                    *out = Some(path);
+                    return;
+                }
+            }
+        }
+        if let Some(Json::Arr(children)) = node.get("children") {
+            for child in children {
+                walk(child, out);
+            }
+        }
+    }
+    let mut out = None;
+    walk(tree, &mut out);
+    out
+}
+
+/// Fail-closed record-time assertions over the captured tree.  A mismatch is
+/// `record-expect-failed` (exit 1): the device was collected successfully but
+/// the recording does not show the state the fixed script promises.
+fn check_expectations(
+    id: &str,
+    expect: &Expect,
+    tree: &Json,
+    canon: &str,
+    previous_canon_sha: Option<&str>,
+) -> Result<(), O5Error> {
+    let mut problems = Vec::new();
+    for line in expect.lines {
+        if !canon.lines().any(|have| have == *line) {
+            problems.push(format!("canonical line missing: {line}"));
+        }
+    }
+    if let Some(want) = expect.page_path {
+        match page_path(tree) {
+            Some(have) if have == want => {}
+            Some(have) => problems.push(format!("pagePath {have:?} != {want:?}")),
+            None => problems.push(format!("pagePath missing (want {want:?})")),
+        }
+    }
+    if expect.changed {
+        let current = sha256_hex(canon.as_bytes());
+        if previous_canon_sha == Some(current.as_str()) {
+            problems.push("canonical text is unchanged from the previous capture".to_string());
+        }
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(O5Error::new(
+        RECORD_EXPECT_FAILED,
+        format!("step {id}: {}", problems.join("; ")),
+        1,
+    ))
 }
 
 fn make_work_dir() -> Result<PathBuf, O5Error> {
@@ -728,6 +1073,8 @@ fn capture_step(
     );
     Ok(Captured {
         step,
+        tree,
+        canon,
         raw_tree_bytes: raw,
         log_bytes,
         full_png: shot,

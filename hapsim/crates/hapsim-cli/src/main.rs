@@ -304,7 +304,12 @@ RECORD OPTIONS (real emulator; O5)
   --emulator-dir DIR    emulator install root for hdc discovery
   --hilog-tag TAG       hilog tag collected per step (default HAPSIM_O4)
   --profile NAME|FILE   recorded profile identity (default phone)
-  --steps default|none  fixed built-in step script (default for com.hapsim.p6complex)
+  --steps default|short|none
+                        fixed built-in step script.  default is the P7-B chain
+                        (home/detail/back/settings/toggle/scroll); short is the
+                        P7-A two-frame script; none captures one frame
+  --ability NAME        override the HAP's entry ability used for the launch
+                        (default: the HAP's mainElement ability)
   --timeout SEC         per device-command timeout (a timeout is classified as
                         exit 1 or 2; record/replay never use 124 or exit 3)
 
@@ -872,6 +877,7 @@ fn record_cmd(args: &[String]) -> Result<u8> {
     let mut profile = "phone".to_string();
     let mut timeout_ms: Option<u64> = None;
     let mut steps = RecordSteps::Default;
+    let mut ability_override: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].clone();
@@ -908,14 +914,18 @@ fn record_cmd(args: &[String]) -> Result<u8> {
                 let value = take_value(args, &mut i, "--steps", inline)?;
                 steps = match value.as_str() {
                     "default" => RecordSteps::Default,
+                    "short" => RecordSteps::Short,
                     "none" => RecordSteps::None,
                     other => {
                         return Err(Error::usage(format!(
-                            "record: --steps '{other}' is not supported yet \
-                             (only 'default' or 'none' in P7-A)"
+                            "record: --steps '{other}' is not supported \
+                             (only 'default', 'short' or 'none')"
                         )))
                     }
                 };
+            }
+            "--ability" => {
+                ability_override = Some(take_value(args, &mut i, "--ability", inline)?)
             }
             "--json" => {}
             other if other.starts_with('-') => {
@@ -991,9 +1001,12 @@ fn record_cmd(args: &[String]) -> Result<u8> {
         }
         None => entry_bundle,
     };
-    let ability = preflights[entry].ability.clone().ok_or_else(|| {
-        Error::usage("record: the HAP has no entry ability; P7-A has no --ability flag")
-    })?;
+    let ability = match ability_override {
+        Some(value) => value,
+        None => preflights[entry].ability.clone().ok_or_else(|| {
+            Error::usage("record: the HAP has no entry ability; pass --ability NAME")
+        })?,
+    };
     let module = preflights[entry].module_name.clone();
     for (name, value) in [
         ("bundle", bundle.as_str()),
