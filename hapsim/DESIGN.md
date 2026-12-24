@@ -2628,6 +2628,7 @@ hdc/data root 之前）、
 `hap-module-dependency`（`module.dependencies` 非空：单 HAP 路径拒绝需要
 外部 HSP 的包；`--via-emulator` 多包列表由设备裁决）、`hap-shared-module`
 （`module.type=shared`：HSP 不是可安装的 HAP，单 HAP 路径拒绝）。
+以上 `hap-*` 拒绝全部 exit 2。
 
 安装拒绝（`install-*`，P4-B 第 1 轮）：文本为
 `hapsim: install <path>: <detail> (reason=<token>)`，`--json` 的 `error`
@@ -4154,6 +4155,19 @@ engine 字段。
 | exit | 0 成功；1 设备/安装/启动/采集失败；2 配置/环境（非法组合、包角色/bundle 错误、hdc 缺失、evidence 目录非法） |
 | `appStarted` | 只有“启动成功且采证成功”才为 true；安装/启动/采集失败恒 false |
 
+逐 token 退出码（`run --via-emulator`；O5 record 的差异见下方 O5 表）：
+
+| reason | exit |
+|---|---|
+| `hdc-missing` | 2 |
+| `emulator-not-running` | 1 |
+| `device-ambiguous` | 1 |
+| `install-failed` | 1 |
+| `launch-failed` | 1 |
+| `collect-failed` | 1 |
+| `evidence-dir-invalid` | 2 |
+| `config` | 2 |
+
 **重复 `--hap`（P6-2C，窄口径 HSP）**
 
 - **只在 `--via-emulator` 下允许**；列表就是安装顺序，**不重排、不解析
@@ -4311,27 +4325,35 @@ HAPSIM-REPLAY-FAIL reason=<token> detail=<sanitized>
 日志切片超过行数上限时截断，并在日志文件内追加
 `HAPSIM-RECORD-LOG-TRUNCATED` 标记（`HAPSIM-RECORD-LOG` 的 `truncated=1`）。
 
-| 侧 | reason | 含义 |
-|---|---|---|
-| record | `hdc-missing` / `emulator-not-running` / `device-ambiguous` / `install-failed` / `launch-failed` / `collect-failed` / `evidence-dir-invalid` / `config` | 沿用 §19 |
-| record | `record-out-exists` | 输出目录已存在（不覆盖） |
-| record | `record-unstable` | 稳定窗口内 UITree 不收敛 |
-| record | `record-selfcheck-failed` | 录制后主机回放自检失败（record 不跑第二遍；两遍录制一致性由仓库外 `repro.sh` 人工比较） |
-| record | `record-frame-too-large` | 帧无法压进 D1 上限 |
-| record | `record-app-not-allowed` | 不在允许录制的 app 白名单 |
-| replay | `manifest-missing` / `manifest-invalid` | 缺失 / JSON、schema 或上限失败 |
-| replay | `bundle-mismatch` | `--bundle` 与 manifest 不符 |
-| replay | `asset-missing` / `asset-extra` | 缺失 / 多出未被引用资产 |
-| replay | `asset-unsafe-path` | 绝对路径、`..`、符号链接、反斜杠、盘符、NUL |
-| replay | `asset-sha-mismatch` / `sha256sums-invalid` | `SHA256SUMS` 摘要不符（含 manifest 自身未覆盖）/ 清单非法 |
-| replay | `sha256sums-too-large` | `SHA256SUMS` 超 1 MiB/4096 行，或所列资产合计超聚合上限；读取前即拒 |
-| replay | `asset-too-large` | `SHA256SUMS` 列出的未声明资产超单资产上限；读取前即拒 |
-| replay | `frame-sha-mismatch` / `uitree-sha-mismatch` / `canon-mismatch` | 内容校验失败 |
-| replay | `frame-order` | 重复/跳号/乱序 |
-| replay | `frame-size-invalid` / `frame-decode-failed` | 尺寸超限 / PNG 解码失败或超声明 |
-| replay | `uitree-invalid` / `input-invalid` / `log-invalid` | 树/输入/日志格式或引用失败 |
-| replay | `final-state-mismatch` | 末步 canonical/帧 sha 与 `finalState` 不符 |
-| replay | `out-exists` / `write-failed` | 输出已存在（无 `--force`）/ 写失败 |
+| 侧 | reason | exit | 含义 |
+|---|---|---:|---|
+| record | `hdc-missing` | 2 | 沿用 §19（环境） |
+| record | `emulator-not-running` | 2 | 设备选择失败；record 归环境（`run` 路径为 1） |
+| record | `device-ambiguous` | 2 | 同上 |
+| record | `install-failed` | 1 | 沿用 §19（设备） |
+| record | `launch-failed` | 1 | 同上 |
+| record | `collect-failed` | 1 | 同上 |
+| record | `evidence-dir-invalid` | 2 | 环境；record 自身不建证据目录，沿用 §19 词表 |
+| record | `config` | 2 | 环境 |
+| record | `record-out-exists` | 2 | 输出目录已存在（不覆盖） |
+| record | `record-unstable` | 1 | 稳定窗口内 UITree 不收敛 |
+| record | `record-selfcheck-failed` | 1 | 录制后主机回放自检失败（record 不跑第二遍；两遍录制一致性由仓库外 `repro.sh` 人工比较） |
+| record | `record-frame-too-large` | 2 | 帧无法压进 D1 上限 |
+| record | `record-app-not-allowed` | 2 | 不在允许录制的 app 白名单 |
+| replay | `manifest-missing` / `manifest-invalid` | 2 | 缺失 / JSON、schema 或上限失败 |
+| replay | `bundle-mismatch` | 2 | `--bundle` 与 manifest 不符 |
+| replay | `asset-missing` / `asset-extra` | 2 | 缺失 / 多出未被引用资产 |
+| replay | `asset-unsafe-path` | 2 | 绝对路径、`..`、符号链接、反斜杠、盘符、NUL |
+| replay | `asset-sha-mismatch` | 1 | `SHA256SUMS` 摘要不符（含 manifest 自身未覆盖） |
+| replay | `sha256sums-invalid` | 2 | 清单非法 |
+| replay | `sha256sums-too-large` | 2 | `SHA256SUMS` 超 1 MiB/4096 行，或所列资产合计超聚合上限；读取前即拒 |
+| replay | `asset-too-large` | 2 | `SHA256SUMS` 列出的未声明资产超单资产上限；读取前即拒 |
+| replay | `frame-sha-mismatch` / `uitree-sha-mismatch` / `canon-mismatch` | 1 | 内容校验失败 |
+| replay | `frame-order` | 2 | 重复/跳号/乱序 |
+| replay | `frame-size-invalid` / `frame-decode-failed` | 2 | 尺寸超限 / PNG 解码失败或超声明 |
+| replay | `uitree-invalid` / `input-invalid` / `log-invalid` | 2 | 树/输入/日志格式或引用失败 |
+| replay | `final-state-mismatch` | 1 | 末步 canonical/帧 sha 与 `finalState` 不符 |
+| replay | `out-exists` / `write-failed` | 2 | 输出已存在（无 `--force`）/ 写失败 |
 
 退出码：0 成功；1 内容校验/一致性失败（sha 或终态不一致，含录制后回放
 自检失败）；2 用法与不可信输入/配置/环境（坏 manifest、schema/上限、

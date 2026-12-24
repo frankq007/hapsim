@@ -1,0 +1,99 @@
+# reason-exits: machine-readable token -> allowed exit codes (DESIGN 7.13/19 + P7-A)
+# schema: token<TAB>families/side<TAB>allowed-exit-codes<TAB>note
+# allowed-exit-codes: comma-separated codes, or n/a for a diagnostic reason with no exit of its own
+abc-missing	engine	2	DESIGN 7.13: classpath abc missing/unreadable
+abc-invalid	engine	2	DESIGN 7.13: classpath abc is not panda abc
+arkui-page-missing	engine	2	DESIGN 7.13 P5-D0: page abc missing
+arkui-page-invalid	engine	2	DESIGN 7.13 P5-D0: page manifest/config invalid
+arkui-page-entry-missing	engine	2	DESIGN 7.13 P5-D0: entry not in build-time export manifest
+arkui-page-failed	engine	2	DESIGN 7.13 P5-D0: page execution or sink call failed
+bootstrap-entry-missing	engine	2	DESIGN 7.13: main module/export missing or not a function
+bootstrap-failed	engine	1	DESIGN 7.13: uncaught exception during main(args)
+bootstrap-unverified	engine	0	DESIGN 7.13: bootstrap ran but HasPendingException is unavailable
+conf-line-too-long	engine	2	DESIGN 7.13 P6-F: launcher.conf line > 64 KiB
+conf-too-large	engine	2	DESIGN 7.13 P6-F: launcher.conf > 1 MiB
+conf-too-many-keys	engine	2	DESIGN 7.13 P6-F: launcher.conf > 1024 entries
+config-error	engine	2	DESIGN 7.13: conf parse/key/variable/instance errors
+data-root-not-dedicated	engine	2	DESIGN 7.13 / 18.1 item 14: CLI rejects a shared data root
+engine-not-regular	engine	2	DESIGN 7.13 / 18.1 item 17: engine target is a symlink or not a regular file
+etsstdlib-unloadable	engine	2	DESIGN 7.13 P5-D: etsstdlib abc is static 1.2, rejected by 1.1
+frame-sink-open-failed	engine	2	DESIGN 7.13 P5-D1: frame file open/write failure
+frame-size-invalid	engine/o5-replay	2	DESIGN 7.13 P5-D1 and P7-A: frame size out of range on both paths
+fresh-partial	engine	2	DESIGN 7.13 / 18.1 item 15: --fresh left subtrees behind
+instance-locked	engine	2	DESIGN 7.13: instance .lock flock held
+internal-error	engine	2	DESIGN 7.13: OOM/fs/opendir/lock internal failure
+jsvm-create	engine	3	DESIGN 7.13: CreateJSVM returned null (exit 3 subcode)
+ok	engine	0	DESIGN 7.13: bootstrap verified success (internal token)
+param-line-too-long	engine	2	DESIGN 7.13 P6-F: param line > 64 KiB
+param-too-large	engine	2	DESIGN 7.13 P6-F: param file > 1 MiB
+param-too-many-lines	engine	2	DESIGN 7.13 P6-F: param file > 4096 lines
+png-encode-failed	engine	2	DESIGN 7.13 P5-D1: encoded PNG exceeds 2 MiB or OOM
+raster-failed	engine	2	DESIGN 7.13 P5-D1: page draw string unusable
+runtime-lib	engine	2	DESIGN 7.13: dlopen(ark_lib) failed
+runtime-stub	engine	2	DESIGN 7.13: host build without a runtime
+socket-error	engine	2	DESIGN 7.13: control.sock path/unlink/socket/bind failure
+surface-unavailable	engine	2	DESIGN 7.13 P5-D2: no D1 sink handle for the WM facade
+symbols	engine	3	DESIGN 7.13: required JSNApi symbol missing
+usage-error	engine	2	DESIGN 7.13: engine argv usage error
+wm-create-failed	engine	2	DESIGN 7.13 P5-D2: WM facade/window creation failed
+wm-destroy-failed	engine	2	DESIGN 7.13 P5-D2: Window::Destroy cleanup failed
+wm-show-failed	engine	2	DESIGN 7.13 P5-D2: D1 sink failure inside Window::Show
+wm-without-frame	engine	2	DESIGN 7.13 P5-D2: wm_on without frame_out
+world-writable-file	engine	2	DESIGN 7.13 / 18.1 item 17: fallback engine target is group/other writable
+hap-bundle-mismatch	hap	2	DESIGN 7.13 hap token list: positional bundle differs from the HAP
+hap-entry-missing	hap	2	DESIGN 7.13 hap token list: neither module.json nor config.json
+hap-entry-too-large	hap	2	DESIGN 7.13 hap token list: ZIP/resource limit exceeded
+hap-json-invalid	hap	2	DESIGN 7.13 hap token list: metadata is not valid JSON/UTF-8
+hap-metadata-invalid	hap	2	DESIGN 7.13 hap token list: hap_meta whitelist rejection
+hap-metadata-mismatch	hap	2	DESIGN 7.13 hap token list: module.json/config.json bundleName differ
+hap-missing	hap	2	DESIGN 7.13 hap token list: missing/unreadable/not a regular file
+hap-module-dependency	hap	2	DESIGN 7.13 hap token list: module.dependencies is non-empty
+hap-not-zip	hap	2	DESIGN 7.13 hap token list: no EOCD record
+hap-package-role	hap	2	DESIGN 7.13/19: --via-emulator package roles invalid
+hap-shared-module	hap	2	DESIGN 7.13 hap token list: module.type=shared (HSP)
+hap-zip-comment	hap	2	DESIGN 7.13 hap token list: non-empty EOCD archive comment
+hap-zip-invalid	hap	2	DESIGN 7.13 hap token list: malformed ZIP/CRC/duplicate entry
+hap-zip-unsafe	hap	2	DESIGN 7.13 hap token list: unsafe entry name/symlink
+hap-zip-unsupported	hap	2	DESIGN 7.13 hap token list: ZIP64/multi-disk/encrypted/unknown method
+install-atomic	install	2	DESIGN 7.13 install paragraph: atomic swap or rollback failed
+install-io	install	2	DESIGN 7.13 install paragraph: install tree create/write/chmod failed
+install-locked	install	2	DESIGN 7.13 install paragraph: instance lock held
+install-version-invalid	install	2	DESIGN 7.13 install paragraph: versionName unusable as one path component
+install-version-missing	install	2	DESIGN 7.13 install paragraph: no app.versionName
+config	emulator/o5-record	2	DESIGN 19: environment/config failure (emulator CONFIG and o5record invalid)
+hdc-missing	emulator/o5-record	2	DESIGN 19: hdc cannot be executed (environment, exit 2)
+emulator-not-running	emulator/o5-record	1,2	DESIGN 19 run path: no connected target = device failure (1); o5record config_failure maps it to 2
+device-ambiguous	emulator/o5-record	1,2	DESIGN 19 run path: wrong/ambiguous target = device failure (1); o5record config_failure maps it to 2
+install-failed	emulator/o5-record	1	DESIGN 19: hdc install did not report success (device failure)
+launch-failed	emulator/o5-record	1	DESIGN 19: aa start failed or never became ready (device failure)
+collect-failed	emulator/o5-record	1	DESIGN 19/P7-A: screenshot/UITree/hilog collection failed; always 1 (the old 2 path is gone)
+evidence-dir-invalid	emulator	2	DESIGN 19: evidence directory unsafe or outside the instance root
+record-out-exists	o5-record	2	DESIGN 19 P7-A: output directory already exists
+record-unstable	o5-record	1	DESIGN 19 P7-A: UITree did not converge inside the stable window
+record-selfcheck-failed	o5-record	1	DESIGN 19 P7-A: post-record host replay self-check failed
+record-frame-too-large	o5-record	2	DESIGN 19 P7-A: frame cannot fit the D1 caps
+record-app-not-allowed	o5-record	2	DESIGN 19 P7-A: bundle is outside the recording whitelist
+manifest-missing	o5-replay	2	DESIGN 19 P7-A: manifest or fixture dir unreadable
+manifest-invalid	o5-replay	2	DESIGN 19 P7-A: manifest JSON/schema/limits invalid
+bundle-mismatch	o5-replay	2	DESIGN 19 P7-A: --bundle does not match the manifest
+asset-missing	o5-replay	2	DESIGN 19 P7-A: referenced asset missing or unreadable
+asset-extra	o5-replay	2	DESIGN 19 P7-A: unreferenced asset present
+asset-unsafe-path	o5-replay	2	DESIGN 19 P7-A: absolute/.. /symlink/backslash/drive/NUL path
+asset-sha-mismatch	o5-replay	1	DESIGN 19 P7-A: SHA256SUMS digest mismatch (content consistency)
+sha256sums-invalid	o5-replay	2	DESIGN 19 P7-A: SHA256SUMS malformed/not UTF-8
+sha256sums-too-large	o5-replay	2	DESIGN 19 P7-A: SHA256SUMS or aggregate assets exceed the read limits
+asset-too-large	o5-replay	2	DESIGN 19 P7-A: undeclared asset exceeds the single-asset limit
+frame-sha-mismatch	o5-replay	1	DESIGN 19 P7-A: frame sha differs (content consistency)
+uitree-sha-mismatch	o5-replay	1	DESIGN 19 P7-A: raw UITree sha differs (content consistency)
+canon-mismatch	o5-replay	1	DESIGN 19 P7-A: canonical UITree differs (content consistency)
+final-state-mismatch	o5-replay	1	DESIGN 19 P7-A: last step does not match finalState
+frame-order	o5-replay	2	DESIGN 19 P7-A: duplicate/gap/out-of-order frame seq
+frame-decode-failed	o5-replay	2	DESIGN 19 P7-A: PNG decode failed or exceeds the declared size
+uitree-invalid	o5-replay	2	DESIGN 19 P7-A: UITree format invalid
+input-invalid	o5-replay	2	DESIGN 19 P7-A: input events/steps mismatch or invalid
+log-invalid	o5-replay	2	DESIGN 19 P7-A: log slice invalid
+out-exists	o5-replay	2	DESIGN 19 P7-A: output exists without --force
+write-failed	o5-replay	2	DESIGN 19 P7-A: output/temp dir write failed
+world-writable	dscore-warn	n/a	DESIGN 7.13 warn reason: profile/pack source refused; warning only, no exit of its own
+world-writable-ancestor	dscore-warn	n/a	DESIGN 7.13 warn reason: non-sticky writable ancestor; warning only, no exit of its own
+instance-unresolved	framesink-detail	n/a	DESIGN 7.13 D1 detail token (frame-sink-open-failed detail=), not a reason= value
