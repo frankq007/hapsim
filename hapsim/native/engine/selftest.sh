@@ -363,6 +363,30 @@ grep -qx 'status runtime=arkvm appStarted=false bootstrapOnly=true reason=ok' \
 grep -q 'HAPSIM-BOOTSTRAP-OK instance=selftest' "$run_stdout" \
     || fail "etsstdlib-ok run: bootstrap did not run after the stdlib"
 
+# Same switch with a path containing a space and "=": the event line must show
+# the sanitized display form (space/"=" -> "_"), so it is exactly one line with
+# one fixed `path=` field, never a forged field (e.g. appStarted=true) or a
+# second physical line.  This is the end-to-end counterpart of the shims'
+# sanitize_test (which drives hapsim_sanitize_event_path directly).
+ets_sp="$tmp/fake x appStarted=yes.abc"
+printf 'PANDA\000\000\000\001\000\000\000\030\000\000\000' >"$ets_sp"
+sed "/^classpath_abc/a etsstdlib_abc = $ets_sp" "$tmp/live-ok.conf" >"$tmp/ets-space.conf"
+HAPSIM_STUB_TRACE_FILE=$trace run_runtime etssp "$tmp/ets-space.conf" --bundle com.example --headless
+[ "$run_code" -eq 0 ] || fail "etsstdlib-space run: expected exit 0, got $run_code"
+grep -qx "HAPSIM-ETSSTDLIB-OK path=$tmp/fake_x_appStarted_yes.abc" "$run_stderr" \
+    || fail "etsstdlib-space run: path was not sanitized into one fixed-field line"
+# The raw conf value is echoed by launcher's `engine: etsstdlib_abc` diagnostic
+# (line-safe but space-preserving by design); only the machine-readable
+# HAPSIM- event line must never carry it raw.
+if grep -Eq '^HAPSIM-.*fake x appStarted=yes' "$run_stderr"; then
+    fail "etsstdlib-space run: raw space/\"=\" path leaked into a HAPSIM- event line"
+fi
+if grep -Eq '^HAPSIM-.*appStarted=true' "$run_stderr"; then
+    fail "etsstdlib-space run: path forged an appStarted field"
+fi
+[ "$(grep -c '^HAPSIM-ETSSTDLIB' "$run_stderr")" -eq 1 ] \
+    || fail "etsstdlib-space run: expected exactly one ETSSTDLIB line"
+
 # On, with the image's static 1.2 header (0x07000100): refused before
 # libpandafile runs, so the engine reports it instead of aborting.
 ets_12=$tmp/ets-1.2.abc

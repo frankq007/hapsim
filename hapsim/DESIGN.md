@@ -365,23 +365,24 @@ Step 2，入口见 Step 6）：
   先 `read_and_verify` + `preflight_bytes`；预检只对 `module.json`/
   `config.json` 做声明尺寸检查（`check_declared_metadata_size`，
   lib.rs:258-264 只走 `target.is_some()` 分支），不检查其它条目的声明
-  尺寸。因此名称/符号链接的 `extract_to` 重检查（lib.rs:388/389）在 CLI
+  尺寸。因此名称/符号链接的 `extract_to` 重检查（lib.rs:396/397）在 CLI
   安装路径上到不了（`hapsim tests/hap/symlink.hap` 在预检即
   `hap-zip-unsafe`），只能由直接构造 `HapPackage { path, data }` 的原生
-  单测看守；而 `copied != declared`（lib.rs:431）对非元数据条目是**唯一**
-  看守且 CLI 可达，由 P4-B 黑盒覆盖。每项的内层检查、外层看守与用例：
+  单测看守；而 `copied != declared`（lib.rs:439）对非元数据条目是**唯一**
+  看守且 CLI 可达，由 P4-B 黑盒覆盖。每项的内层检查、外层看守与用例
+  （下表行号以 `4f6845b` 之后（含本批）的 HEAD 为准）：
 
 | 层叠点 | 内层（函数/行） | 外层看守 | 现有用例 / 结论 |
 |---|---|---|---|
 | 结构上限（EOCD/条目数/4 MiB 遍历/ZIP64/多盘） | `read_and_verify` lib.rs:136 | 无更外层（CLI 入口） | p4 `big-cd-lie`/`under-cdsize`/`entry-count`（fixture `too-many-entries.hap`）；`eocd.rs` 单测 |
-| `take(declared+1)` 尺寸重查 | `read_text` lib.rs:555 | `check_declared_metadata_size` lib.rs:114（1 MiB） | 单测 `oversize_metadata_entry_is_too_large_before_inflating`；p4 `huge`/`bomb`（fixture `huge-entry.hap`/`zip-bomb.hap`）；p6d `lie_usize_*` |
+| `take(declared+1)` 尺寸重查 | `read_text` lib.rs:563 | `check_declared_metadata_size` lib.rs:114（1 MiB） | 单测 `oversize_metadata_entry_is_too_large_before_inflating`；p4 `huge`/`bomb`（fixture `huge-entry.hap`/`zip-bomb.hap`）；p6d `lie_usize_*` |
 | 64 MiB 总量（声明） | `preflight_bytes` lib.rs:242 | 无 | p4 `total`（fixture `total-too-large.hap`）；p6d `total_sum_lie` |
 | 64 MiB 总量（实际写出） | `extract_to` lib.rs:457 | 预检声明总量上限 lib.rs:242（拷贝长度必须等于声明，实际=声明） | **依赖 lib.rs:439（原 :431）的 `copied != declared` 唯一等式**：拷贝长度必须等于声明，故实际写出总量=声明总量；若该等式失效，本“按构造不可达”结论同时失效。构造需真写 64 MiB，未加用例（记录）。P6-H（4f6845b）只改 metadata 解析，未改 `extract_to`，该依赖仍成立 |
-| `enclosed_name()` 逃逸重查 | preflight lib.rs:224 / `extract_to` lib.rs:399 | `validate_name` lib.rs:613 先拒 `..`/绝对/盘符/反斜杠/NUL/空 | p4 `zip-slip`/`absolute`（fixture `absolute-path.hap`）/`empty-name`（detail 断言）；extract_to 侧按构造不可达（`validate_name` 判据覆盖同一输入） |
-| 名称/符号链接重检查 | `extract_to` lib.rs:388/389 | preflight lib.rs:223/231 | 新增单测 `package_extraction_rechecks_unsafe_names_without_preflight`、`package_extraction_rechecks_symlink_entries`；P4-B `symlink` 安装用例（两层文本相同，不能钉层；零残留） |
+| `enclosed_name()` 逃逸重查 | preflight lib.rs:224 / `extract_to` lib.rs:407 | `validate_name` lib.rs:621 先拒 `..`/绝对/盘符/反斜杠/NUL/空 | p4 `zip-slip`/`absolute`（fixture `absolute-path.hap`）/`empty-name`（detail 断言）；extract_to 侧按构造不可达（`validate_name` 判据覆盖同一输入） |
+| 名称/符号链接重检查 | `extract_to` lib.rs:396/397 | preflight lib.rs:223/231 | 新增单测 `package_extraction_rechecks_unsafe_names_without_preflight`、`package_extraction_rechecks_symlink_entries`；P4-B `symlink` 安装用例（两层文本相同，不能钉层；零残留） |
 | 复制长度 `copied != declared` | `extract_to` lib.rs:439（唯一看守） | 预检**不**检查非元数据条目的声明尺寸（lib.rs:258-264 仅 `module.json`/`config.json`） | 单测 `package_extraction_rejects_an_over_declared_size`；P4-B `installable-v1-size-lie`（exit 2、`hap-zip-invalid`、`produced 26 bytes but declares 27`、未激活版本、无 `.tmp-*`/`.old-*`）；CLI 可达。Err 时 dest 内容未定义（可能是已复制前缀），调用方必须丢弃；install 侧 `remove_dir_all` 丢弃临时树（`crates/hapsim-install/src/lib.rs:80/:95`） |
-| 0700/0600 与 umask | `create_private_parents` / `OpenOptions::mode` lib.rs:411、469 | 无（显式 mode + `set_permissions`） | 单测 `package_extracts_every_file_with_private_modes`；p4 P4-B 权限断言 |
-| 二次 `ZipArchive::new`（TOCTOU） | `extract_to` lib.rs:379 | 同一 `self.data` 内存字节，`open()` 只读盘一次 | 无 TOCTOU；代码审查 |
+| 0700/0600 与 umask | `create_private_parents` / `OpenOptions::mode` lib.rs:419、477 | 无（显式 mode + `set_permissions`） | 单测 `package_extracts_every_file_with_private_modes`；p4 P4-B 权限断言 |
+| 二次 `ZipArchive::new`（TOCTOU） | `extract_to` lib.rs:387 | 同一 `self.data` 内存字节，`open()` 只读盘一次 | 无 TOCTOU；代码审查 |
 
 **P6-E：engine conf/参数解析的确定性变异模糊（`tests/integration/p6e-fuzz.sh`
 + `p6e_fuzz.py`，owner 2026-12-24）**。把“手改 conf / 畸形参数”历史注入面
@@ -467,7 +468,7 @@ Step 2，入口见 Step 6）：
   `launcher.conf`；engine 上限检查的是**生成后的 conf 行**。端到端用例
   `limits.cli_generated_conf_line` 的溢出点不是 `--ps` 键行，而是一条
   want 注释行 `#   --{tag} {key} {value}`
-  （`crates/hapsim-launch/src/lib.rs:717-723`，13 字节前缀 +
+  （`crates/hapsim-launch/src/lib.rs:717-723`，产超长行为 :720；13 字节前缀 +
   `escape_value` 展开）：`#   --ps big ppp…` 共 65,549 B（该 conf 第 63
   行），超过 64 KiB。因此一个恰好 64 KiB 的 argv 加上前缀/转义后仍可能
   超限，被 engine 延迟拒绝为 `conf-line-too-long`（不是安全缺陷，是两道

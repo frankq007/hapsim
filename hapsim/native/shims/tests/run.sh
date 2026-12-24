@@ -38,9 +38,11 @@ mkdir -p "$fake"
 LD_LIBRARY_PATH="$fake" "$out/semantics_test"
 
 # The runtime shim's ETSSTDLIB path line goes through the shared event
-# sanitizer (native/engine/event_sanitize.c).  The shim itself needs the OHOS
-# runtime, so an ETSSTDLIB line cannot be exercised end to end here; drive the
-# helper directly and pin that space/"="/CR/LF cannot forge a field or a line.
+# sanitizer (native/engine/event_sanitize.c).  This host test drives that
+# helper directly (the standalone shim needs the OHOS runtime); the real
+# end-to-end ETSSTDLIB line is covered by native/engine/selftest.sh, which
+# compiles the actual runtime_shim.c into the host engine.  Pin here that
+# space/"="/CR/LF cannot forge a field or a line.
 "$cc" -std=c11 -O2 -Wall -Wextra -Werror \
     -I"$shims/../engine" \
     -o "$out/sanitize_test" "$shims/../engine/event_sanitize.c" \

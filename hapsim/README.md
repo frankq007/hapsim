@@ -918,8 +918,10 @@ fallback** 真正生效（launch 用它作基底再前置 shim）；调用方已
   篡改任一基线或对调本地末尾两个 virtual 都 exit 1）。宿主语义
   测试 `native/shims/tests/run.sh` 现为 198 checks（含 P5-C 的注销/按
   id 分发），它不依赖镜像；同一脚本还直接调用 runtime-shim 共用的
-  `hapsim_sanitize_event_path`（`sanitize_test.c`，9 checks），钉住
-  ETSSTDLIB 行的空格/`=`/CR/LF 不能伪造字段或第二行；镜像侧 B2
+  `hapsim_sanitize_event_path`（`sanitize_test.c`，9 checks）直调该 helper，
+  钉住 ETSSTDLIB 行的空格/`=`/CR/LF 不能伪造字段或第二行；真正端到端的
+  ETSSTDLIB 行由 `native/engine/selftest.sh` 把真实 `runtime_shim.c` 编进
+  宿主 engine 后覆盖。镜像侧 B2
   （`p5c_probe`，37 checks，含
   `CheckSystemAbility(id,bool&)` 的 `isExist=1/0`）。
 - **`run-all.sh` 的 P5 软门**：判定与 p5.sh 的实际可达性一致

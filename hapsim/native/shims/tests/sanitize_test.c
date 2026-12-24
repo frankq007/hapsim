@@ -4,9 +4,10 @@
  *
  * runtime_shim.c writes caller-supplied paths into a space-separated
  * `key=value` event line, so a raw space or "=" could forge a second field
- * and CR/LF could split the physical line.  The shim needs the OHOS runtime,
- * so an ETSSTDLIB line cannot be driven end to end in this gate; this test
- * calls the shared helper the shim uses instead.
+ * and CR/LF could split the physical line.  This host test calls the shared
+ * helper the shim uses directly; the real end-to-end ETSSTDLIB line is
+ * covered by native/engine/selftest.sh, which compiles the actual
+ * runtime_shim.c into the host engine.
  */
 #include <stdio.h>
 #include <string.h>
@@ -14,9 +15,11 @@
 #include "event_sanitize.h"
 
 static int failures;
+static int checks;
 
 static void expect_str(const char *label, const char *want, const char *got)
 {
+    checks++;
     if (strcmp(want, got) != 0) {
         fprintf(stderr, "sanitize %s: want %s, got %s\n", label, want, got);
         failures++;
@@ -25,6 +28,7 @@ static void expect_str(const char *label, const char *want, const char *got)
 
 static void expect_absent(const char *label, int bad)
 {
+    checks++;
     if (bad) {
         fprintf(stderr, "sanitize %s: forbidden character survived\n", label);
         failures++;
@@ -61,6 +65,6 @@ int main(void)
 
     if (failures != 0)
         return 1;
-    printf("HAPSIM-SANITIZE-OK checks=9\n");
+    printf("HAPSIM-SANITIZE-OK checks=%d\n", checks);
     return 0;
 }
