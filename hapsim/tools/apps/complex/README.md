@@ -182,11 +182,13 @@ if !timed_out && ok && text.contains("DumpLayout saved to") && text.contains(bun
 ```
 
 新代码：把最后一项换成 `ready_dump_is_populated(&text)`——从 “DumpLayout
-saved to” 之后的 JSON 里找至少一个 `attributes.type` 非空的节点（切到最后一个
-`}`，尾随 stderr 不影响判断）。空窗口 dump 是 `type=""` 的 hollow root，不算
-就绪。**真实 dump 的形状是顶层 `type=""`、带 type 的 `root` 在 `children[0]`**，
-所以递归遍历子节点是必需的。单测
-`readiness_needs_a_real_window_not_the_bundle_string`（顶层 typed / 带尾随
+saved to” 之后的 JSON 里找至少一个 `attributes.type` 非空的节点。切片取
+“DumpLayout saved to” 之后的最后一个 `}`：尾随 stderr 不含花括号时不影响
+判断；若尾随文本自带 `}`（如 `warning {x}`），`rfind('}')` 会落到尾随段而
+仍判不就绪——这是 fail-closed，只白等 15 s 后 `collect-failed`，不会假就绪。
+空窗口 dump 是 `type=""` 的 hollow root，不算就绪。**真实 dump 的形状是顶层
+`type=""`、带 type 的 `root` 在 `children[0]`**，所以递归遍历子节点是必需的。
+单测 `readiness_needs_a_real_window_not_the_bundle_string`（顶层 typed / 带尾随
 warning / bundle-only / 坏 JSON）与 `readiness_counts_a_real_nested_window`
 （真实嵌套形状 + 无 typed 后代）共同守住递归分支。
 
