@@ -252,7 +252,7 @@ python3 -I tools/emulator/png_sample.py evidence/initial/screenshot.png \
 ### 7.1 命令与开关
 
 ```bash
-hapsim run <bundle> --hap <signed.hap> --via-emulator   [--emulator-dir DIR] [--device-id ID] [--evidence-dir DIR] [--hdc PATH]   [--instance NAME] [--data-root DIR] [--profile NAME|FILE] [--timeout SEC]
+hapsim run <bundle> --hap <signed.hap> --via-emulator   [--emulator-dir DIR] [--device-id ID] [--hilog-tag TAG] [--evidence-dir DIR] [--hdc PATH]   [--instance NAME] [--data-root DIR] [--profile NAME|FILE] [--timeout SEC]
 ```
 
 | 开关 | 默认 | 说明 |
@@ -260,6 +260,7 @@ hapsim run <bundle> --hap <signed.hap> --via-emulator   [--emulator-dir DIR] [--
 | `--via-emulator` | off | 走模拟器执行路径；**不启动 engine** |
 | `--emulator-dir DIR` | `$HOME/Huawei/Emulator` | hdc 推导根；只在 `--via-emulator` 下可用 |
 | `--device-id ID` | 无 | 指定唯一 hdc target；不给时必须恰好一个 |
+| `--hilog-tag TAG` | `HAPSIM_O4` | 采证的 hilog tag；只在 `--via-emulator` 下可用。TAG 必须匹配 `^[A-Za-z0-9_.-]+$`（非空；它进入 hdc 的单个 remote-shell 参数，所以不允许空格/分号/引号/`$` 等），非法值在任何 HAP 读取/hdc 调用前以 usage error、exit 2 拒绝 |
 | `--evidence-dir DIR` | `<instance>/evidence` | 证据目录；相对路径按实例目录解析，词法规范化后必须留在实例根内 |
 | `--hdc PATH` | 见 7.2 | 测试/产品 hook；只在 `--via-emulator` 下可用 |
 
@@ -267,7 +268,7 @@ hapsim run <bundle> --hap <signed.hap> --via-emulator   [--emulator-dir DIR] [--
 点名两个 flag）：`--with-arkui`、`--with-wm`、`--with-etsstdlib`、
 `--frame-out`/`--frame-size`/`--frame-format`/`--frame-force`、
 `--trace-sa`、`--config-only`、`--dry-run`。`--hap` 是必需的（预检需要
-真实 HAP）。反向也成立：`--emulator-dir`/`--device-id`/
+真实 HAP）。反向也成立：`--emulator-dir`/`--device-id`/`--hilog-tag`/
 `--evidence-dir`/`--hdc` 不带 `--via-emulator` 是显式错误。
 
 ### 7.2 hdc 解析顺序
@@ -298,7 +299,8 @@ HAP 预检（既有 hapsim_hap::preflight，hap-* 错误契约不变）
     超时 collect-failed）
   → snapshot_display + file recv          （screenshot.png）
   → uitest dumpLayout + file recv         （uitree.json，JSON 必须可解析）
-  → hilog -x -T HAPSIM_O4                 （hilog.txt，允许为空）
+  → hilog -x -T <tag>                     （hilog.txt，允许为空；tag 默认
+    HAPSIM_O4，--hilog-tag 覆盖）
   → 清理 guest 临时文件（best-effort）     [COLLECT]
 ```
 
@@ -320,7 +322,8 @@ best-effort `aa force-stop`：`install -r` 可能仍在拆除旧进程，紧接�
 - **`run_emulator` 接管后，stdout 恒为一个 JSON 文档**（无论是否 `--json`），
   至少含：`schemaVersion: 1`、`viaEmulator: true`、`bundle`、`module`、
   `ability`、`hap`（绝对路径）、`hapSha256`、`device`、`evidenceDir`、
-  `evidence`（每文件绝对路径 + sha256）、`hilogLines`、`appStarted`、
+  `evidence`（每文件绝对路径 + sha256）、`hilogLines`、`hilogTag`（本次采集
+  用的 tag，默认 `HAPSIM_O4`，显式 `--hilog-tag` 时是传入值）、`appStarted`、
   `exitCode`；失败时另有 `failureReason` 与 `failureDetail`。
 - **接管前的失败不进入上一条契约**：flag 组合/解析、HAP 预检、profile 解析
   等发生在 `run_emulator` 之前的错误沿用既有 CLI 错误契约——带 `--json` 时
@@ -377,7 +380,7 @@ best-effort `aa force-stop`：`install -r` 可能仍在拆除旧进程，紧接�
 
 | 脚本 | 角色 |
 |---|---|
-| `tests/integration/p5d3e.sh` | **硬门禁**，fake hdc，永远可跑：成功流 + 事件顺序 + JSON/hash/权限、设备 0/多/显式、hostile token 在 hdc 前 exit 2、安装/启动/采集失败矩阵（后续步骤不得发生）、evidence 逃逸/绝对逃逸/符号链接、双向 flag 互斥、off 路径 golden 逐字节、umask 000、消毒 |
+| `tests/integration/p5d3e.sh` | **硬门禁**，fake hdc，永远可跑：成功流 + 事件顺序 + JSON/hash/权限、hilog tag 默认/显式/非法（argv 与证据）、设备 0/多/显式、hostile token 在 hdc 前 exit 2、安装/启动/采集失败矩阵（后续步骤不得发生）、evidence 逃逸/绝对逃逸/符号链接、双向 flag 互斥、off 路径 golden 逐字节、umask 000、消毒 |
 | `tests/integration/p5d3e-real.sh` | **软门禁**，真模拟器：前置（Emulator、hdc、`/dev/kvm`、签名 HAP、DISPLAY/WAYLAND）缺失时 stderr 打 `HAPSIM-EMU-SKIPPED reason=…` 并 exit 2；`run-all.sh` 消费者在 `HAPSIM_ALLOW_EMU_SKIP=1` 时 exit 0，否则 exit 2，**都不打印** `HAPSIM-P1-P3-OK`。前置存在时真跑两次并通过 |
 
 `run-all.sh` 用 `HAPSIM_EMU_FORCE_MISSING=1` 自钻两个分支
@@ -400,10 +403,11 @@ best-effort `aa force-stop`：`install -r` 可能仍在拆除旧进程，紧接�
   dump 的形状是顶层 `type=""`、带 type 的 `root` 在 `children[0]`。
 - 同一 device 上请串行运行 `run --via-emulator`：guest 临时文件
   （`GUEST_PNG`/`GUEST_UITREE`/`GUEST_READY`）是固定常量，不支持并发。
-- `hilog.txt` 固定用 `hilog -x -T HAPSIM_O4` 采集（O4 demo 的 tag）。非 O4
-  应用不会产生该 tag，文件为空但合法（`hilogLines=0`）。需要应用自有
-  hilog 时由上层脚本另行抓取（例：`tools/apps/complex/e2e.sh` 抓
-  `HAPSIM_P6`）。这是已知限制，未改产品契约。
+- `hilog.txt` 用 `hilog -x -T <tag>` 采集，tag 默认 `HAPSIM_O4`（O4 demo
+  的 tag，保持兼容）；非 O4 应用可用 `--hilog-tag TAG` 覆盖。tag 不匹配
+  应用日志时文件为空但合法（`hilogLines=0`）。需要多个 tag 或更细的抓取
+  窗口时仍可由上层脚本另行抓取（例：`tools/apps/complex/e2e.sh` 另抓早/
+  晚期快照）。同一 device 串行的要求不因 tag 可配而改变。
 - 不点击、不做像素/文本断言（真实脚本只断言 UITree 含应用标题与 bundle、
   hilog 非空）。截图 SHA 两次运行可能不同（状态栏时钟），这是预期；两次
   运行的可复现性只锁“结构/权限/字段/UITree 文本”。

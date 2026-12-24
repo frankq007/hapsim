@@ -90,7 +90,7 @@ tools/                                  tools/
 | [tests/integration/p5d1.sh](tests/integration/p5d1.sh) | P5-D1 验收（真实镜像 1.1 运行时）：开关关闭时与 D0 逐字节一致（无 frame conf 键、无 `HAPSIM-FRAME-*`、facade/tree/sink/PAGE-OK 原样），`--frame-out` 无 `--with-arkui` 是 CLI 错误；RGBA8 文件的头/精确大小/0600、`HAPSIM-FRAME-WRITE` 的 frame 号与 `HAPSIM-FRAME-SINK-CALL` 一致、hash==文件 SHA-256、两次运行 `cmp` 相同；像素采样（四角不透明白底、Text 区 'h' 字形黑像素、顶部带无墨）；PAM/PNG（签名/IEND/hash）；安全面（已存在文件默认拒绝且不改内容、`--force` 覆盖、`..`/绝对路径/符号链接逃逸、每边 4096 与 2,097,152 像素上限）；四种类型化失败各一（`frame-size-invalid`/`frame-sink-open-failed`/`raster-failed`/`png-encode-failed`，exit 2、无 PAGE-OK/FRAME-WRITE）；事件行 `path=` 注入反例（`--frame-out 'f.rgba appStarted=true'`、`'f.rgba hash=<64 个 0>'` 与 ESC/TAB 文件名：各自仍只有**一个** `appStarted=false`、**一个**等于文件 SHA-256 的 `hash=`，`path=` 无空白/控制字符/`=`）；全部 `appStarted=false` |
 | [tests/integration/p5d2.sh](tests/integration/p5d2.sh) | P5-D2 验收（主 sysroot + 镜像 loader）：DT_NEEDED 恰为 `libc++.so/libutils.z.so/libc.so`（含“多一个依赖必须红”的自测）、导出白名单（**零 `Window::Create`**——mangling 前缀与 `nm -DC` 双查断言，恰 9 符号 = `WindowOption` 5 成员 + `hapsim_wm_*` 4 个（facade 的 Create 是同库内部绑定，不进动态表），`Find`/`GetTopWindow`/`WindowSceneSessionImpl`/`WindowImpl` 必须缺席）、本地 vtable 506 表项/503 函数表项与命名 slot、镜像基线（主组 692、SetPrivacyMode 108 vs 源码 88）及 3 处篡改自测；`--with-wm` 无 `--frame-out` 在 CLI 与 engine 两侧都是显式错误（`wm-without-frame`），off 时 conf 只差 `wm_on` 一行且无 WM 事件；Create→Show→Destroy 事件各一次且有序、Show 写出帧文件（hash==`sha256sum`、frame 号与 SINK-CALL/WRITE 一致、像素采样）、`GetSurfaceNode` 恒 null、两次运行字节相同、无 `HAPSIM-WM-UNIMPL`；`wm-create-failed`（shim 不在库路径）与 `wm-show-failed`（已有文件）各一，`surface-unavailable` 由 `wm_probe` 验收；全部 `appStarted=false` |
 | [tests/integration/run-all.sh](tests/integration/run-all.sh) | P1–P3 一条命令全跑：cargo test、engine selftest、bootstrap selftest（缺 node 则 exit 2）、P1/P2、P3、P5-D0、P5-D1、P5-D2；缺镜像 sysroot 时 P3 不运行，打印 `HAPSIM-P1-P3-SKIPPED` 并以 exit 2 结束（显式 `HAPSIM_ALLOW_P3_SKIP=1` 时 exit 0；两种情况都不打印 OK，见下）；另跑 P5 软门：按 p5.sh 的真实前置（loader、p06 闭包或镜像包、OHOS_SRC 头文件目录）判定，可跑则执行 p5.sh，否则 stderr 打印 `HAPSIM-P5-SKIPPED reason=…` 且默认 exit 2（`HAPSIM_ALLOW_P5_SKIP=1` 才 exit 0，均不打印 OK）；P5-D3e：每次先跑 fake-hdc 硬门禁 `p5d3e.sh`（关闭开关的 golden 逐字节回归），末尾跑真模拟器软门禁 `p5d3e-real.sh`（缺前置时 `HAPSIM-EMU-SKIPPED reason=…` + exit 2，`HAPSIM_ALLOW_EMU_SKIP=1` 才 exit 0，均不打印 OK；`HAPSIM_EMU_FORCE_MISSING=1` 自钻两分支） |
-| [tests/integration/p5d3e.sh](tests/integration/p5d3e.sh) | P5-D3e **硬门禁**（fake hdc，无模拟器/网络/KVM）：成功流与 START→INSTALL→LAUNCH→COLLECT 顺序、单 JSON 文档/schemaVersion/hapSha256/证据 sha256、0600/0700；设备 0/多/显式 `--device-id`（fake 记录 argv，断言 `-t` 与无 shell 展开）；hostile bundle/ability 在 hdc 前 exit 2；安装（rc≠0 与 rc=0 无标记）/启动/采集（snapshot rc、UITree 非法 JSON、非 PNG）失败矩阵且后续步骤不执行；采集失败 all-or-nothing（目录无残留文件）；evidence 相对/绝对逃逸与符号链接、默认目录仍可用；双向 flag 互斥与 `--hap` 必需；关闭开关时 `--config-only`/`--dry-run --json`/Launch `HAPSIM-RUN` 与 `tests/integration/golden/` 逐字节一致；`umask 000` 不放宽权限；hostile device id 的消毒 |
+| [tests/integration/p5d3e.sh](tests/integration/p5d3e.sh) | P5-D3e **硬门禁**（fake hdc，无模拟器/网络/KVM）：成功流与 START→INSTALL→LAUNCH→COLLECT 顺序、单 JSON 文档/schemaVersion/hapSha256/证据 sha256、0600/0700；hilog tag 默认 `HAPSIM_O4` 与显式 `--hilog-tag` 进 argv/证据/JSON、非法 tag 在 hdc 前 exit 2；设备 0/多/显式 `--device-id`（fake 记录 argv，断言 `-t` 与无 shell 展开）；hostile bundle/ability 在 hdc 前 exit 2；安装（rc≠0 与 rc=0 无标记）/启动/采集（snapshot rc、UITree 非法 JSON、非 PNG）失败矩阵且后续步骤不执行；采集失败 all-or-nothing（目录无残留文件）；evidence 相对/绝对逃逸与符号链接、默认目录仍可用；双向 flag 互斥与 `--hap` 必需；关闭开关时 `--config-only`/`--dry-run --json`/Launch `HAPSIM-RUN` 与 `tests/integration/golden/` 逐字节一致；`umask 000` 不放宽权限；hostile device id 的消毒 |
 | [tests/integration/p5d3e-real.sh](tests/integration/p5d3e-real.sh) | P5-D3e **软门禁**（真模拟器）：探测 Emulator/hdc/`/dev/kvm`/签名 HAP/DISPLAY，缺失或 `HAPSIM_EMU_FORCE_MISSING=1` 时 stderr 打 `HAPSIM-EMU-SKIPPED reason=…` 并 exit 2（不是 pass）；前置存在时用 `start.sh` 起 phone7、连跑两次 `--via-emulator`（同一实例，两次之间清空 evidence），断言 JSON 字段、证据权限/sha、PNG 签名、UITree 含应用标题与 bundle、hilog 非空、事件顺序，再 `stop.sh` 并比较原实例 config/qcow2 mtime 未变 |
 | [arkts/bootstrap/](arkts/bootstrap/) | `bootstrap.js`/`selftest.js` 与 `hapsim-bootstrap.abc`：ES module 导出 `main(args)`；SamgrHost + 53 个注册项（2 个手写 SA + 51 个空壳） |
 | [spikes/p0/](spikes/p0/) | P0/P0.5 演示：执行 `.abc`；`hap_host` 按 `@bundle:` 记录执行 HAP 的 `ets/modules.abc` |
@@ -113,7 +113,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 214 个：192 单元 + 22 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 216 个：194 单元 + 22 CLI 黑盒契约）+ `p1.sh` |
 | `run --via-emulator`（默认关闭）：既有 HAP 预检 → hdc 设备选择 → 安装 → 启动 → 截图/UITree/hilog → 单个 JSON 文档 + `HAPSIM-EMU-*` 事件；**不启动 engine**，关闭时既有输出逐字节不变 | 已实现 | `cargo test`（emulator 单测）+ `p5d3e.sh`（fake hdc 硬门禁，含 golden 回归）+ `p5d3e-real.sh`（真模拟器软门禁，缺前置时 skip 不是 pass） |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
@@ -1153,12 +1153,16 @@ hapsim run com.hapsim.o4demo \
 | `--via-emulator` | off | 模拟器路径；与 `--with-arkui`/`--with-wm`/`--with-etsstdlib`/`--frame-*`/`--trace-sa`/`--config-only`/`--dry-run` 互斥，且要求 `--hap` |
 | `--emulator-dir DIR` | `$HOME/Huawei/Emulator` | hdc 推导根（仅在 `--via-emulator` 下可用） |
 | `--device-id ID` | 恰好一个 target | 指定 hdc target；不猜设备 |
+| `--hilog-tag TAG` | `HAPSIM_O4` | 采证的 hilog tag；`^[A-Za-z0-9_.-]+$`，非法值在 hdc 前 exit 2（仅在 `--via-emulator` 下可用） |
 | `--evidence-dir DIR` | `<instance>/evidence` | 证据目录；规范化后必须留在实例根内 |
 | `--hdc PATH` | `$HAPSIM_HDC` → SDK 路径 → `PATH` | hdc 覆盖（仅在 `--via-emulator` 下可用） |
 
+非 O4 应用可加 `--hilog-tag HAPSIM_P6`（示例）采集自己的日志；默认
+`HAPSIM_O4` 保持 O4 demo 的既有行为。
+
 **进入模拟器路径后** stdout 恒为一个 JSON 文档（`schemaVersion: 1`、
-`viaEmulator: true`、`hapSha256`、`evidence` 的路径+sha256、`appStarted`、
-`exitCode`、失败时 `failureReason`/`failureDetail`），全部
+`viaEmulator: true`、`hapSha256`、`evidence` 的路径+sha256、`hilogLines`、
+`hilogTag`、`appStarted`、`exitCode`、失败时 `failureReason`/`failureDetail`），全部
 `HAPSIM-EMU-START/INSTALL/LAUNCH/COLLECT/FAIL` 事件走 stderr；退出码 0 成功、
 1 设备/安装/启动/采集失败、2 配置/环境（`hdc-missing`、
 `evidence-dir-invalid`、`config`）。接管前的用法/预检/profile 失败沿用既有

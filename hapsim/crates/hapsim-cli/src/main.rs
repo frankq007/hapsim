@@ -213,6 +213,10 @@ RUN OPTIONS
                         $HOME/Huawei/Emulator; requires --via-emulator)
   --device-id ID        exact hdc target to use; without it exactly one
                         target is required (requires --via-emulator)
+  --hilog-tag TAG       hilog tag collected by the emulator path (default
+                        HAPSIM_O4).  TAG must match [A-Za-z0-9_.-]+ because it
+                        travels inside hdc's single remote-shell argument
+                        (requires --via-emulator)
   --evidence-dir DIR    evidence output; default <instance>/evidence.  A
                         relative DIR is under the instance dir and must stay
                         inside it (requires --via-emulator)
@@ -740,6 +744,9 @@ struct ParsedRun {
     via_emulator: bool,
     emulator_dir: Option<PathBuf>,
     device_id: Option<String>,
+    /// `None` means the default tag; `Some` records an explicit flag so the
+    /// without-`--via-emulator` check can reject it.
+    hilog_tag: Option<String>,
     evidence_dir: Option<PathBuf>,
     hdc: Option<PathBuf>,
 }
@@ -892,6 +899,7 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
         via_emulator: false,
         emulator_dir: None,
         device_id: None,
+        hilog_tag: None,
         evidence_dir: None,
         hdc: None,
     };
@@ -974,6 +982,9 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
             "--device-id" => {
                 parsed.device_id = Some(take_value(head, &mut i, "--device-id", inline)?)
             }
+            "--hilog-tag" => {
+                parsed.hilog_tag = Some(take_value(head, &mut i, "--hilog-tag", inline)?)
+            }
             "--evidence-dir" => {
                 parsed.evidence_dir = Some(PathBuf::from(take_value(
                     head,
@@ -1053,6 +1064,7 @@ fn validate_emulator_flags(parsed: &ParsedRun) -> Result<()> {
     let emulator_only = [
         ("--emulator-dir", parsed.emulator_dir.is_some()),
         ("--device-id", parsed.device_id.is_some()),
+        ("--hilog-tag", parsed.hilog_tag.is_some()),
         ("--evidence-dir", parsed.evidence_dir.is_some()),
         ("--hdc", parsed.hdc.is_some()),
     ];
@@ -1114,6 +1126,14 @@ fn validate_emulator_flags(parsed: &ParsedRun) -> Result<()> {
         if !hapsim_run::emulator::is_device_token(device) {
             return Err(Error::usage(format!(
                 "--via-emulator: --device-id '{device}' must match [A-Za-z0-9_.:-]+"
+            )));
+        }
+    }
+    if let Some(tag) = &parsed.hilog_tag {
+        if !hapsim_run::emulator::is_hilog_tag(tag) {
+            return Err(Error::usage(format!(
+                "--via-emulator: --hilog-tag '{tag}' must match [A-Za-z0-9_.-]+ \
+                 (the tag travels inside hdc's remote-shell argument)"
             )));
         }
     }
@@ -1412,6 +1432,10 @@ fn run_emulator(parsed: &ParsedRun) -> Result<u8> {
         device_id: parsed.device_id.clone(),
         emulator_dir,
         hdc: parsed.hdc.clone(),
+        hilog_tag: parsed
+            .hilog_tag
+            .clone()
+            .unwrap_or_else(|| hapsim_run::emulator::DEFAULT_HILOG_TAG.to_string()),
         evidence_dir: parsed.evidence_dir.clone(),
         data_root: plan.data_root.clone(),
         instance_dir: plan.instance_dir(),
@@ -1823,6 +1847,76 @@ mod tests {
             assert!(matches!(err, Error::Usage(_)), "{args:?}: {err}");
             assert_eq!(err.exit_code(), 2);
         }
+    }
+
+    /// P6-2A --hilog-tag: absent means the default (resolved in
+    /// run_emulator); an explicit value parses; a non-token value is a usage
+    /// error naming both flags before any HAP read or hdc call; and the flag
+    /// alone requires --via-emulator.
+    #[test]
+    fn hilog_tag_defaults_is_validated_and_requires_via_emulator() {
+        let parsed = parse_run(&["com.example.app".to_string()]).unwrap();
+        assert!(parsed.hilog_tag.is_none());
+
+        let args: Vec<String> = [
+            "com.example.app",
+            "--via-emulator",
+            "--hap",
+            "tests/hap/good-both.hap",
+            "--hilog-tag",
+            "HAPSIM_P6",
+        ]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+        assert_eq!(
+            parse_run(&args).unwrap().hilog_tag.as_deref(),
+            Some("HAPSIM_P6")
+        );
+
+        let args: Vec<String> = [
+            "com.example.app",
+            "--via-emulator",
+            "--hap",
+            "tests/hap/good-both.hap",
+            "--hilog-tag=HAPSIM_O4",
+        ]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+        assert_eq!(
+            parse_run(&args).unwrap().hilog_tag.as_deref(),
+            Some("HAPSIM_O4")
+        );
+
+        for bad in ["", "a b", "a;id", "$(id)", "a\"b", "a'b"] {
+            let args: Vec<String> = [
+                "com.example.app",
+                "--via-emulator",
+                "--hap",
+                "tests/hap/good-both.hap",
+                "--hilog-tag",
+                bad,
+            ]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+            let err = parse_run(&args).unwrap_err();
+            assert!(matches!(err, Error::Usage(_)), "{bad:?}: {err}");
+            assert_eq!(err.exit_code(), 2);
+            assert!(err.to_string().contains("--hilog-tag"), "{bad:?}: {err}");
+            assert!(err.to_string().contains("--via-emulator"), "{bad:?}: {err}");
+        }
+
+        let args: Vec<String> = ["com.example.app", "--hilog-tag", "HAPSIM_P6"]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+        let err = parse_run(&args).unwrap_err();
+        assert!(matches!(err, Error::Usage(_)), "{err}");
+        assert_eq!(err.exit_code(), 2);
+        assert!(err.to_string().contains("--hilog-tag"), "{err}");
+        assert!(err.to_string().contains("--via-emulator"), "{err}");
     }
 
     /// P5-D2 --with-wm: off by default, on sets the switch, and the plan

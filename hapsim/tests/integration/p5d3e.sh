@@ -9,6 +9,8 @@
 #     0600 files in a 0700 directory, exit 0;
 #   * device selection: zero targets, multiple targets, an explicit
 #     --device-id, and hostile bundle/ability rejected before hdc runs;
+#   * --hilog-tag: the default tag and an explicit tag reach argv/evidence/JSON,
+#     and hostile/empty tags are usage errors before hdc runs;
 #   * install/launch/collect failures with typed reasons and no later step
 #     (proved by the fake's argv log), and all-or-nothing evidence cleanup;
 #   * evidence-dir containment (relative and absolute escapes, symlinked dir);
@@ -137,7 +139,8 @@ case "$1" in
                         ;;
                     hilog*)
                         [ "$mode" = hilog-empty ] && exit 0
-                        printf '12-24 00:00:00.000 1 1 I A0f001/HAPSIM_O4: HAPSIM-O4-ABILITY-CREATE\n'
+                        tag=${shell_cmd#hilog -x -T }
+                        printf '12-24 00:00:00.000 1 1 I A0f001/%s: %s_MARK\n' "$tag" "$tag"
                         exit 0
                         ;;
                     rm*) exit 0 ;;
@@ -311,6 +314,12 @@ done
 [ "$(od -An -tx1 -N8 "$evidence_dir/screenshot.png" | tr -d ' \n')" = 89504e470d0a1a0a ] \
     || fail "screenshot is not a PNG"
 [ "$(json_get "$tmp/out.json" hilogLines)" = 1 ] || fail "hilogLines != 1"
+[ "$(json_get "$tmp/out.json" hilogTag)" = HAPSIM_O4 ] || fail "hilogTag is not the default"
+grep -qx 'ARG hilog -x -T HAPSIM_O4' "$tmp/log" \
+    || fail "the default hilog tag did not reach hdc"
+printf '12-24 00:00:00.000 1 1 I A0f001/HAPSIM_O4: HAPSIM_O4_MARK\n' >"$tmp/expected-hilog.txt"
+cmp -s "$tmp/expected-hilog.txt" "$evidence_dir/hilog.txt" \
+    || fail "hilog.txt is not the default tag's captured output"
 
 # The fake recorded argv arrays, not a host shell string.
 grep -qx 'ARG emulator-5556' "$tmp/log" || fail "install/launch did not use -t emulator-5556"
@@ -321,6 +330,57 @@ grep -qx 'ARG aa force-stop com.example.app' "$tmp/log" \
 grep -qx 'ARG uitest dumpLayout -p /data/local/tmp/hapsim-emu-ready.json -b com.example.app -m false; cat /data/local/tmp/hapsim-emu-ready.json' "$tmp/log" \
     || fail "the readiness probe is not the fixed-path token-built string"
 grep -qx "ARG $hap" "$tmp/log" || fail "install did not pass the HAP path as one argument"
+
+# ---------------------------------------------------------------------------
+# 1b. --hilog-tag: explicit tag reaches argv, evidence and JSON
+# ---------------------------------------------------------------------------
+echo "== --hilog-tag: explicit tag replaces the default"
+data=$(new_data hilog-tag)
+run_emu ok "$tmp/targets-one" "$data" --hilog-tag HAPSIM_P6
+[ "$rc" -eq 0 ] || fail "explicit --hilog-tag exited $rc ($(cat "$tmp/err.log"))"
+[ "$(json_get "$tmp/out.json" hilogTag)" = HAPSIM_P6 ] \
+    || fail "hilogTag is not the explicit tag"
+[ "$(json_get "$tmp/out.json" hilogLines)" = 1 ] || fail "explicit-tag hilogLines != 1"
+grep -qx 'ARG hilog -x -T HAPSIM_P6' "$tmp/log" \
+    || fail "the explicit tag did not reach hdc"
+grep -qx 'ARG hilog -x -T HAPSIM_O4' "$tmp/log" \
+    && fail "the default tag was used despite --hilog-tag" || true
+log_path=$data/run/t/evidence/hilog.txt
+printf '12-24 00:00:00.000 1 1 I A0f001/HAPSIM_P6: HAPSIM_P6_MARK\n' >"$tmp/expected-hilog-tag.txt"
+cmp -s "$tmp/expected-hilog-tag.txt" "$log_path" \
+    || fail "hilog.txt is not the explicit tag's captured output"
+[ "$(json_get "$tmp/out.json" evidence.hilog.sha256)" = "$(sha256sum "$log_path" | cut -d' ' -f1)" ] \
+    || fail "explicit-tag hilog sha256 does not match the file"
+[ "$(json_get "$tmp/out.json" evidence.hilog.path)" = "$log_path" ] \
+    || fail "explicit-tag hilog path is wrong"
+
+# A tag is a shell-safe token: the charset is checked before any HAP read or
+# hdc call, and the error names both flags.
+echo "== --hilog-tag: hostile and empty tags are usage errors before hdc"
+n=0
+for bad in 'evil tag' 'x;id' '$(id)' ''; do
+    n=$((n + 1))
+    data=$(new_data "hilog-bad$n")
+    invoke ok "$tmp/targets-one" run com.example.app --hap "$hap" --via-emulator \
+        --hdc "$fake" --data-root "$data" --instance t \
+        --hilog-tag "$bad" \
+        --profile "$root/config/profiles/phone.json"
+    [ "$rc" -eq 2 ] || fail "hostile tag '$bad' exited $rc, expected 2"
+    grep -q -- '--hilog-tag' "$tmp/err.log" \
+        || fail "hostile tag '$bad' error did not name --hilog-tag"
+    grep -q -- '--via-emulator' "$tmp/err.log" \
+        || fail "hostile tag '$bad' error did not name --via-emulator"
+    [ "$(calls_of)" -eq 0 ] || fail "hdc ran for hostile tag '$bad'"
+    [ -s "$tmp/out.json" ] && fail "hostile tag '$bad' wrote a stdout document" || true
+done
+# The inline empty form is rejected the same way.
+data=$(new_data hilog-empty-inline)
+invoke ok "$tmp/targets-one" run com.example.app --hap "$hap" --via-emulator \
+    --hdc "$fake" --data-root "$data" --instance t --hilog-tag= \
+    --profile "$root/config/profiles/phone.json"
+[ "$rc" -eq 2 ] || fail "--hilog-tag= exited $rc, expected 2"
+grep -q -- '--hilog-tag' "$tmp/err.log" || fail "--hilog-tag= error did not name --hilog-tag"
+[ "$(calls_of)" -eq 0 ] || fail "hdc ran for --hilog-tag="
 
 # ---------------------------------------------------------------------------
 # 2. device selection and hostile tokens
@@ -517,7 +577,7 @@ for spec in --frame-out=x --frame-size=32x32 --frame-format=png --frame-force --
     grep -q -- "$flag" "$tmp/err.log" || fail "$spec error did not name $flag"
 done
 
-for flag_and_value in '--emulator-dir:d' '--device-id:dev' '--evidence-dir:ev' '--hdc:/bin/hdc'; do
+for flag_and_value in '--emulator-dir:d' '--device-id:dev' '--hilog-tag:HAPSIM_P6' '--evidence-dir:ev' '--hdc:/bin/hdc'; do
     flag=${flag_and_value%%:*}
     value=${flag_and_value#*:}
     direct run com.example.app "$flag" "$value"

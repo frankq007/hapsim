@@ -138,6 +138,10 @@ assert_run_json() {
   # from module.json5's mainElement.
   [ "$(jget "$json" ability)" = "$ABILITY" ] || fail "ability was not discovered as $ABILITY"
   [ "$(jget "$json" hapSha256)" = "$(sha256sum "$HAP" | cut -d' ' -f1)" ] || fail "hapSha256"
+  [ "$(jget "$json" hilogTag)" = HAPSIM_P6 ] || fail "hilogTag is not HAPSIM_P6"
+  local hilog_lines
+  hilog_lines=$(jget "$json" hilogLines)
+  [ "$hilog_lines" -gt 0 ] || fail "product hilog capture is empty (hilogLines=$hilog_lines)"
   local name path
   for name in screenshot uitree hilog; do
     path=$(jget "$json" "evidence.$name.path")
@@ -241,6 +245,7 @@ run_once() {
   echo "== run $n: hapsim run --via-emulator (no --ability)"
   set +e
   "$CLI" run "$BUNDLE" --hap "$HAP" --via-emulator --hdc "$HDC" \
+    --hilog-tag HAPSIM_P6 \
     --data-root "$data" --instance p6 --profile "$PROFILE" \
     > "$run_dir/run.json" 2> "$run_dir/run.stderr"
   local rc=$?
@@ -252,6 +257,11 @@ run_once() {
   cp "$(jget "$run_dir/run.json" evidence.screenshot.path)" "$run_dir/hapsim/screenshot.png"
   cp "$(jget "$run_dir/run.json" evidence.uitree.path)" "$run_dir/hapsim/uitree.json"
   cp "$(jget "$run_dir/run.json" evidence.hilog.path)" "$run_dir/hapsim/hilog.txt"
+  # The product path now captures the app's own tag, so the startup marker must
+  # already be there; the early/late snapshots below stay as the interaction
+  # and log-ring-rotation backstop.
+  grep -q 'HAPSIM_P6_ABILITY_CREATE' "$run_dir/hapsim/hilog.txt" \
+    || fail "product hilog.txt lacks HAPSIM_P6_ABILITY_CREATE"
 
   # Early hilog snapshot: startup + the 1s async marker. A late snapshot alone
   # can lose them because the guest log buffer rotates.

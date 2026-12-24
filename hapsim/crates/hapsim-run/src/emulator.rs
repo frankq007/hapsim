@@ -12,8 +12,9 @@
 //! * every child process is an argv array (`std::process::Command`), never a
 //!   host shell string;
 //! * the one hdc remote-shell argument is built only from fixed constants and
-//!   app tokens that matched [`is_app_token`] (`[A-Za-z0-9_.]+`), so no user
-//!   text can reach the guest shell;
+//!   tokens that matched [`is_app_token`] (`[A-Za-z0-9_.]+`) or
+//!   [`is_hilog_tag`] (`[A-Za-z0-9_.-]+`), so no user text can reach the
+//!   guest shell;
 //! * evidence files are `O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW`, mode 0600, in a
 //!   directory that must stay inside the instance root, owned by us, and not
 //!   group/other writable;
@@ -57,6 +58,10 @@ const EVIDENCE_SCREENSHOT: &str = "screenshot.png";
 const EVIDENCE_UITREE: &str = "uitree.json";
 const EVIDENCE_HILOG: &str = "hilog.txt";
 
+/// Default hilog tag: the O4 demo's tag, kept for compatibility.  `--hilog-tag`
+/// overrides it for apps that log under their own tag.
+pub const DEFAULT_HILOG_TAG: &str = "HAPSIM_O4";
+
 /// Per-command bound when `--timeout` is absent.  Matches the O4 scripts'
 /// `O4_HDC_TIMEOUT`.
 const DEFAULT_HDC_TIMEOUT_MS: u64 = 120_000;
@@ -93,6 +98,9 @@ pub struct EmulatorRequest {
     pub device_id: Option<String>,
     pub emulator_dir: PathBuf,
     pub hdc: Option<PathBuf>,
+    /// Already validated with [`is_hilog_tag`]; the only user token in the
+    /// hilog remote-shell argument.
+    pub hilog_tag: String,
     pub evidence_dir: Option<PathBuf>,
     pub data_root: PathBuf,
     pub instance_dir: PathBuf,
@@ -122,6 +130,10 @@ pub struct EmulatorReport {
     /// In `files=screenshot,uitree,hilog` order on success; empty otherwise.
     pub evidence: EvidenceSet,
     pub hilog_lines: usize,
+    /// The tag used for the hilog capture (`HAPSIM_O4` unless overridden), so
+    /// the default and an explicit value are distinguishable in the document.
+    /// Kept even when collection fails.
+    pub hilog_tag: String,
     pub app_started: bool,
     pub exit_code: u8,
     pub failure_reason: Option<&'static str>,
@@ -158,6 +170,7 @@ impl EmulatorReport {
         }
         root.insert("evidence".to_string(), Json::Obj(evidence));
         root.insert("hilogLines".to_string(), Json::Num(self.hilog_lines as f64));
+        root.insert("hilogTag".to_string(), Json::Str(self.hilog_tag.clone()));
         root.insert("appStarted".to_string(), Json::Bool(self.app_started));
         root.insert("exitCode".to_string(), Json::Num(self.exit_code as f64));
         if let Some(reason) = self.failure_reason {
@@ -210,6 +223,7 @@ pub fn run(request: &EmulatorRequest) -> EmulatorReport {
         evidence_dir: PathBuf::new(),
         evidence: Vec::new(),
         hilog_lines: 0,
+        hilog_tag: request.hilog_tag.clone(),
         app_started: false,
         exit_code: 0,
         failure_reason: None,
@@ -284,7 +298,14 @@ fn run_inner(request: &EmulatorRequest, report: &mut EmulatorReport) -> Result<(
     settle(request.timeout_ms);
     wait_for_app(&hdc, &device, &request.bundle, timeout, request.timeout_ms)?;
 
-    let (evidence, hilog_lines) = collect(&hdc, &device, &request.bundle, &evidence_dir, timeout)?;
+    let (evidence, hilog_lines) = collect(
+        &hdc,
+        &device,
+        &request.bundle,
+        &request.hilog_tag,
+        &evidence_dir,
+        timeout,
+    )?;
     report.evidence = evidence;
     report.hilog_lines = hilog_lines;
     eprintln!(
@@ -647,11 +668,20 @@ fn collect(
     hdc: &Path,
     device: &str,
     bundle: &str,
+    hilog_tag: &str,
     evidence_dir: &Path,
     timeout: Duration,
 ) -> Result<(EvidenceSet, usize), Failure> {
     let mut created: Vec<PathBuf> = Vec::new();
-    let result = collect_files(hdc, device, bundle, evidence_dir, timeout, &mut created);
+    let result = collect_files(
+        hdc,
+        device,
+        bundle,
+        hilog_tag,
+        evidence_dir,
+        timeout,
+        &mut created,
+    );
     // Best-effort guest cleanup in both branches.
     let _ = hdc_shell(
         hdc,
@@ -675,6 +705,7 @@ fn collect_files(
     hdc: &Path,
     device: &str,
     bundle: &str,
+    hilog_tag: &str,
     evidence_dir: &Path,
     timeout: Duration,
     created: &mut Vec<PathBuf>,
@@ -768,7 +799,7 @@ fn collect_files(
     };
 
     // 3) hilog (empty is allowed and recorded)
-    let log = hdc_shell(hdc, device, "hilog -x -T HAPSIM_O4", timeout);
+    let log = hdc_shell(hdc, device, &hilog_command(hilog_tag), timeout);
     if log.spawn_error.is_some() {
         return Err(Failure::config(HDC_MISSING, "cannot execute hdc"));
     }
@@ -801,6 +832,12 @@ fn collect_files(
         ],
         hilog_lines,
     ))
+}
+
+/// `hilog -x -T <tag>`: the tag is the only variable token (the CLI checks it
+/// with [`is_hilog_tag`]), and the whole string is still one argv element.
+fn hilog_command(tag: &str) -> String {
+    format!("hilog -x -T {tag}")
 }
 
 fn hdc_shell(hdc: &Path, device: &str, command: &str, timeout: Duration) -> CmdOutput {
@@ -1150,6 +1187,16 @@ pub fn is_device_token(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
 }
 
+/// `^[A-Za-z0-9_.-]+$`: a hilog tag.  It travels inside the one remote-shell
+/// argument, so it gets its own alphabet (tags commonly contain `-`) and an
+/// empty tag is invalid.
+pub fn is_hilog_tag(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
 /// Mirror of `hapsim_sanitize_event_value` (native/engine/event_sanitize.c):
 /// drop C0/C1/U+2028/U+2029, replace every code unit outside
 /// `[A-Za-z0-9._:@/+\-]` with `_`, and cap at 64 UTF-16 code units plus `...`.
@@ -1237,6 +1284,18 @@ mod tests {
     }
 
     #[test]
+    fn hilog_tags_are_tokens_and_reach_only_one_argument() {
+        for good in ["HAPSIM_O4", "HAPSIM_P6", "a-b.c_1", "A0f001"] {
+            assert!(is_hilog_tag(good), "{good}");
+        }
+        for bad in ["", "a b", "a;id", "$(id)", "a\"b", "a'b", "a`id`", "a\nb"] {
+            assert!(!is_hilog_tag(bad), "{bad:?}");
+        }
+        assert_eq!(hilog_command("HAPSIM_O4"), "hilog -x -T HAPSIM_O4");
+        assert_eq!(hilog_command("HAPSIM_P6"), "hilog -x -T HAPSIM_P6");
+    }
+
+    #[test]
     fn targets_skip_empty_and_banners() {
         let text = "[Empty]\n";
         assert!(parse_targets(text).is_empty());
@@ -1294,6 +1353,7 @@ mod tests {
                 },
             )],
             hilog_lines: 3,
+            hilog_tag: "HAPSIM_O4".to_string(),
             app_started: true,
             exit_code: 0,
             failure_reason: None,
@@ -1304,6 +1364,10 @@ mod tests {
         assert_eq!(document.get("viaEmulator").unwrap().as_bool(), Some(true));
         assert_eq!(document.get("appStarted").unwrap().as_bool(), Some(true));
         assert_eq!(document.get("exitCode").unwrap().as_f64(), Some(0.0));
+        assert_eq!(
+            document.get("hilogTag").unwrap().as_str(),
+            Some("HAPSIM_O4")
+        );
         assert!(document.get("failureReason").is_none());
         assert_eq!(
             document

@@ -65,8 +65,8 @@ tools/apps/complex/build.sh --device-id "$UDID"
 | 项 | 值 |
 |---|---|
 | bundle / module / ability | `com.hapsim.p6complex` / `entry` / `EntryAbility` |
-| sha256 | `65a8b31def5e1296128f453a6f3494ab0074d28fcdbbd0cbb8f21e7e37b9bc6c` |
-| size | 98455 字节（约 96 KiB，远小于 5 MB，故 `dist/` HAP 入库） |
+| sha256 | `70e2f28cc4f121bc97846856cc9da4e46cb54dede1bbcf91a5e7eb253de5e937` |
+| size | 98454 字节（约 96 KiB，远小于 5 MB，故 `dist/` HAP 入库） |
 
 注意：`build.sh` 每次重建/重签都会因签名时间戳得到不同的 HAP sha256，
 `dist/entry-default-signed.hap.sha256` 随之漂移属预期（以该文件内记录为准），
@@ -98,7 +98,8 @@ tools/apps/complex/e2e.sh
 ```bash
 hapsim run com.hapsim.p6complex \
   --hap tools/apps/complex/dist/entry-default-signed.hap \
-  --via-emulator --hdc <hdc> --data-root <tmp>/data-runN --instance p6 \
+  --via-emulator --hdc <hdc> --hilog-tag HAPSIM_P6 \
+  --data-root <tmp>/data-runN --instance p6 \
   --profile config/profiles/phone.json
 ```
 
@@ -114,23 +115,25 @@ hapsim run com.hapsim.p6complex \
 | 06 settings-toggle | click `p6_settings_toggle` | `P6-SETTINGS-STATE: on` | `runN/06-settings-toggle/…` |
 | 07 settings-scrolled | 多次 `uitest uiInput swipe` 至出现尾部，再多滑 2 次触底 | `P6-SETTINGS-TAIL` 可读、`P6-SETTINGS-STATE: on` | `runN/07-settings-scrolled/…` |
 
-hilog 用两次快照合并（早期含启动+异步，晚期含交互），避免 guest 日志环
-被系统日志冲掉：
+产品路径现在用 `--hilog-tag HAPSIM_P6` 采本应用的 tag（`runN/hapsim/hilog.txt`，
+`hilogLines>0`）。在此之外 e2e 仍保留早期/晚期两次快照并合并，避免 guest
+日志环被系统日志冲掉而丢失启动/异步/interaction marker：
 
 ```bash
 $HDC shell "hilog -x -T HAPSIM_P6"    # 早期（run 返回后）+ 晚期（交互结束）
 ```
 
-`runN/hilog.txt` 断言含 `HAPSIM_P6_ABILITY_CREATE`、`CONTENT_LOADED`、
-`HOME_APPEAR`、`ASYNC_DONE`、`TAP`、`NAV_DETAIL`、`DETAIL_APPEAR`、
-`BACK_DETAIL`、`NAV_SETTINGS`、`SETTINGS_APPEAR`、`TOGGLE`。
+`runN/hilog.txt`（早期+晚期合并）断言含 `HAPSIM_P6_ABILITY_CREATE`、
+`CONTENT_LOADED`、`HOME_APPEAR`、`ASYNC_DONE`、`TAP`、`NAV_DETAIL`、
+`DETAIL_APPEAR`、`BACK_DETAIL`、`NAV_SETTINGS`、`SETTINGS_APPEAR`、`TOGGLE`。
 
 `hapsim run` 自己的 JSON 契约逐步断言：`schemaVersion=1`、`viaEmulator=true`、
 `appStarted=true`、`exitCode=0`、`bundle`、`ability=EntryAbility`（未传
 `--ability` 时从 `module.json5` 的 `mainElement` 发现）、`hapSha256`、证据三件套
-存在且 `0600`、sha256 一致、evidence 目录 `0700`、stderr 事件顺序
-START→INSTALL→LAUNCH→COLLECT 且无 `HAPSIM-EMU-FAIL`。`hilogLines=0`（见 §6），
-契约允许。
+存在且 `0600`、sha256 一致、evidence 目录 `0700`、`hilogTag=HAPSIM_P6`、
+`hilogLines>0`、stderr 事件顺序 START→INSTALL→LAUNCH→COLLECT 且无
+`HAPSIM-EMU-FAIL`。产品采集的 `hapsim/hilog.txt` 另断言含
+`HAPSIM_P6_ABILITY_CREATE`。
 
 两遍之间先 `aa force-stop`，第二遍由 `hapsim run` 重新 install/launch（同一
 HAP）。证据根 `evidence/` 有 `SHA256SUMS`，每个 run 目录也有自己的
@@ -144,8 +147,9 @@ evidence/
   run1|run2/
     run.json run.stderr                # hapsim run 的 JSON 与事件
     hapsim/{screenshot.png,uitree.json,hilog.txt}  # 产品路径自采的三件套副本
+                                                    # （hilog.txt 用 --hilog-tag HAPSIM_P6）
     01-home-initial … 07-settings-scrolled/{screenshot.png,uitree.json,uitree-canon.txt}
-    hilog.txt                          # HAPSIM_P6 早期+晚期快照
+    hilog.txt                          # HAPSIM_P6 早期+晚期快照（另抓，兜底）
     SHA256SUMS
   consistency.txt                       # 两遍逐步 canonical UITree 对比
   SHA256SUMS
@@ -170,7 +174,7 @@ evidence/
 | 长页面滚动后 UITree | 正常：swipe 后可见行集合与 `P6-SETTINGS-TAIL` 更新；触底后集合稳定 | 无需改 |
 | media / 多语言资源加载 | 正常：image 中心像素 `#1E88E5`；locale 解析为 `Hapsim English (en_US)`（base/zh_CN/en_US 均在源码） | 无需改 |
 | **就绪等待依赖框架回显的 bundleName 属性** | **真缺口（依赖实现细节）**：`wait_for_app` 旧判据把“dump 里出现 bundle 字符串”当成窗口存在；实际是 `uitest dumpLayout -b` 在 `children[0].attributes.bundleName` 回显了 bundle（框架行为，不是应用文本）——该回显是 incidental 的，且真实 dump 的带 type 节点在 `children[0]` 而不是顶层 | **小修**：改为“dump 描述真实窗口（任意节点 `attributes.type` 非空）”。默认关闭语义不变，JSON/事件/权限契约不变；`p5d3e.sh` fake 改成真实形状且不含 bundle 的窗口树并保留 `ready-missing` 用例，旧判据回退即红（见 §7） |
-| `hilog.txt` 固定 `-T HAPSIM_O4` | 已知限制：非 O4 应用该 tag 为空，`hilogLines=0`（合法） | 不改产品契约；本 App 的 `HAPSIM_P6` 由 `e2e.sh` 另抓（`runN/hilog.txt`）。已补进 `docs/O4-EMULATOR.md` §7.7 |
+| `hilog.txt` 曾固定 `-T HAPSIM_O4` | 原限制：非 O4 应用该 tag 为空，`hilogLines=0`（合法） | **P6-2A 已修**：产品新增 `--hilog-tag`（默认 `HAPSIM_O4` 保持兼容），`e2e.sh` 传 `HAPSIM_P6`，产品自采 `runN/hapsim/hilog.txt` 非空且含启动 marker；早/晚期另抓仍保留作交互 marker 与日志环兜底。见 `docs/O4-EMULATOR.md` §7.7 |
 | `aa force-stop` + 立即 `aa start` 的竞态 | 开发中观察到一次失败轮询中应用不在前台；修复就绪判据后两遍均未再需要额外 start 重试 | 未单独改；`launch` 已有“缺成功标记最多重试 3 次”的既有处理 |
 
 ## 7. `--via-emulator` 小修：就绪判据（含突变自证）
@@ -219,8 +223,8 @@ $ cargo test -p hapsim-run            # rc!=0：readiness_counts_a_real_nested_w
 $ ./tests/integration/p5d3e.sh        # rc=1（真实形状的 fake 窗口树不再被识别）
 # 还原后：单测绿、p5d3e rc=0
 
-`cargo test -p hapsim-run`：45 passed（新增真实嵌套形状单测）。workspace
-总数因此从 213 变为 214（192 单元 + 22 CLI），README 的权威声明已同步。
+`cargo test -p hapsim-run`：46 passed（含真实嵌套形状与 hilog tag 单测）。
+P6-2A 后 workspace 总数为 216（194 单元 + 22 CLI），README 的权威声明已同步。
 
 ## 8. 限制 / 未做
 
@@ -228,8 +232,8 @@ $ ./tests/integration/p5d3e.sh        # rc=1（真实形状的 fake 窗口树不
 - 两遍截图不做像素级相等断言（时钟/光标），只锁 canonical UITree 文本/结构。
 - `--via-emulator` 不点击、不做业务断言；本目录的交互与断言都在 `e2e.sh`
   （这是 P6-1B 的验证范围，不是产品契约）。
-- `hilog -T` 固定 tag 与 `-b <bundle>` 的窗口过滤是现有产品边界；多 ability/
-  多窗口场景未在本批覆盖，若需要应另立 item。
+- `hilog -T` 的 tag 默认 `HAPSIM_O4`、可用 `--hilog-tag` 覆盖；`-b <bundle>`
+  的窗口过滤是现有产品边界。多 ability/多窗口场景未在本批覆盖，若需要应另立 item。
 - 同一 device 上请串行运行 `run --via-emulator`：guest 临时文件是固定常量，
   不支持并发。
 - `e2e.sh` 故意不接入 `run-all.sh`：它需要窗口+模拟器，属于证据工具。

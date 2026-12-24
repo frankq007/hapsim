@@ -117,9 +117,9 @@ shim 的诚实边界：它只拦截不实现，ABI 只是“调用不崩”的�
 
 ### 测试计数（README 为单一来源）
 
-- workspace `cargo test`：**214 = 192 单元 + 22 CLI 黑盒契约**
-  （[README.md](../README.md)「状态」表）。本批复核
-  `cargo test --workspace` 仍为 214，与 README 一致。
+- workspace `cargo test`：**216 = 194 单元 + 22 CLI 黑盒契约**
+  （[README.md](../README.md)「状态」表）。`P6-2A`（`--hilog-tag`）复核
+  `cargo test --workspace` 为 216，与 README 一致。
 - native shim 宿主语义：**198 checks**（`native/shims/tests/run.sh`，
   [README.md](../README.md)「P5-A/P5-B/P5-C native shim」）。
 - 若门禁跑出不同数字，先报告差异，不自行改口径。

@@ -3757,7 +3757,7 @@ engine 字段。
 
 | 项 | 契约 |
 |---|---|
-| stdout | **进入 `run_emulator` 之后**恒为一个 JSON 文档（`schemaVersion: 1`、`viaEmulator: true`、`bundle/module/ability/hap/hapSha256/device/evidenceDir/evidence/hilogLines/appStarted/exitCode`，失败时另有 `failureReason` 与 `failureDetail`），无论是否 `--json`。接管前的用法/解析、HAP 预检、profile 失败沿用既有 CLI 错误契约：`--json` 时 stdout 是既有 error 文档（无 `viaEmulator` 键），无 `--json` 时 stdout 为空；调用方不能假设 exit 2 时 stdout 一定是 JSON |
+| stdout | **进入 `run_emulator` 之后**恒为一个 JSON 文档（`schemaVersion: 1`、`viaEmulator: true`、`bundle/module/ability/hap/hapSha256/device/evidenceDir/evidence/hilogLines/hilogTag/appStarted/exitCode`，失败时另有 `failureReason` 与 `failureDetail`），无论是否 `--json`。接管前的用法/解析、HAP 预检、profile 失败沿用既有 CLI 错误契约：`--json` 时 stdout 是既有 error 文档（无 `viaEmulator` 键），无 `--json` 时 stdout 为空；调用方不能假设 exit 2 时 stdout 一定是 JSON |
 | stderr | `HAPSIM-EMU-START/INSTALL/LAUNCH/COLLECT`，失败时单个 `HAPSIM-EMU-FAIL reason=<token> detail=<sanitized>`；不打印伪造的 `HAPSIM-RUN exit` |
 | reason | `hdc-missing` `emulator-not-running` `device-ambiguous` `install-failed` `launch-failed` `collect-failed` `evidence-dir-invalid` `config` |
 | exit | 0 成功；1 设备/安装/启动/采集失败；2 配置/环境（非法组合、hdc 缺失、evidence 目录非法） |
@@ -3782,7 +3782,8 @@ engine 字段。
 
 - 子进程一律 `std::process::Command` 的 argv 数组，绝不拼 host shell；
 - hdc 唯一的远程 shell 参数只由固定常量与匹配 `^[A-Za-z0-9_.]+$` 的
-  bundle/module/ability 组成；device id 匹配 `^[A-Za-z0-9_.:-]+$`；
+  bundle/module/ability、匹配 `^[A-Za-z0-9_.-]+$` 的 hilog tag 组成；
+  device id 匹配 `^[A-Za-z0-9_.:-]+$`；
   guest 临时路径是固定常量，用户文本永不进入 guest shell；
 - evidence 目录按词法规范化后必须留在实例根内；逐级 `lstat`，目录须为
   本人拥有、非符号链接、非组/其他可写；文件
@@ -3792,6 +3793,14 @@ engine 字段。
   C0/C1/U+2028/U+2029，安全集 `[A-Za-z0-9._:@/+\-]` 之外替换 `_`，截到
   64 个 UTF-16 code unit 后加 `...`），hostile device id / detail 不能
   新增空格或第二行，也不能伪造 `appStarted=`。
+
+**采证**：截图（固定 guest PNG 路径 `snapshot_display`）、UITree（固定
+guest JSON 路径 `uitest dumpLayout`）之后，用 `hilog -x -T <tag>` 抓
+hilog；tag 默认 `HAPSIM_O4`（O4 demo 的 tag，保持兼容），非 O4 应用可用
+`--hilog-tag TAG` 覆盖为自己的 tag（只在 `--via-emulator` 下可用，字符集
+如上；非法值在任何 HAP 读取/hdc 调用之前以 usage error、exit 2 拒绝）。
+该 tag 同时写入 JSON 的 `hilogTag`，因此默认值与显式值可以从文档区分。
+hilog 允许为空并照常写文件（`hilogLines=0`）。
 
 **验收**：`tests/integration/p5d3e.sh`（fake hdc，硬门禁：成功流、设备
 0/多/显式选择、hostile token、安装/启动/采集失败矩阵、evidence 逃逸与

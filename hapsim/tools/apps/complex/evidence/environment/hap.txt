@@ -1,6 +1,6 @@
 hap=/home/frankq/myapksim/hapsim/tools/apps/complex/dist/entry-default-signed.hap
-sha256=65a8b31def5e1296128f453a6f3494ab0074d28fcdbbd0cbb8f21e7e37b9bc6c
-size=98455
+sha256=70e2f28cc4f121bc97846856cc9da4e46cb54dede1bbcf91a5e7eb253de5e937
+size=98454
 bundle=com.hapsim.p6complex
 ability=EntryAbility
 udid=454D5504C4E5805838360776889C1EEB84CA9A122531F7061931D00000000000

@@ -5,23 +5,24 @@
   "device": "127.0.0.1:5555",
   "evidence": {
     "hilog": {
-      "path": "/tmp/hapsim-p6-e2e.nMK3JC/data-run1/run/p6/evidence/hilog.txt",
-      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      "path": "/tmp/hapsim-p6-e2e.8xV56U/data-run1/run/p6/evidence/hilog.txt",
+      "sha256": "336e692a34b007804bc57b5cf490f0ba5c83bf950b4c2fb58bffd34a6d7c6df8"
     },
     "screenshot": {
-      "path": "/tmp/hapsim-p6-e2e.nMK3JC/data-run1/run/p6/evidence/screenshot.png",
-      "sha256": "ffe7c7c3a838d68129ab8e60963f8be6741ab079b3b9529cc41c69d4772d134a"
+      "path": "/tmp/hapsim-p6-e2e.8xV56U/data-run1/run/p6/evidence/screenshot.png",
+      "sha256": "65ad14bec8e7e2fac3e2a2fb2c956a2541a61f16c4538d05695b8f79e84e17e1"
     },
     "uitree": {
-      "path": "/tmp/hapsim-p6-e2e.nMK3JC/data-run1/run/p6/evidence/uitree.json",
-      "sha256": "83d8214741aa0facd6ee3b139729c91ecb520653fec2de58eb0eea04ca9f0251"
+      "path": "/tmp/hapsim-p6-e2e.8xV56U/data-run1/run/p6/evidence/uitree.json",
+      "sha256": "84fc260207379ea568c6f6c746486b140841deda81635139d2f24650e517510c"
     }
   },
-  "evidenceDir": "/tmp/hapsim-p6-e2e.nMK3JC/data-run1/run/p6/evidence",
+  "evidenceDir": "/tmp/hapsim-p6-e2e.8xV56U/data-run1/run/p6/evidence",
   "exitCode": 0,
   "hap": "/home/frankq/myapksim/hapsim/tools/apps/complex/dist/entry-default-signed.hap",
-  "hapSha256": "65a8b31def5e1296128f453a6f3494ab0074d28fcdbbd0cbb8f21e7e37b9bc6c",
-  "hilogLines": 0,
+  "hapSha256": "70e2f28cc4f121bc97846856cc9da4e46cb54dede1bbcf91a5e7eb253de5e937",
+  "hilogLines": 6,
+  "hilogTag": "HAPSIM_P6",
   "module": "entry",
   "schemaVersion": 1,
   "viaEmulator": true
