@@ -394,6 +394,12 @@ pub mod reason {
     /// The ZIP/DEFLATE structure is malformed (bad signature, truncation,
     /// size mismatch, duplicate metadata entry) or the CRC-32 does not match.
     pub const HAP_ZIP_INVALID: &str = "hap-zip-invalid";
+    /// The end-of-central-directory record carries a non-empty comment.  The
+    /// device refuses any non-empty EOCD comment, and preflight is an
+    /// installability prediction, so hapsim refuses it too.  The comment is
+    /// never echoed (no injection surface); the distinction from
+    /// [`HAP_ZIP_INVALID`] is comment presence, not structural damage.
+    pub const HAP_ZIP_COMMENT: &str = "hap-zip-comment";
     /// `module.json`/`config.json` is not valid JSON or is not valid UTF-8.
     pub const HAP_JSON_INVALID: &str = "hap-json-invalid";
     /// A metadata value failed the `hapsim_plan::hap_meta` whitelist:

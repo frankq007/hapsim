@@ -516,7 +516,6 @@ ACCEPT_CATEGORIES = frozenset([
     "resource-missing", "resource-empty", "module-type-invalid",
     "metadata-version-unverified", "permission-undeclared", "api-version-newer",
     "api-version-mismatch", "metadata-unknown-field", "zip-trailing-data",
-    "zip-eocd-comment",
 ])
 REJECT_CATEGORIES = frozenset([
     "bundle-name-invalid", "symlink", "path-traversal", "name-invalid",
@@ -525,6 +524,10 @@ REJECT_CATEGORIES = frozenset([
     "multi-module-dependency-combo", "hsp-standalone", "json-invalid",
     "json-duplicate-key", "metadata-version-code-invalid", "zip-crc-mismatch",
     "zip-encrypted",
+    # Owner ruling 2026-12-24: the device refuses any non-empty EOCD comment,
+    # and preflight is an installability prediction, so a non-empty comment is
+    # now refused as hap-zip-comment.  The corpus bytes are unchanged.
+    "zip-eocd-comment",
 ])
 # Per-id exceptions to the category prior: the bare preflight deliberately does
 # not validate app.versionName (installing does), so a missing versionName is

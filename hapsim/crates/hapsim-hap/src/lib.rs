@@ -23,7 +23,9 @@
 //! and mapped the same way.  Entry names must be relative, use `/`, contain
 //! no NUL, `\`, `.`/`..` component or drive letter; symbolic-link entries are
 //! refused.  All of these are `hap-zip-unsafe`.  Malformed structures and bad
-//! CRC-32 are `hap-zip-invalid`; a file without an EOCD is `hap-not-zip`.
+//! CRC-32 are `hap-zip-invalid`; a file without an EOCD is `hap-not-zip`; a
+//! non-empty EOCD archive comment is `hap-zip-comment` (the device refuses
+//! any non-empty comment, and preflight predicts installability).
 //!
 //! `module.json5` is the source form; a built HAP carries the compiled
 //! `module.json`, which is what P4-A reads.
@@ -104,6 +106,7 @@ fn scan_error(path: &Path, err: eocd::ScanError) -> Error {
         eocd::Problem::Unsupported => reason::HAP_ZIP_UNSUPPORTED,
         eocd::Problem::Invalid => reason::HAP_ZIP_INVALID,
         eocd::Problem::TooLarge => reason::HAP_ENTRY_TOO_LARGE,
+        eocd::Problem::Comment => reason::HAP_ZIP_COMMENT,
     };
     hap_error(path, token, err.detail)
 }

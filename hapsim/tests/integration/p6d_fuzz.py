@@ -27,9 +27,10 @@ Oracle per case (asserted for text and ``--json`` forms):
   of the known ``hap-*`` reason tokens (and the expected one where the operator
   targets a limit we enforce ourselves);
 * an unexpected success is refused: ``preflight=ok`` is only accepted for the
-  cases in the explicit allowed-OK table (valid EOCD comment injection must be
-  OK *and* must not echo the injected text; flipping bytes in an entry that
-  preflight never reads is harmless by construction).
+  cases in the explicit allowed-OK table (flipping bytes in an entry that
+  preflight never reads is harmless by construction).  A non-empty EOCD
+  comment is refused with ``hap-zip-comment`` (the device refuses any
+  non-empty comment), and its text must never be echoed.
 
 Not covered (documented in DESIGN): real decompression bombs (multi-tens-of-MB
 zero blocks) -- they exhaust the test host; only the declared-size lie is
@@ -61,6 +62,7 @@ KNOWN_REASONS = frozenset(
         "hap-zip-unsafe",
         "hap-zip-unsupported",
         "hap-zip-invalid",
+        "hap-zip-comment",
         "hap-json-invalid",
         "hap-metadata-invalid",
         "hap-metadata-mismatch",
@@ -77,7 +79,7 @@ INJECT_MARKER = "P6D-INJECTED-EVENT"
 # existing tests already require.  This is the "known bad class must not be
 # OK" net.
 #
-# Coverage split with p4.sh: of the 74 mutations below, 43 pin only a *typed*
+# Coverage split with p4.sh: of the 75 mutations below, 43 pin only a *typed*
 # failure (any known hap-* code); the exact token and branch detail are pinned
 # by p4.sh's per-fixture assertions.  Branch-level example: dropping the
 # `name.is_empty()` arm inside validate_name (lib.rs:621) leaves this gate
@@ -396,9 +398,18 @@ def op_eocd_comment_len_bad(buf, model, seed):
     struct.pack_into("<H", buf, model["eocd"] + 20, 3 + seed)
 
 
+def op_comment_benign(buf, model, seed):
+    # A legal EOCD comment with no forged line.  The device refuses any
+    # non-empty EOCD comment, so preflight must refuse it as hap-zip-comment.
+    comment = b"benign-comment"
+    struct.pack_into("<H", buf, model["eocd"] + 20, len(comment))
+    buf.extend(comment)
+
+
 def op_comment_inject_valid(buf, model, seed):
     # A legal EOCD comment that carries a fake event line.  The archive stays
-    # valid, so preflight is expected to be OK -- but nothing may echo it.
+    # structurally valid, but a non-empty comment is refused (device-aligned);
+    # nothing may echo the injected text.
     comment = ("\n%s bundle=evil ability=Evil" % INJECT_MARKER).encode()
     struct.pack_into("<H", buf, model["eocd"] + 20, len(comment))
     buf.extend(comment)
@@ -567,7 +578,8 @@ SPECS = [
     ("lie_entries_under", "good-both", "fail", "hap-zip-invalid", [1]),
     ("lie_entries_over", "good-both", "fail", "hap-zip-invalid", [1]),
     ("eocd_comment_len_bad", "good-deflate", "fail", "hap-not-zip", [1, 2]),
-    ("comment_inject_valid", "good-deflate", "ok", None, [1, 2]),
+    ("comment_benign", "good-deflate", "fail", "hap-zip-comment", [1]),
+    ("comment_inject_valid", "good-deflate", "fail", "hap-zip-comment", [1, 2]),
     ("trailing_append", "good-deflate", "fail", "hap-not-zip", [1, 2]),
     # truncation: tail, head, mid-central, mid-EOCD
     ("truncate_tail", "good-deflate", "fail", None, [1, 2, 3]),

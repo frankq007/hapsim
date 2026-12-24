@@ -18,7 +18,8 @@
 //!
 //! Problems map to the preflight reason tokens via [`Problem`]:
 //! `NotZip` → `hap-not-zip`, `Unsupported` → `hap-zip-unsupported`,
-//! `TooLarge` → `hap-entry-too-large`, `Invalid` → `hap-zip-invalid`.
+//! `TooLarge` → `hap-entry-too-large`, `Invalid` → `hap-zip-invalid`,
+//! `Comment` → `hap-zip-comment`.
 
 use crate::{MAX_CENTRAL_DIR_BYTES, MAX_ENTRIES};
 
@@ -34,6 +35,10 @@ pub(crate) enum Problem {
     Unsupported,
     Invalid,
     TooLarge,
+    /// The EOCD record carries a non-empty archive comment.  The device
+    /// refuses any non-empty EOCD comment, and preflight predicts
+    /// installability, so hapsim aligns with the device.
+    Comment,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +111,16 @@ pub(crate) struct ScanLimits {
 /// Validate the EOCD fields the `zip` crate does not expose.
 pub(crate) fn scan_limits(data: &[u8]) -> Result<ScanLimits, ScanError> {
     let eocd = find_eocd(data)?;
+    // The device refuses any non-empty EOCD comment (benign and forged
+    // comments get the same device error), so a bare-preflight accept would
+    // mispredict installability.  The comment is never echoed, so this is not
+    // an injection defense; it is installability alignment.
+    if read_u16(data, eocd + 20)? != 0 {
+        return Err(ScanError::new(
+            Problem::Comment,
+            "EOCD record carries a non-empty archive comment",
+        ));
+    }
     let disk = read_u16(data, eocd + 4)?;
     let central_disk = read_u16(data, eocd + 6)?;
     let entries_disk = read_u16(data, eocd + 8)?;
@@ -355,16 +370,16 @@ mod tests {
     }
 
     #[test]
-    fn accepts_an_empty_archive_with_a_comment() {
+    fn rejects_a_nonempty_archive_comment() {
+        // The device refuses any non-empty EOCD comment, so preflight must
+        // too: this is the benign control, not a malformed archive.
         let mut data = eocd(0, 0, 0, 0, 0, 0);
         let len = data.len();
         data[len - 2..].copy_from_slice(&3u16.to_le_bytes());
         data.extend_from_slice(b"abc");
-        let limits = scan_limits(&data).unwrap();
-        assert_eq!(
-            walk_central_directory(&data, 0, limits.eocd, limits.declared_entries).unwrap(),
-            0
-        );
+        let err = scan_limits(&data).unwrap_err();
+        assert_eq!(err.problem, Problem::Comment);
+        assert!(err.detail.contains("comment"), "{}", err.detail);
     }
 
     #[test]

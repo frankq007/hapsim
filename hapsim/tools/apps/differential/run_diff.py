@@ -396,8 +396,9 @@ def disposition_for(row):
         if MISSING_PROP_RE.search(row.get("device_detail", "")):
             return "device install-manifest requirement, outside the bare-preflight input contract"
         if category == "zip-eocd-comment":
-            return ("retain: legal EOCD comment is never echoed, so there is no injection risk; "
-                    "device refuses it — option: reject non-empty comments to match the device")
+            return ("device-aligned: owner ruled 2026-12-24 that preflight refuses any "
+                    "non-empty EOCD comment as hap-zip-comment (see P7 ruling commit); "
+                    "this evidence row was collected before that change")
         if category in (
                 "metadata-version-unverified", "api-version-newer", "api-version-mismatch",
                 "permission-undeclared", "resource-empty", "resource-missing"):

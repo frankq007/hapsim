@@ -82,6 +82,7 @@ KNOWN_REASONS = frozenset(
         "hap-zip-unsafe",
         "hap-zip-unsupported",
         "hap-zip-invalid",
+        "hap-zip-comment",
         "hap-json-invalid",
         "hap-metadata-invalid",
         "hap-metadata-mismatch",

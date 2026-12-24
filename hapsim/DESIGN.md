@@ -191,7 +191,11 @@ CLI 定位 pack（`~/.hapsim/packs/<version>/hapsim` 或 `HAPSIM_HOME`），
   locator/哨兵、条目数与 central directory 大小上限）与安全策略，不做
   条目级自解析。支持 stored(0) 与 deflate(8)；ZIP64、多盘、加密条目、
   其它压缩方法 → `hap-zip-unsupported`；结构损坏/截断/CRC-32 不符/重复
-  元数据条目 → `hap-zip-invalid`；没有 EOCD → `hap-not-zip`。
+  元数据条目 → `hap-zip-invalid`；没有 EOCD → `hap-not-zip`；EOCD 带非空
+  archive comment → `hap-zip-comment`（设备对任何非空 EOCD 注释一律拒绝，
+  预检作为可安装性预测与设备对齐；识别动机是注释从不回显、无注入面，但
+  作为可安装性预测必须一致。该 token 只看注释是否存在，结构问题仍归
+  `hap-zip-invalid`）。
 - **inflate**：解压由 `flate2` 完成；只读 `module.json`/`config.json`，
   用 `Read::take(声明大小 + 1)` 封顶（另受 1 MiB 上限约束），输出超过
   声明 → `hap-entry-too-large`，不无限解压；任何非法/截断流 → 明确
@@ -333,22 +337,25 @@ Step 2，入口见 Step 6）：
   时钟或目录枚举顺序；变异体写入 `tempfile.mkdtemp`，不入库。算子覆盖：
   单/多字节翻转（本地头、中央目录、EOCD、数据区）；name/extra/comment
   长度与 compressed/uncompressed size 篡改（超上限、超声明、欠声明）；
-  EOCD offset/size/条目数/注释长度、追加与截断（头/中央目录/EOCD 中途）；
+  EOCD offset/size/条目数/注释长度、非空 EOCD 注释、追加与截断（头/中央
+  目录/EOCD 中途）；
   非 UTF-8/超长/绝对路径/`..`/反斜杠/盘符/NUL 名；符号链接标志；ZIP64
-  哨兵、多盘、加密标志、未知压缩；以及合法 EOCD 注释注入伪事件行。
+  哨兵、多盘、加密标志、未知压缩；以及非空 EOCD 注释（良性/伪造事件行，
+  一律 `hap-zip-comment`）。
 - **断言**：共用真实 CLI 子进程作为 oracle（文本 + `--json` 两种）。任何
   case 的 rc 只能是 0 或 2（不是 101/信号），stderr/stdout 不含
   `panicked at`/`RUST_BACKTRACE`/`stack backtrace`；失败必须 exit 2、
   stderr 单行、`--json` 的 `error.code` 属于已知 `hap-*` 集合（限额类
   另断言具体 token，如 `hap-entry-too-large`/`hap-zip-unsafe`）；成功只
-  允许出现在**显式 allowed-OK 表**（合法注释注入须 OK 且不回显伪事件行、
-  翻转预检从不读取的非元数据 payload），其它任何 `preflight=ok` 即失败。
+  允许出现在**显式 allowed-OK 表**（翻转预检从不读取的非元数据 payload），
+  其它任何 `preflight=ok` 即失败；非空 EOCD 注释必须 exit 2
+  `hap-zip-comment` 且不得回显注释文本。
   另有一张“已知坏类 fixture 必须失败”的固定表（zip-slip/符号链接/坏名/
   缺 entry/坏 metadata/zip64 与多盘/size 谎报等按现有 token），保证既有防护不回退。
 - **限额不可绕过**：`超上限声明`（元数据 1 MiB、总量 64 MiB）与
   “4 MiB 中央目录附近”（声明 `cd_size` 超限 + 既有 `big-cd-lie` 实际
   遍历超限）都断言既有类型化 token。
-- **规模与时间**：106 例（7 baseline + 25 known-bad + 74 变异），fuzz 体
+- **规模与时间**：107 例（7 baseline + 25 known-bad + 75 变异），fuzz 体
   ≤60s 硬预算（`timeout`，实测 ~0.3s）；`run-all.sh` 在 P4 之后接入。
   同一提交两次运行用例输出逐字节一致（仅 wrapper 的 `elapsed=` 行）。
   变异抽查：去掉符号链接拒绝、去掉 `validate_name` 白名单，各自使对应
@@ -357,32 +364,32 @@ Step 2，入口见 Step 6）：
   只测“声明解压尺寸超上限”的头部谎言且不解压；签名验证语义不在 P4-A
   （预检不校验签名），设备侧行为不在进程内可测。
 - **同族未覆盖/候选（只记录，未实现）**：① 重复 `module.json`/
-  `config.json` 的拒绝（lib.rs:275/:284）；② `archive.len()` 与真实遍历
-  条目数的交叉核对（lib.rs:159）；③ 安装侧 `validate_bundle_name`
+  `config.json` 的拒绝（lib.rs:278/:287）；② `archive.len()` 与真实遍历
+  条目数的交叉核对（lib.rs:162）；③ 安装侧 `validate_bundle_name`
   （`crates/hapsim-install/src/lib.rs:65`）的独立黑盒。三者都是同族
   fail-closed 看守，当前没有专门用例。
 - **`extract_to` 纵深与层叠点清单（P6-D follow-up）**：`HapPackage::open`
   先 `read_and_verify` + `preflight_bytes`；预检只对 `module.json`/
   `config.json` 做声明尺寸检查（`check_declared_metadata_size`，
-  lib.rs:258-264 只走 `target.is_some()` 分支），不检查其它条目的声明
-  尺寸。因此名称/符号链接的 `extract_to` 重检查（lib.rs:396/397）在 CLI
+  lib.rs:261-267 只走 `target.is_some()` 分支），不检查其它条目的声明
+  尺寸。因此名称/符号链接的 `extract_to` 重检查（lib.rs:399/400）在 CLI
   安装路径上到不了（`hapsim tests/hap/symlink.hap` 在预检即
   `hap-zip-unsafe`），只能由直接构造 `HapPackage { path, data }` 的原生
-  单测看守；而 `copied != declared`（lib.rs:439）对非元数据条目是**唯一**
+  单测看守；而 `copied != declared`（lib.rs:442）对非元数据条目是**唯一**
   看守且 CLI 可达，由 P4-B 黑盒覆盖。每项的内层检查、外层看守与用例
   （下表行号以 `4f6845b` 之后（含本批）的 HEAD 为准）：
 
 | 层叠点 | 内层（函数/行） | 外层看守 | 现有用例 / 结论 |
 |---|---|---|---|
-| 结构上限（EOCD/条目数/4 MiB 遍历/ZIP64/多盘） | `read_and_verify` lib.rs:136 | 无更外层（CLI 入口） | p4 `big-cd-lie`/`under-cdsize`/`entry-count`（fixture `too-many-entries.hap`）；`eocd.rs` 单测 |
-| `take(declared+1)` 尺寸重查 | `read_text` lib.rs:563 | `check_declared_metadata_size` lib.rs:114（1 MiB） | 单测 `oversize_metadata_entry_is_too_large_before_inflating`；p4 `huge`/`bomb`（fixture `huge-entry.hap`/`zip-bomb.hap`）；p6d `lie_usize_*` |
-| 64 MiB 总量（声明） | `preflight_bytes`：累加语句 `total_uncompressed` lib.rs:242（`checked_add` 到 `total_uncompressed`）；上限判据 `MAX_TOTAL_UNCOMPRESSED_BYTES` lib.rs:251（`if total_uncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES`） | 无 | p4 `total`（fixture `total-too-large.hap`）；p6d `total_sum_lie` |
-| 64 MiB 总量（实际写出） | `extract_to` lib.rs:457 | 预检声明总量上限（判据 `MAX_TOTAL_UNCOMPRESSED_BYTES` lib.rs:251；拷贝长度必须等于声明，实际=声明） | **依赖 lib.rs:439（原 :431）的 `copied != declared` 唯一等式**：拷贝长度必须等于声明，故实际写出总量=声明总量；若该等式失效，本“按构造不可达”结论同时失效。构造需真写 64 MiB，未加用例（记录）。P6-H（4f6845b）只改 metadata 解析，未改 `extract_to`，该依赖仍成立 |
-| `enclosed_name()` 逃逸重查 | preflight lib.rs:224 / `extract_to` lib.rs:407 | `validate_name` lib.rs:621 先拒 `..`/绝对/盘符/反斜杠/NUL/空 | p4 `zip-slip`/`absolute`（fixture `absolute-path.hap`）/`empty-name`（detail 断言）；extract_to 侧按构造不可达（`validate_name` 判据覆盖同一输入） |
-| 名称/符号链接重检查 | `extract_to` lib.rs:396/397 | preflight lib.rs:223/231 | 新增单测 `package_extraction_rechecks_unsafe_names_without_preflight`、`package_extraction_rechecks_symlink_entries`；P4-B `symlink` 安装用例（两层文本相同，不能钉层；零残留） |
-| 复制长度 `copied != declared` | `extract_to` lib.rs:439（唯一看守） | 预检**不**检查非元数据条目的声明尺寸（lib.rs:258-264 仅 `module.json`/`config.json`） | 单测 `package_extraction_rejects_an_over_declared_size`；P4-B `installable-v1-size-lie`（exit 2、`hap-zip-invalid`、`produced 26 bytes but declares 27`、未激活版本、无 `.tmp-*`/`.old-*`）；CLI 可达。Err 时 dest 内容未定义（可能是已复制前缀），调用方必须丢弃；install 侧 `remove_dir_all` 丢弃临时树（`crates/hapsim-install/src/lib.rs:80/:95`） |
-| 0700/0600 与 umask | `create_private_parents` / `OpenOptions::mode` lib.rs:419、477 | 无（显式 mode + `set_permissions`） | 单测 `package_extracts_every_file_with_private_modes`；p4 P4-B 权限断言 |
-| 二次 `ZipArchive::new`（TOCTOU） | `extract_to` lib.rs:387 | 同一 `self.data` 内存字节，`open()` 只读盘一次 | 无 TOCTOU；代码审查 |
+| 结构上限（EOCD/条目数/4 MiB 遍历/ZIP64/多盘） | `read_and_verify` lib.rs:139 | 无更外层（CLI 入口） | p4 `big-cd-lie`/`under-cdsize`/`entry-count`（fixture `too-many-entries.hap`）；`eocd.rs` 单测 |
+| `take(declared+1)` 尺寸重查 | `read_text` lib.rs:566 | `check_declared_metadata_size` lib.rs:117（1 MiB） | 单测 `oversize_metadata_entry_is_too_large_before_inflating`；p4 `huge`/`bomb`（fixture `huge-entry.hap`/`zip-bomb.hap`）；p6d `lie_usize_*` |
+| 64 MiB 总量（声明） | `preflight_bytes`：累加语句 `total_uncompressed` lib.rs:245（`checked_add` 到 `total_uncompressed`）；上限判据 `MAX_TOTAL_UNCOMPRESSED_BYTES` lib.rs:254（`if total_uncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES`） | 无 | p4 `total`（fixture `total-too-large.hap`）；p6d `total_sum_lie` |
+| 64 MiB 总量（实际写出） | `extract_to` lib.rs:460 | 预检声明总量上限（判据 `MAX_TOTAL_UNCOMPRESSED_BYTES` lib.rs:254；拷贝长度必须等于声明，实际=声明） | **依赖 lib.rs:442（原 :431）的 `copied != declared` 唯一等式**：拷贝长度必须等于声明，故实际写出总量=声明总量；若该等式失效，本“按构造不可达”结论同时失效。构造需真写 64 MiB，未加用例（记录）。P6-H（4f6845b）只改 metadata 解析，未改 `extract_to`，该依赖仍成立 |
+| `enclosed_name()` 逃逸重查 | preflight lib.rs:227 / `extract_to` lib.rs:410 | `validate_name` lib.rs:624 先拒 `..`/绝对/盘符/反斜杠/NUL/空 | p4 `zip-slip`/`absolute`（fixture `absolute-path.hap`）/`empty-name`（detail 断言）；extract_to 侧按构造不可达（`validate_name` 判据覆盖同一输入） |
+| 名称/符号链接重检查 | `extract_to` lib.rs:399/400 | preflight lib.rs:226/234 | 新增单测 `package_extraction_rechecks_unsafe_names_without_preflight`、`package_extraction_rechecks_symlink_entries`；P4-B `symlink` 安装用例（两层文本相同，不能钉层；零残留） |
+| 复制长度 `copied != declared` | `extract_to` lib.rs:442（唯一看守） | 预检**不**检查非元数据条目的声明尺寸（lib.rs:261-267 仅 `module.json`/`config.json`） | 单测 `package_extraction_rejects_an_over_declared_size`；P4-B `installable-v1-size-lie`（exit 2、`hap-zip-invalid`、`produced 26 bytes but declares 27`、未激活版本、无 `.tmp-*`/`.old-*`）；CLI 可达。Err 时 dest 内容未定义（可能是已复制前缀），调用方必须丢弃；install 侧 `remove_dir_all` 丢弃临时树（`crates/hapsim-install/src/lib.rs:80/:95`） |
+| 0700/0600 与 umask | `create_private_parents` / `OpenOptions::mode` lib.rs:422、480 | 无（显式 mode + `set_permissions`） | 单测 `package_extracts_every_file_with_private_modes`；p4 P4-B 权限断言 |
+| 二次 `ZipArchive::new`（TOCTOU） | `extract_to` lib.rs:390 | 同一 `self.data` 内存字节，`open()` 只读盘一次 | 无 TOCTOU；代码审查 |
 
 **P6-E：engine conf/参数解析的确定性变异模糊（`tests/integration/p6e-fuzz.sh`
 + `p6e_fuzz.py`，owner 2026-12-24）**。把“手改 conf / 畸形参数”历史注入面
@@ -2603,6 +2610,8 @@ EOCD）、`hap-entry-missing`（两个元数据条目都没有）、
 输出超限）、`hap-zip-unsafe`（路径逃逸、NUL、反斜杠、绝对路径/盘符、
 `.`/`..`、符号链接）、`hap-zip-unsupported`（ZIP64、多盘、加密、非
 stored/deflate）、`hap-zip-invalid`（结构损坏/截断/CRC/重复条目）、
+`hap-zip-comment`（EOCD 带非空 archive comment；设备对任何非空注释一律
+拒绝，预检与设备对齐。只看注释是否存在，结构问题仍归 `hap-zip-invalid`）、
 `hap-json-invalid`、`hap-metadata-invalid`（`hapsim_plan::hap_meta`
 白名单）、`hap-metadata-mismatch`（config.json 的 bundleName 先过
 `validate_bundle_name`：非法 → `hap-metadata-invalid`，合法但与

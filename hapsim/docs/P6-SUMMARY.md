@@ -98,12 +98,13 @@ P6-2C 改写的历史表述、补 `hap-package-role` token 行与初始守卫。
 ### P6-D：HAP 预检的确定性变异模糊
 
 **做了什么**：新增 `tests/integration/p6d-fuzz.sh` + `p6d_fuzz.py`（Python
-3 标准库），固定种子与固定算子，按 `(base, operator, seed)` 生成 106 例
-（7 baseline + 25 known-bad + 74 变异）到临时目录；oracle 是真实 CLI
+3 标准库），固定种子与固定算子，按 `(base, operator, seed)` 生成 107 例
+（7 baseline + 25 known-bad + 75 变异）到临时目录；oracle 是真实 CLI
 （文本 + `--json`）。断言 rc 只能 0/2、无 panic/abort、失败 stderr 单行且
-`error.code` 属于已知 `hap-*` 集合，成功只允许显式 allowed-OK 表；合法
-EOCD 注释注入必须 OK 且不回显伪事件行。接在 `run-all.sh` 的 P4 之后
-（`f5505e4`）。
+`error.code` 属于已知 `hap-*` 集合，成功只允许显式 allowed-OK 表；非空
+EOCD 注释（良性/伪造）必须 exit 2 `hap-zip-comment` 且不回显注释文本
+（原为 allowed-OK，owner 2026-12-24 裁决对齐设备后收紧）。接在
+`run-all.sh` 的 P4 之后（`f5505e4`）。
 
 **真问题**：
 - `extract_to` 内部的名字/符号链接重检查在 CLI 路径上到不了（预检先拒），
@@ -116,7 +117,7 @@ EOCD 注释注入必须 OK 且不回显伪事件行。接在 `run-all.sh` 的 P4
   由 p4 看守”（`66c3701`、`482d174`，纯文档）。
 
 **验证**：`p6d-fuzz.sh` 硬门禁，≤60 s，无网络/模拟器；同一提交两次输出
-逐字节一致（仅 `elapsed=`）。本次实测 106 例、`HAPSIM-P6D-OK`。
+逐字节一致（仅 `elapsed=`）。本次实测 107 例、`HAPSIM-P6D-OK`。
 
 ### P6-E：engine conf/argv 的确定性变异模糊
 
@@ -330,7 +331,7 @@ README 是数字的单一事实源。本文按 `247c1b4` 在 2026-12-24 实跑�
 | 项 | 实跑结果 | 命令 |
 |---|---|---|
 | workspace `cargo test` | **241 = 216 单元 + 25 CLI 黑盒**（离线、`--locked`） | `CARGO_NET_OFFLINE=true cargo test --workspace --locked` |
-| P6-D | **106 例**，`HAPSIM-P6D-OK cases=106`（实测 0.2 s） | `tests/integration/p6d-fuzz.sh` |
+| P6-D | **107 例**，`HAPSIM-P6D-OK cases=107`（实测 0.2 s） | `tests/integration/p6d-fuzz.sh` |
 | P6-E/P6-F | **165 例**（P6-E 140 + P6-F 25），`HAPSIM-P6E-OK cases=165`（实测 0.3 s） | `tests/integration/p6e-fuzz.sh` |
 | P6-H | **109 例**（4 baseline + 4 known-bad + 101 变异，24 allowed-OK 两侧），`HAPSIM-P6H-OK cases=109`（实测 0.9 s） | `tests/integration/p6h-fuzz.sh` |
 | native shim 宿主测试 | **198 checks** + 事件消毒 **9 checks** | `native/shims/tests/run.sh` |

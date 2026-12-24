@@ -11,29 +11,44 @@ P6-G 的 23 个样本与历史结论全部保留在本轮 60 样本语料中，�
 
 ## 结论摘要
 
+> **判定更新（owner 裁决 2026-12-24）**：设备对**任何非空 EOCD 注释**一律
+> 拒绝（`9568337 install parse unexpected`，良性/伪造两条同码）。裁决：
+> 预检改为**拒绝**非空 EOCD 注释，新 reason `hap-zip-comment`（exit 2）。
+> 本文的 `evidence/p6k/` 证据文件**仍是改动前采集**（采集时 HEAD
+> `6889bf3`，当时预检接受合法注释），保持原样不改写；本文件在“当前预检”
+> 口径下把 `p6d-comment-benign` / `p6d-comment-inject-valid` 两条由
+> **leak 改判为 consistent-reject**。裁决记录在
+> `P7-B: reject non-empty EOCD comments in preflight`（与本文同一提交）。
+> 识别动机是注释从不回显、无注入面，但预检作为可安装性预测必须与设备
+> 一致。
+
 - 语料 **60 个样本**：P6-G 历史 23 个（4 fixture + 17 富 manifest + 2
   P6-D 变异）+ P6-K 新增 37 个（元数据/结构/名称边界、HSP 组合、资源/
   权限/API 变体、5 个新 P6-D 结构变异、JSON 形态）。
 - 本轮实跑 **60/60**，总耗时 **85.8 s**，0 次重试、0 次模拟器重来，未触及
   30 分钟硬上限。
-- 分类（详见下表）：一致接受 **20**、一致拒绝 **11**、一致拒绝但设备侧被
-  安装清单掩盖 **3**、过严（预检拒绝/设备接受）**14**、漏检候选
-  （预检接受/设备拒绝）**5**、不可测 **4**、不可归因 **3**。
-- **5 条“预检接受/设备拒绝”全部有判定**：
-  - 3 条（`fx-good-deflate`、`fx-version-missing`、`rich-version-missing`）
-    是**设备安装清单要求**（`9568259 missing prop`），不在裸预检的输入
-    契约内；安装路径对缺 `versionName` 已有 `install-version-missing`。
-  - 2 条（`p6d-comment-benign`、`p6d-comment-inject-valid`）是**设备拒绝
-    任何非空 EOCD 注释**（`9568337 install parse unexpected`）。合法 ZIP
-    注释被预检接受，且注释内容从不回显，无注入风险；**保留**，并列出
-    “拒绝非空注释以对齐设备”的选项（见“漏检处置”）。
+- 分类（**当前预检**口径；详见下表）：一致接受 **20**、一致拒绝 **13**、
+  一致拒绝但设备侧被安装清单掩盖 **3**、过严（预检拒绝/设备接受）**14**、
+  漏检候选（预检接受/设备拒绝）**3**、不可测 **4**、不可归因 **3**。
+  **采集时**（HEAD `6889bf3`，改动前预检）口径为 20 / 11 / 3 / 14 / **5**
+  / 4 / 3：唯一差异是两条 EOCD 注释样本，当前预检已拒绝，故从 leak 移入
+  consistent-reject。
+- **当前 3 条“预检接受/设备拒绝”**全部是**设备安装清单要求**
+  （`9568259 missing prop`），不在裸预检的输入契约内；安装路径对缺
+  `versionName` 已有 `install-version-missing`（`fx-good-deflate`、
+  `fx-version-missing`、`rich-version-missing`）。
+- **2 条 EOCD 注释已对齐**：`p6d-comment-benign`、`p6d-comment-inject-valid`
+  在证据中记录为预检 `ok` / 设备拒绝（采集时判定 leak）；owner 裁决后
+  预检对 `comment_len > 0` 返回 `hap-zip-comment`，**当前判定为
+  consistent-reject**。注释文本仍从不回显（伪造行 `P6D-INJECTED-EVENT`
+  在证据里也未出现在任何输出）。
 - **14 条“过严”**全部归入既有口径：4 条安全向（符号链接/路径穿越/NUL
   名/`..`）、3 条单 HAP/HSP 口径（单独 HSP ×2 + entry+HSP 组合）、5 条
   ability 名防御性白名单、2 条 JSON 歧义防御（重复键、浮点 `versionCode`）。
   设备对这些都更宽松；保留理由逐条给出。
-- **本轮没有产品代码改动**：没有发现落在预检已声明输入契约内的新漏检，
-  因此不需要改预检、fixture 或黑盒回归。P6-G 的 `bundleName` 修复与历史
-  结论不变。
+- **本轮证据本身未改产品代码**；后续 owner 裁决（见上方判定更新）只把
+  EOCD 非空注释从 accept 改为 `hap-zip-comment` 拒绝，其余口径、fixture
+  字节与历史证据不变。P6-G 的 `bundleName` 修复与历史结论不变。
 
 ## 环境与版本
 
@@ -103,7 +118,9 @@ hapsim             : `target/debug/hapsim`, offline/locked build of HEAD 6889bf3
 
 `round` 列：`P6-G` = P6-G 已有的 23 个样本（原样保留，sha256 未变）；
 `P6-K` = 本轮新增。`companion` 是 entry+HSP 组合样本在设备侧先安装的
-HSP。完整字节复核：`(cd corpus && sha256sum -c SHA256SUMS)`。
+HSP。`expect` 列是**当前预检**先验（两条 EOCD 注释已按 owner 裁决为
+`reject`；语料字节未动，sha256 不变）。完整字节复核：
+`(cd corpus && sha256sum -c SHA256SUMS)`。
 
 | id | round | sha256 | file | source | category | expect | companion | notes |
 |---|---|---|---|---|---|---|---|---|
@@ -159,12 +176,12 @@ HSP。完整字节复核：`(cd corpus && sha256sum -c SHA256SUMS)`。
 | rich-json-dup-bundle | P6-K | `e499d69765547a94f5ee0776c5daf1644d2d458f5db61f6b474e7a6225bc66c6` | rich-json-dup-bundle.hap | rich module.json with a duplicate bundleName key (same value) | json-duplicate-key | reject |  | duplicate bundleName key is ambiguous |
 | rich-json-unknown-in-app | P6-K | `2b18484c405e2e7ee82335329e480e79a698b49850dc5d6b2dcbb9a5f5a4a1f4` | rich-json-unknown-in-app.hap | rich baseline + unknown app/top-level fields | metadata-unknown-field | accept |  | unknown fields must be ignored, not read |
 | rich-json-versioncode-float | P6-K | `cfeaf1d0066a5150076454a1a6737f87d2b7bae01e8a8b785536adbcd52bbec6` | rich-json-versioncode-float.hap | rich baseline app.versionCode=1.5 | metadata-version-code-invalid | reject |  | versionCode is not a non-negative integer |
-| p6d-comment-benign | P6-K | `7204456e064186d958b2f8e3bda395c15d6b07307cba8029b64c8673eee4d389` | p6d-comment-benign.hap | rich baseline + benign EOCD comment | zip-eocd-comment | accept |  | legal EOCD comment with no forged line (control) |
+| p6d-comment-benign | P6-K | `7204456e064186d958b2f8e3bda395c15d6b07307cba8029b64c8673eee4d389` | p6d-comment-benign.hap | rich baseline + benign EOCD comment | zip-eocd-comment | reject |  | legal EOCD comment with no forged line (control); owner 2026-12-24: any non-empty comment is refused |
 | p6d-usize-over | P6-G | `84e4ce7c2d8fceca9626d30fef9e17adf1c23e4360fbf426e55ed55bbd893f58` | p6d-usize-over.hap | rich baseline + p6d op=lie_usize_actual_plus_one seed=1 | size-lie-declared-over | reject |  | - |
 | p6d-dotdot | P6-G | `bc541f7cfe10786aaf8fdedf87b5310f8ededc5eb949c93a294ef80ed5c7c7ef` | p6d-dotdot.hap | rich baseline + p6d op=unsafe_dotdot_name seed=1 | path-traversal | reject |  | - |
 | p6d-flip-central-crc | P6-K | `918273a044884a8cc21cba48af4fa79e7f7c4f85409c912e9c3c9c3b7db890ff` | p6d-flip-central-crc.hap | rich baseline + p6d op=flip_central_crc seed=1 | zip-crc-mismatch | reject |  | central-directory CRC byte flipped |
 | p6d-trailing-append | P6-K | `4943ca06ab2dc761a45a42d180a8f32f9826d0eb789aa8c65ab0a23b03432940` | p6d-trailing-append.hap | rich baseline + p6d op=trailing_append seed=1 | zip-trailing-data | reject |  | NUL bytes appended after the EOCD |
-| p6d-comment-inject-valid | P6-K | `cfae0c9b58f5651486423b0253ecef47e3923650aa063e26c7d053b8bc542995` | p6d-comment-inject-valid.hap | rich baseline + p6d op=comment_inject_valid seed=1 | zip-eocd-comment | accept |  | legal EOCD comment carrying a forged event line |
+| p6d-comment-inject-valid | P6-K | `cfae0c9b58f5651486423b0253ecef47e3923650aa063e26c7d053b8bc542995` | p6d-comment-inject-valid.hap | rich baseline + p6d op=comment_inject_valid seed=1 | zip-eocd-comment | reject |  | legal EOCD comment carrying a forged event line; owner 2026-12-24: any non-empty comment is refused |
 | p6d-lie-usize-zero | P6-K | `0c9d63293f338ac50d2f0ad60f9f59b2f2c767d766add53d3c5b2ca713e94aac` | p6d-lie-usize-zero.hap | rich baseline + p6d op=lie_usize_zero seed=1 | size-lie-declared-zero | reject |  | declared uncompressed size zero |
 | p6d-encrypted-flag | P6-K | `f4b9e7c395af62a51688bc63edba5940fd8f2ecb554401b553a50e2efca0c6bd` | p6d-encrypted-flag.hap | rich baseline + p6d op=encrypted_flag seed=1 | zip-encrypted | reject |  | encrypted flag set on the metadata entry |
 
@@ -184,8 +201,9 @@ HSP。完整字节复核：`(cd corpus && sha256sum -c SHA256SUMS)`。
   “签名 profile 由另一 SDK 生成”这一类。
 - **HSP**：单独 `module.type=shared`（历史 + 同 bundle 的 library）、
   entry+HSP 组合安装。
-- **结构**（P6-D 算子）：中央目录 CRC 翻位、EOCD 后追加 NUL、合法 EOCD
-  注释（良性 + 伪造事件行）、声明 usize=0、加密标志。
+- **结构**（P6-D 算子）：中央目录 CRC 翻位、EOCD 后追加 NUL、非空 EOCD
+  注释（良性 + 伪造事件行；当前预检一律 `hap-zip-comment` 拒绝）、声明
+  usize=0、加密标志。
 - **JSON**：尾随垃圾、重复 `bundleName` 键、未知 app/top 字段、浮点
   `versionCode`。
 
@@ -194,6 +212,9 @@ HSP。完整字节复核：`(cd corpus && sha256sum -c SHA256SUMS)`。
 `hapsim` 列 = `hapsim <hap> --json` 的 exit 与 token；`device` 列 = 同一
 bundle 的 debug 签名副本在模拟器上的 `hdc install` 文本结论。`P6-G` 行是
 历史样本在本轮同一设备/同一脚本下的复跑结果，已属于 P6-K 语料。
+**两条 EOCD 注释行**的 `hapsim` 值在证据中是采集时的 `ok`；本表按表格
+上方 owner 裁决标注**当前预检**为 `exit-2 hap-zip-comment`，`classification`
+列同时给出采集时→当前。
 
 | id | round | hapsim | device | classification | disposition |
 |---|---|---|---|---|---|
@@ -249,39 +270,45 @@ bundle 的 debug 签名副本在模拟器上的 `hdc install` 文本结论。`P6
 | rich-json-dup-bundle | P6-K | exit-2 `hap-json-invalid` | install-ok `code=` | over-strict | retain: defensive (line-oriented conf / ambiguous parse); device is measurably more lenient |
 | rich-json-unknown-in-app | P6-K | ok `ok` | install-ok `code=` | consistent-accept | no action (both accept) |
 | rich-json-versioncode-float | P6-K | exit-2 `hap-metadata-invalid` | install-ok `code=` | over-strict | retain: defensive (line-oriented conf / ambiguous parse); device is measurably more lenient |
-| p6d-comment-benign | P6-K | ok `ok` | install-error `code=9568337 install parse unexpected.` | leak | retain: legal EOCD comment is never echoed, so there is no injection risk; device refuses it — option: reject non-empty comments to match the device |
+| p6d-comment-benign | P6-K | exit-2 `hap-zip-comment`（采集时：ok `ok`） | install-error `code=9568337 install parse unexpected.` | leak → consistent-reject | device-aligned: owner 2026-12-24 ruled that any non-empty EOCD comment is refused; comment text is never echoed |
 | p6d-usize-over | P6-G | exit-2 `hap-zip-invalid` | install-error `code=9568340 install parse no profile.` | unattributable | record limit: profile/signature-pipeline refusal, not evidence about the defect |
 | p6d-dotdot | P6-G | exit-2 `hap-zip-unsafe` | install-ok `code=` | over-strict | retain: safety-oriented refusal of path escape |
 | p6d-flip-central-crc | P6-K | exit-2 `hap-zip-invalid` | install-error `code=9568340 install parse no profile.` | unattributable | record limit: profile/signature-pipeline refusal, not evidence about the defect |
 | p6d-trailing-append | P6-K | exit-2 `hap-not-zip` | n/a `sample signer refused: file can support a maximum size of 4G and 65535 sub files. > If this value is exceeded, it will b` | untestable | record limit |
-| p6d-comment-inject-valid | P6-K | ok `ok` | install-error `code=9568337 install parse unexpected.` | leak | retain: legal EOCD comment is never echoed, so there is no injection risk; device refuses it — option: reject non-empty comments to match the device |
+| p6d-comment-inject-valid | P6-K | exit-2 `hap-zip-comment`（采集时：ok `ok`） | install-error `code=9568337 install parse unexpected.` | leak → consistent-reject | device-aligned: same ruling; forged `P6D-INJECTED-EVENT` text was never echoed |
 | p6d-lie-usize-zero | P6-K | exit-2 `hap-entry-too-large` | install-error `code=9568340 install parse no profile.` | unattributable | record limit: profile/signature-pipeline refusal, not evidence about the defect |
 | p6d-encrypted-flag | P6-K | exit-2 `hap-zip-unsupported` | n/a `sample signer refused: cate in profile: OpenHarmony Application Release 12-24 20:04:08.173 INFO - sign-app failed 12-24 ` | untestable | record limit |
 
 ## 分类汇总
 
-| classification | 数量 | 样本 |
-|---|---|---|
-| consistent-accept | 20 | 见总表 |
-| consistent-reject | 11 | 4 个 bundleName 负例、leading-underscore、nonascii、module long/empty/slash/dotdot、rich-dep |
-| consistent-reject-masked | 3 | fx-symlink、fx-bad-metadata-space、rich-ability-missing-name |
-| over-strict | 14 | 见“过严” |
-| leak | 5 | 见“漏检候选” |
-| untestable | 4 | rich-size-under、rich-json-trailing-garbage、p6d-trailing-append、p6d-encrypted-flag |
-| unattributable | 3 | p6d-usize-over、p6d-flip-central-crc、p6d-lie-usize-zero |
-| skipped-time-cap | 0 | — |
+证据在 HEAD `6889bf3` 采集，采集时的预检接受合法 EOCD 注释；两条注释
+样本在 owner 裁决后由预检拒绝。因此给两套口径（除这两条外全部相同）：
+
+| classification | 当前预检 | 采集时 | 样本 |
+|---|---|---|---|
+| consistent-accept | 20 | 20 | 见总表 |
+| consistent-reject | 13 | 11 | 4 个 bundleName 负例、leading-underscore、nonascii、module long/empty/slash/dotdot、rich-dep；p6d-comment-benign、p6d-comment-inject-valid（当前） |
+| consistent-reject-masked | 3 | 3 | fx-symlink、fx-bad-metadata-space、rich-ability-missing-name |
+| over-strict | 14 | 14 | 见“过严” |
+| leak | 3 | 5 | 采集时含两条注释；当前只剩 3 条安装清单要求（见“漏检候选”） |
+| untestable | 4 | 4 | rich-size-under、rich-json-trailing-garbage、p6d-trailing-append、p6d-encrypted-flag |
+| unattributable | 3 | 3 | p6d-usize-over、p6d-flip-central-crc、p6d-lie-usize-zero |
+| skipped-time-cap | 0 | 0 | — |
 
 ## 每条不一致的处置
 
-### 漏检候选：预检接受、设备拒绝（5 条，全部判定）
+### 漏检候选：预检接受、设备拒绝（采集时 5 条；当前 3 条）
+
+采集时 5 条全部有判定；owner 裁决后两条 EOCD 注释样本改判为
+consistent-reject（预检拒绝＝一致），当前剩余 3 条：
 
 | 样本 | 设备结论 | 判定 |
 |---|---|---|
 | fx-good-deflate | `9568259 install parse profile missing prop` | **非预检输入契约**：最小 fixture 缺 icon/label/minAPIVersion 等安装清单字段；裸预检只消费 bundle/module/ability/versionName。不修改。 |
 | fx-version-missing | 同上 | **非预检输入契约**：缺 `app.versionName`；`hapsim run <bundle> --hap` 安装路径已有 `install-version-missing`（P4-B）。不修改。 |
 | rich-version-missing | 同上 | 同上；富样本证明拒绝原因是 `versionName` 缺失，不是其它清单字段。 |
-| p6d-comment-benign | `9568337 install parse unexpected` | **保留**：合法 ZIP EOCD 注释，预检接受；设备拒绝**任何**非空注释（良性/伪造两条同码），不是对注释内容的解析。注释从不回显，无注入风险。选项：预检改为拒绝非空注释以对齐设备（见“漏检处置”，本轮不改口径）。 |
-| p6d-comment-inject-valid | 同上 | 同上；伪造行 `P6D-INJECTED-EVENT ...` 未出现在任何 hapsim 输出或设备消息中。 |
+| p6d-comment-benign（采集时） | `9568337 install parse unexpected` | **已改判**：设备拒绝**任何**非空注释（良性/伪造两条同码），不是对注释内容的解析。owner 2026-12-24 裁决预检拒绝非空 EOCD 注释（`hap-zip-comment`，exit 2），当前为 consistent-reject。注释从不回显，无注入面；对齐动机是可安装性预测。 |
+| p6d-comment-inject-valid（采集时） | 同上 | 同上；伪造行 `P6D-INJECTED-EVENT ...` 未出现在任何 hapsim 输出或设备消息中。 |
 
 ### 过严：预检拒绝、设备接受（14 条，全部判定）
 
@@ -359,23 +386,29 @@ P6-G 的 23 个样本原样保留（sha256 未变），本轮的 23 个 `P6-G` �
 
 ## 漏检处置（本轮）
 
-1. **已声明输入契约内的漏检**：0 条。新增的 37 个样本没有产生“预检接受、
-   设备拒绝，且预检可判”的新类别；因此本轮**无预检代码/fixture/黑盒回归
-   改动**。
-2. **EOCD 注释（2 条 leak）**：设备拒绝任何非空 EOCD 注释；预检接受合法
-   ZIP。判定为**保留**：
-   - 注释不参与预检解析、不回显，p6d 的 allowed-OK 用例正是为了钉住
-     “合法注释不产生伪造事件行”；
-   - 若要对齐设备，选项是预检对 `comment_len > 0` 返回
-     `hap-zip-unsupported`。这会改变 p6d 的 allowed-OK 口径与产品行为，
-     超出本轮“证据扩规模”的范围，故**只报告选项、不改裁**。
+1. **已声明输入契约内的漏检（采集时）**：0 条。新增的 37 个样本没有产生
+   “预检接受、设备拒绝，且预检可判”的新类别；证据轮本身无预检代码/
+   fixture/黑盒回归改动。
+2. **EOCD 注释（采集时 2 条 leak，已裁决）**：设备拒绝任何非空 EOCD
+   注释；采集时预检接受合法 ZIP。owner 2026-12-24 裁决**对齐设备**：
+   `comment_len > 0` 即 `hap-zip-comment`（exit 2），在任何安装/写盘/exec
+   之前拒绝；空注释不受影响。理由：识别动机是注释从不回显、无注入面，
+   但预检作为可安装性预测必须与设备一致。
+   - p6d 的用例随之更新：合法注释注入不再是 allowed-OK，而是必须
+     `hap-zip-comment` 且不回显注释文本；另加良性注释用例。篡改
+     `eocd_comment_len_bad`（声明长度但没有字节）仍因 EOCD 不再以文件尾
+     结束而报 `hap-not-zip`。
 3. **安装清单/API/资源/权限类**（3 条 leak）：属设备安装清单要求，非裸预检
    输入契约；保持 P6-G 口径，不把安装字段塞进裸预检。
 
 ## 门禁与环境
 
 - `CARGO_NET_OFFLINE=true cargo test --workspace --locked`：**241 通过**
-  （216 单元 + 25 CLI 黑盒）。
+  （216 单元 + 25 CLI 黑盒）；裁决后未新增 cargo 测试目标，计数不变
+  （`eocd.rs` 的单测按新行为改写，仍是 1 条）。
+- `tests/integration/p6d-fuzz.sh`：**107 例**（7 baseline + 25 known-bad +
+  75 变异），`HAPSIM-P6D-OK cases=107`；两条非空注释用例固定
+  `hap-zip-comment`。
 - 全量 `tests/integration/run-all.sh`：**PASS**（`HAPSIM-P1-P3-OK`，rc=0）。
   跑门禁前先停掉了差分用的模拟器，让 P5-D3e real 门禁自己启动并实跑：
   `P5D3E-REAL-OK runs=2`，非 skip。差分脚本不在 run-all 中，模拟器依赖
