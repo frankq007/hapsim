@@ -470,6 +470,13 @@ env -u HAPSIM_P6H_TIMEOUT "$root/tests/integration/p6h-fuzz.sh" | tail -1
 echo "== P7-A (O5 replay fixture + hostile matrix)"
 "$root/tests/integration/p7a-replay.sh" | tail -1
 
+# P7-B ③ hard gate: the unattended skip exit pair (2 default, 0 with
+# HAPSIM_ALLOW_EMU_SKIP=1) with a fake hdc and no display.  Host-only, no
+# emulator/KVM/network, runs in seconds; it is the machine guard for the
+# `2,0` rows that tools/docs-token-check.py cannot see.
+echo "== P7-B unattended skip semantics (fake hdc)"
+"$root/tests/integration/p7b-unattended.sh" | tail -1
+
 echo "== P1/P2 integration"
 "$root/tests/integration/p1.sh" | tail -1
 
