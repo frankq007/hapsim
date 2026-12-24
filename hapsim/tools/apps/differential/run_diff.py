@@ -922,9 +922,7 @@ def main():
     parser.add_argument("--only", default="", help="comma-separated sample ids")
     args = parser.parse_args()
 
-    cli = os.path.abspath(args.cli)
-    if not os.access(cli, os.X_OK):
-        raise SystemExit("hapsim CLI not executable: " + cli)
+    args.cli = os.path.abspath(args.cli)
     os.makedirs(args.out, exist_ok=True)
 
     work = tempfile.mkdtemp(prefix="hapsim-p6k-")
@@ -939,6 +937,8 @@ def main():
                     if len(values) == len(header):
                         runner.rows.append(dict(zip(header, values)))
     try:
+        if not os.access(args.cli, os.X_OK):
+            raise SystemExit("hapsim CLI not executable: " + args.cli)
         return runner.run()
     except BaseException as err:  # noqa: BLE001 - the report must survive anything
         runner.fatal = "%s: %s" % (type(err).__name__, err)
