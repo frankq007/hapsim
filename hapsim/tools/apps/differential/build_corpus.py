@@ -19,7 +19,9 @@ manifest fields.  See ``docs/P6-DIFFERENTIAL.md`` for the method and limits.
 Outputs (written next to this script):
 
 * ``corpus/<id>.hap|hsp`` -- the sample bytes
-* ``corpus/manifest.tsv`` -- id, sha256, source, category (tab separated)
+* ``corpus/manifest.tsv`` -- id, sha256, file, source, category, expect, notes,
+  companion (tab separated).  ``companion`` names a sample the differential
+  runner installs before this one (entry+HSP combination install).
 
 Re-run with ``python3 -I tools/apps/differential/build_corpus.py``; output is
 deterministic (fixed zlib level, fixed entry order, no clock/random).
@@ -165,6 +167,27 @@ def rich_entries(module):
     ]
 
 
+def rich_raw_entries(module_bytes):
+    """Rich entry set whose module.json payload is supplied verbatim."""
+    entries = rich_entries(rich_module())
+    entries[0] = ("module.json", module_bytes, METHOD_DEFLATE, 0, 0, None)
+    return entries
+
+
+def patched(fn):
+    """Apply ``fn`` to a fresh rich module and return the built ZIP bytes."""
+    module = rich_module()
+    fn(module)
+    return zip_bytes(rich_entries(module))
+
+
+def empty_resources():
+    module = rich_module()
+    entries = rich_entries(module)
+    entries[2] = ("resources.index", b"", METHOD_DEFLATE, 0, 0, None)
+    return zip_bytes(entries)
+
+
 def load_p6d():
     path = os.path.join(ROOT, "tests", "integration", "p6d_fuzz.py")
     spec = importlib.util.spec_from_file_location("p6d_fuzz", path)
@@ -292,6 +315,157 @@ def samples():
            "rich baseline without resources.index", "resource-missing",
            zip_bytes(entries))
 
+    # --- P6-K acceptance/negative boundaries around the metadata whitelist.
+    # The preflight contract covers bundle/module/ability names (all validated),
+    # but does NOT validate versionName on the bare-preflight path (installing
+    # does, P4-B).  The expect column records that prior, not what the device
+    # turns out to do.
+    yield ("rich-bundle-127", "rich-bundle-127.hap",
+           "rich baseline bundleName=a." + "b" * 125 + " (127 bytes)",
+           "bundle-name-accepted", zip_bytes(rich_entries(rich_module("a." + "b" * 125))))
+    yield ("rich-bundle-underscore", "rich-bundle-underscore.hap",
+           "rich baseline bundleName=com.exa_mple.app",
+           "bundle-name-accepted",
+           zip_bytes(rich_entries(rich_module("com.exa_mple.app"))))
+    yield ("rich-bundle-leading-underscore", "rich-bundle-leading-underscore.hap",
+           "rich baseline bundleName=_com.example",
+           "bundle-name-invalid",
+           zip_bytes(rich_entries(rich_module("_com.example"))))
+    yield ("rich-bundle-trailing-dot", "rich-bundle-trailing-dot.hap",
+           "rich baseline bundleName=com.example.app.",
+           "bundle-name-syntax-unverified",
+           zip_bytes(rich_entries(rich_module("com.example.app."))))
+    yield ("rich-bundle-double-dot", "rich-bundle-double-dot.hap",
+           "rich baseline bundleName=com..example",
+           "bundle-name-syntax-unverified",
+           zip_bytes(rich_entries(rich_module("com..example"))))
+    yield ("rich-bundle-nonascii", "rich-bundle-nonascii.hap",
+           "rich baseline bundleName=com.example.应用",
+           "bundle-name-invalid",
+           zip_bytes(rich_entries(rich_module("com.example.应用"))))
+
+    yield ("rich-module-long", "rich-module-long.hap",
+           "rich baseline module.name=256*'a'", "module-name-invalid",
+           patched(lambda m: m["module"].__setitem__("name", "a" * 256)))
+    yield ("rich-module-empty", "rich-module-empty.hap",
+           "rich baseline module.name=''", "module-name-invalid",
+           patched(lambda m: m["module"].__setitem__("name", "")))
+    yield ("rich-module-slash", "rich-module-slash.hap",
+           "rich baseline module.name=ent/ry", "module-name-invalid",
+           patched(lambda m: m["module"].__setitem__("name", "ent/ry")))
+    yield ("rich-module-dotdot", "rich-module-dotdot.hap",
+           "rich baseline module.name=..", "module-name-invalid",
+           patched(lambda m: m["module"].__setitem__("name", "..")))
+
+    yield ("rich-ability-empty", "rich-ability-empty.hap",
+           "rich baseline abilities[0].name=''", "ability-name-invalid",
+           patched(lambda m: m["module"]["abilities"][0].__setitem__("name", "")))
+    yield ("rich-ability-long", "rich-ability-long.hap",
+           "rich baseline abilities[0].name=256*'a'", "ability-name-invalid",
+           patched(lambda m: m["module"]["abilities"][0].__setitem__("name", "a" * 256)))
+    yield ("rich-ability-slash", "rich-ability-slash.hap",
+           "rich baseline abilities[0].name=Entry/Ability", "ability-name-invalid",
+           patched(lambda m: m["module"]["abilities"][0].__setitem__("name", "Entry/Ability")))
+    yield ("rich-ability-nul", "rich-ability-nul.hap",
+           "rich baseline abilities[0].name=Entry\\u0000Ability", "ability-name-invalid",
+           patched(lambda m: m["module"]["abilities"][0].__setitem__("name", "Entry\x00Ability")))
+    yield ("rich-ability-newline", "rich-ability-newline.hap",
+           "rich baseline abilities[0].name=Entry\\nAbility", "ability-name-invalid",
+           patched(lambda m: m["module"]["abilities"][0].__setitem__("name", "Entry\nAbility")))
+    yield ("rich-ability-missing-name", "rich-ability-missing-name.hap",
+           "rich baseline abilities[0] without name", "metadata-missing-field",
+           patched(lambda m: m["module"]["abilities"][0].pop("name")))
+
+    yield ("rich-version-long", "rich-version-long.hap",
+           "rich baseline app.versionName=65*'a'", "metadata-version-unverified",
+           patched(lambda m: m["app"].__setitem__("versionName", "a" * 65)))
+    yield ("rich-version-slash", "rich-version-slash.hap",
+           "rich baseline app.versionName=1.0/2", "metadata-version-unverified",
+           patched(lambda m: m["app"].__setitem__("versionName", "1.0/2")))
+    yield ("rich-version-empty", "rich-version-empty.hap",
+           "rich baseline app.versionName=''", "metadata-version-unverified",
+           patched(lambda m: m["app"].__setitem__("versionName", "")))
+
+    yield ("rich-empty-resources", "rich-empty-resources.hap",
+           "rich baseline with a zero-byte resources.index", "resource-empty",
+           empty_resources())
+
+    yield ("rich-permission-unknown", "rich-permission-unknown.hap",
+           "rich baseline requestPermissions=[ohos.permission.NOT_A_REAL_PERMISSION]",
+           "permission-undeclared",
+           patched(lambda m: m["module"].__setitem__(
+               "requestPermissions", [{"name": "ohos.permission.NOT_A_REAL_PERMISSION"}])))
+    yield ("rich-permission-request-missing-decl", "rich-permission-request-missing-decl.hap",
+           "rich baseline requestPermissions=[ohos.permission.INTERNET] with no definePermissions",
+           "permission-undeclared",
+           patched(lambda m: m["module"].__setitem__(
+               "requestPermissions", [{"name": "ohos.permission.INTERNET"}])))
+    yield ("rich-permission-empty-name", "rich-permission-empty-name.hap",
+           "rich baseline requestPermissions=[{name:''}]", "permission-undeclared",
+           patched(lambda m: m["module"].__setitem__(
+               "requestPermissions", [{"name": ""}])))
+
+    yield ("rich-api-min-newer", "rich-api-min-newer.hap",
+           "rich baseline minAPIVersion=260000100 (newer than the emulator API 26)",
+           "api-version-newer",
+           patched(lambda m: (m["app"].__setitem__("minAPIVersion", 260000100),
+                              m["app"].__setitem__("targetAPIVersion", 260000100))))
+    yield ("rich-api-target-12", "rich-api-target-12.hap",
+           "rich baseline minAPIVersion=targetAPIVersion=12, compileSdkVersion=12",
+           "api-version-mismatch",
+           patched(lambda m: (m["app"].__setitem__("minAPIVersion", 12),
+                              m["app"].__setitem__("targetAPIVersion", 12),
+                              m["app"].__setitem__("compileSdkVersion", "12"),
+                              m["app"].__setitem__("compileSdkType", "OpenHarmony"))))
+
+    # --- HSP combination: an entry HAP that declares the library dependency,
+    # plus the HSP that provides it.  Installed together (companion first) by
+    # the runner; the single-HAP preflight refuses the entry by design.
+    # Same bundleName as the entry: the device resolves a module dependency
+    # inside the shared bundle, not across bundles (verified on the emulator;
+    # a distinct bundle name still reports "dependent module does not exist").
+    module = rich_module()
+    module["module"]["type"] = "shared"
+    module["module"]["name"] = "library"
+    module["module"]["abilities"] = []
+    del module["module"]["mainElement"]
+    yield ("rich-hsp-lib", "rich-hsp-lib.hsp",
+           "rich baseline module.type=shared module.name=library (same bundle as the entry)",
+           "hsp-standalone", zip_bytes(rich_entries(module)))
+    module = rich_module()
+    module["module"]["dependencies"] = [
+        {"moduleName": "library", "versionCode": 1000000}
+    ]
+    yield ("rich-entry-dep-lib", "rich-entry-dep-lib.hap",
+           "rich baseline + module.dependencies=[library], companion rich-hsp-lib",
+           "multi-module-dependency-combo", zip_bytes(rich_entries(module)))
+
+    # --- Metadata JSON shapes that the parser refuses (or deliberately
+    # ignores).  Unknown fields are permitted by the JSON parser and neither
+    # the preflight nor (as measured below) the device requires them to be
+    # rejected; they exist to show the preflight does not over-read.
+    module = rich_module()
+    yield ("rich-json-trailing-garbage", "rich-json-trailing-garbage.hap",
+           "rich module.json + trailing garbage byte", "json-invalid",
+           zip_bytes(rich_raw_entries(encode(module) + b"garbage")))
+    needle = b'"bundleName":"com.example.app"'
+    raw = encode(module)
+    yield ("rich-json-dup-bundle", "rich-json-dup-bundle.hap",
+           "rich module.json with a duplicate bundleName key (same value)",
+           "json-duplicate-key",
+           zip_bytes(rich_raw_entries(raw.replace(needle, needle + b"," + needle, 1))))
+    module = rich_module()
+    module["app"]["xHapsimProbe"] = {"nested": [1, 2, 3]}
+    module["xHapsimTop"] = "unknown-top-level"
+    yield ("rich-json-unknown-in-app", "rich-json-unknown-in-app.hap",
+           "rich baseline + unknown app/top-level fields", "metadata-unknown-field",
+           zip_bytes(rich_entries(module)))
+    module = rich_module()
+    module["app"]["versionCode"] = 1.5
+    yield ("rich-json-versioncode-float", "rich-json-versioncode-float.hap",
+           "rich baseline app.versionCode=1.5", "metadata-version-code-invalid",
+           zip_bytes(rich_entries(module)))
+
     # --- P6-D mutator outputs on the rich baseline (operator unchanged).
     p6d = load_p6d()
     base = zip_bytes(rich_entries(rich_module()))
@@ -301,6 +475,16 @@ def samples():
          "size-lie-declared-over", "p6d-usize-over.hap"),
         ("p6d-dotdot", "unsafe_dotdot_name", 1,
          "path-traversal", "p6d-dotdot.hap"),
+        ("p6d-flip-central-crc", "flip_central_crc", 1,
+         "zip-crc-mismatch", "p6d-flip-central-crc.hap"),
+        ("p6d-trailing-append", "trailing_append", 1,
+         "zip-trailing-data", "p6d-trailing-append.hap"),
+        ("p6d-comment-inject-valid", "comment_inject_valid", 1,
+         "zip-eocd-comment", "p6d-comment-inject-valid.hap"),
+        ("p6d-lie-usize-zero", "lie_usize_zero", 1,
+         "size-lie-declared-zero", "p6d-lie-usize-zero.hap"),
+        ("p6d-encrypted-flag", "encrypted_flag", 1,
+         "zip-encrypted", "p6d-encrypted-flag.hap"),
     ]:
         buf = bytearray(base)
         p6d.OPS[op](buf, model, seed)
@@ -309,13 +493,96 @@ def samples():
                bytes(buf))
 
 
+# Expected hapsim verdict per category (the prior, recorded before the device
+# run).  "accept" means hapsim <hap> is expected to exit 0; "reject" means the
+# typed preflight refusal.  Categories whose device side is unknown still get
+# a prior, because the preflight side is fully determined by the contract.
+ACCEPT_CATEGORIES = frozenset([
+    "control-good", "bundle-name-accepted", "bundle-name-syntax-unverified",
+    "resource-missing", "resource-empty", "module-type-invalid",
+    "metadata-version-unverified", "permission-undeclared", "api-version-newer",
+    "api-version-mismatch", "metadata-unknown-field", "zip-trailing-data",
+    "zip-eocd-comment",
+])
+REJECT_CATEGORIES = frozenset([
+    "bundle-name-invalid", "symlink", "path-traversal", "name-invalid",
+    "size-lie-declared-under", "size-lie-declared-over", "size-lie-declared-zero",
+    "module-name-invalid", "ability-name-invalid", "multi-module-dependency",
+    "multi-module-dependency-combo", "hsp-standalone", "json-invalid",
+    "json-duplicate-key", "metadata-version-code-invalid", "zip-crc-mismatch",
+    "zip-encrypted",
+])
+# Per-id exceptions to the category prior: the bare preflight deliberately does
+# not validate app.versionName (installing does), so a missing versionName is
+# an accept; a missing ability name is not.
+EXPECT_OVERRIDES = {
+    "fx-version-missing": "accept",
+    "rich-version-missing": "accept",
+    "rich-ability-missing-name": "reject",
+    # Measured with the current build: bytes after the EOCD are refused as
+    # hap-not-zip (the crate requires the archive to end at the EOCD), so the
+    # prior is a refusal, not the accept a lenient reader might allow.
+    "p6d-trailing-append": "reject",
+}
+# Free-form notes surfaced in the evidence table and the Markdown report.
+NOTES = {
+    "rich-bundle-127": "below the measured 128-byte upper bound",
+    "rich-bundle-underscore": "_ is in the measured device character rule",
+    "rich-bundle-leading-underscore": "first byte must be a letter",
+    "rich-bundle-trailing-dot": "preflight accepts a trailing dot; device rule unmeasured",
+    "rich-bundle-double-dot": "preflight accepts an empty component; device rule unmeasured",
+    "rich-bundle-nonascii": "non-ASCII bytes",
+    "rich-module-long": "module.name is 255-byte bounded",
+    "rich-module-empty": "empty module.name",
+    "rich-module-slash": "slash is not in the module-name whitelist",
+    "rich-module-dotdot": "'.'/'..' are refused for module.name",
+    "rich-ability-empty": "empty ability name",
+    "rich-ability-long": "ability.name is 255-byte bounded",
+    "rich-ability-slash": "slash is not in the ability-name whitelist",
+    "rich-ability-nul": "NUL in ability name (JSON escape)",
+    "rich-ability-newline": "raw newline in ability name (JSON escape)",
+    "rich-ability-missing-name": "abilities[0] object without a name field",
+    "rich-version-long": "versionName >64 bytes; bare preflight does not validate it",
+    "rich-version-slash": "versionName with a separator; install path refuses it",
+    "rich-version-empty": "empty versionName; install path refuses it",
+    "rich-empty-resources": "zero-byte resources.index",
+    "rich-permission-unknown": "requestPermissions names a permission nothing declares",
+    "rich-permission-request-missing-decl": "requestPermissions without definePermissions",
+    "rich-permission-empty-name": "requestPermissions with an empty name",
+    "rich-api-min-newer": "device API 26; min/target API is newer",
+    "rich-api-target-12": "API-12 metadata signed with the API-26 SDK",
+    "rich-hsp-lib": "HSP providing module 'library'; installs standalone or as a companion",
+    "rich-entry-dep-lib": "entry HAP that needs the rich-hsp-lib companion",
+    "rich-json-trailing-garbage": "trailing bytes after the JSON document",
+    "rich-json-dup-bundle": "duplicate bundleName key is ambiguous",
+    "rich-json-unknown-in-app": "unknown fields must be ignored, not read",
+    "rich-json-versioncode-float": "versionCode is not a non-negative integer",
+    "p6d-flip-central-crc": "central-directory CRC byte flipped",
+    "p6d-trailing-append": "NUL bytes appended after the EOCD",
+    "p6d-comment-inject-valid": "legal EOCD comment carrying a forged event line",
+    "p6d-lie-usize-zero": "declared uncompressed size zero",
+    "p6d-encrypted-flag": "encrypted flag set on the metadata entry",
+}
+COMPANIONS = {"rich-entry-dep-lib": "rich-hsp-lib"}
+
+
+def expectation(sample_id, category):
+    if sample_id in EXPECT_OVERRIDES:
+        return EXPECT_OVERRIDES[sample_id]
+    if category in ACCEPT_CATEGORIES:
+        return "accept"
+    if category in REJECT_CATEGORIES:
+        return "reject"
+    return "unknown"
+
+
 def main():
     os.makedirs(CORPUS, exist_ok=True)
     # Deterministic clean rebuild: only remove files this script owns.
     for entry in os.listdir(CORPUS):
         if entry == "manifest.tsv" or entry.endswith((".hap", ".hsp")):
             os.unlink(os.path.join(CORPUS, entry))
-    manifest = ["id\tsha256\tsource\tcategory"]
+    manifest = ["id\tsha256\tfile\tsource\tcategory\texpect\tnotes\tcompanion"]
     seen = set()
     for sample_id, filename, source, category, data in samples():
         if sample_id in seen:
@@ -325,10 +592,22 @@ def main():
             raise SystemExit("bad corpus filename: " + filename)
         with open(os.path.join(CORPUS, filename), "wb") as handle:
             handle.write(data)
-        manifest.append("%s\t%s\t%s\t%s" % (sample_id, sha256(data), source, category))
+        manifest.append("\t".join([
+            sample_id, sha256(data), filename, source, category,
+            expectation(sample_id, category), NOTES.get(sample_id, "-"),
+            COMPANIONS.get(sample_id, "-"),
+        ]))
     with open(os.path.join(CORPUS, "manifest.tsv"), "w", encoding="utf-8") as handle:
         handle.write("\n".join(manifest) + "\n")
-    print("P6G-CORPUS samples=%d dir=%s" % (len(seen), CORPUS))
+    # `sha256sum -c SHA256SUMS` inside corpus/ re-verifies the bytes; running
+    # this script twice must leave every hash unchanged.
+    sums = []
+    for line in manifest[1:]:
+        sample_id, sha, filename = line.split("\t")[:3]
+        sums.append("%s  %s" % (sha, filename))
+    with open(os.path.join(CORPUS, "SHA256SUMS"), "w", encoding="utf-8") as handle:
+        handle.write("\n".join(sorted(sums)) + "\n")
+    print("P6K-CORPUS samples=%d dir=%s" % (len(seen), CORPUS))
     return 0
 
 
