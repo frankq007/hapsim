@@ -10,11 +10,10 @@
 
 - 设备：phone7 模拟器（Emulator 26.0.1.200，hdc 3.2.0f），
   `O4_DEPLOYED_ROOT=/tmp/o4m/deployed`，窗口 + 软件 Mesa。
-- 应用：`tools/apps/complex`（`com.hapsim.p6complex`）。本次按 guest UDID
-  重签，证据用 HAP sha256
-  `0facaad4932c033b5b4aa6492435b489c5b101db93cb88e07d70ec392fd718f0`
-  （新增 Fidelity 页/ability 后的构建；签名产物**不入库**，仓库 `dist/`
-  已还原为 P6 证据引用的 `70e2f28c…`）。
+- 应用：`tools/apps/complex`（`com.hapsim.p6complex`）。`repro.sh` 每次按
+  guest UDID 重新构建/签名，产物落在 app 内 `.work/dist`（gitignored；
+  HAP sha256 见当趟 `WORK/build.log`）。签名产物**不入库**；仓库 `dist/`
+  属于 P6 证据，repro 不再读写它。
 - 脚本：`--steps default`，即 `builtin:complex-chain-v1`
   （home → detail → Back → settings → toggle → swipe；契约见
   [docs/P7-B-NOTES.md](../../../../docs/P7-B-NOTES.md) §1）。
@@ -23,9 +22,11 @@
   逐字节相同。六步链的 canonical 断言由 `repro.sh` 的 `assert_chain`
   当场检查（不重复写进 `comparison.txt`）。
 - `comparison.txt` 用当前 `repro.sh full` 的格式（头里注明脚本 commit 与
-  两侧来源）。帧/canon/events 与回放侧 `SHA256SUMS`/`replay.json` 是确定性
-  资产；`manifest.json` 行是**该趟录制**的身份（重签 HAP 或换环境即变），
-  不要跨会话比对 manifest 行。
+  两侧来源）。帧/canon/events 是确定性资产，可跨会话逐字节复算；
+  `manifest.json` 行是**该趟录制**的身份（重签 HAP 或换环境即变）；
+  回放侧 `replay.json` 内嵌 `manifestSha256`、`SHA256SUMS` 又链到
+  `replay.json`，所以这两个文件在同一会话的两遍回放间逐字节一致，但
+  跨会话会随 manifest 身份变——不要拿它们跨会话比对。
 - 稳定资产与豁免项：日志、原始 UITree（含易变 window id）、
   `record-info.json` 不参与逐字节一致，仍在 `comparison.txt` 中列两侧 sha。
 - 环境身份口径同 P7-A：manifest 的 `environment.emulator/uitest/signTool`
@@ -63,7 +64,10 @@
   字体（D1 字形行序实测与 ACE 相反）、无测量/换行。**这不是 facade 支持
   了未实现组件的证据，也不是门禁**。
 - 差异图 `diff/0001-0001-fidelity.png` 有 1.54 MB，不入库；sha 见
-  `fidelity/sha256sums.txt`。
+  `fidelity/sha256sums.txt`。入库的 `report.json`/`report.md` 两行是干净的
+  两列式，可直接 `cd fidelity && sha256sum -c sha256sums.txt`（rc=0）；
+  未入库的帧/差异图/manifest 行整行注释，重生成后取消注释再逐行核对
+  （命令见 §3/§4）。
 - `fidelity/report.json` 的 `aceDir`/`d1Dir` 只写会话内相对占位（`ace`、
   `d1`）：当趟实际目录在 `WORK` 下（如 `/tmp/hapsim-o5-evidence/fidelity/…`），
   不把主机绝对路径写进入库证据；帧与差异图按 `fidelity/sha256sums.txt` 核对。
@@ -107,13 +111,17 @@ hapsim record --via-emulator --out /tmp/o5/run1 \
 hapsim replay --bundle com.hapsim.p6complex \
   --manifest /tmp/o5/run1/manifest.json --out /tmp/o5/out1
 
-# 保真度对照的 ACE 侧（单帧）
+# 保真度对照的 ACE 侧（单帧；先构建含 Fidelity 页的 HAP 到 gitignored 目录）
+tools/apps/complex/build.sh --device-id "$(hdc shell bm get -u | tr -d '\r')" \
+  --out tools/apps/complex/.work/dist
 hapsim record --via-emulator --out /tmp/o5/fidelity-ace \
-  --hap tools/apps/complex/dist/entry-default-signed.hap \
+  --hap tools/apps/complex/.work/dist/entry-default-signed.hap \
   --bundle com.hapsim.p6complex --ability FidelityAbility --steps none \
   --hdc "$HDC" --hilog-tag HAPSIM_P6 --profile config/profiles/phone.json
 # D1 侧
-tools/apps/complex/evidence-o5/d1_frame.sh --out /tmp/o5/d1-frame.png --size 418x920
+mkdir -p /tmp/o5/d1
+tools/apps/complex/evidence-o5/d1_frame.sh \
+  --out /tmp/o5/d1/0001-fidelity.png --size 418x920
 # 比较
 python3 -I tools/o5/compare_frames.py --ace /tmp/o5/fidelity-ace/frames \
   --d1 /tmp/o5/d1 --out /tmp/o5/compare
@@ -126,7 +134,7 @@ HAPSIM-RECORD-INPUT seq=1 kind=click id=p6_item_0 x=628 y=1388 duration_ms=0
 HAPSIM-RECORD-INPUT seq=2 kind=key id=Back duration_ms=0
 HAPSIM-RECORD-INPUT seq=3 kind=click id=p6_home_settings x=455 y=2256 duration_ms=0
 HAPSIM-RECORD-INPUT seq=4 kind=click id=p6_settings_toggle x=740 y=495 duration_ms=0
-HAPSIM-RECORD-INPUT seq=5 kind=swipe id=p6_settings_rows x=628 y=2328 x2=628 y2=854 velocity=20000
+HAPSIM-RECORD-INPUT seq=5 kind=swipe id=p6_settings_rows x=628 y=2328 x2=628 y2=853 velocity=20000
 HAPSIM-RECORD-DONE steps=6 frames=6 out=/tmp/o5/run3 manifest_sha256=2cd9…
 HAPSIM-REPLAY-DONE steps=6 frames=6 out=/tmp/o5/out3 report_sha256=534f…
 ```

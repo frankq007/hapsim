@@ -22,7 +22,8 @@ grep -o 'tryldglobalbyname 0x[0-9a-f]*, "[^"]*"' /tmp/modules.pa \
   | sed 's/.*"\(.*\)"/\1/' | sort | uniq -c | sort -rn
 ```
 
-本次实跑（HAP sha256 `0facaad4…18f0`，含 P7-B 新增 Fidelity 页/ability）：
+本次实跑（HAP 在 app 内 `.work/dist` 重新签名，gitignored；sha256 见当趟
+`build.log`；含 P7-B 新增 Fidelity 页/ability）：
 
 ```text
 118 Text                 40 Button               30 Column
@@ -87,7 +88,8 @@ Column/Text 的页面，用 `FidelityAbility` 显式启动（默认 EntryAbility
 | 整图 418×920 | 22,099 | 5.75% | — |
 
 两侧尺寸相同，所以公共区域与整图口径重合（工具对不等尺寸的语义见
-`../report.md` 与 `docs/P7-B-NOTES.md`）。可归因的主要来源：
+[report.md](./report.md) 与
+[docs/P7-B-NOTES.md](../../../../../docs/P7-B-NOTES.md)）。可归因的主要来源：
 
 1. ACE 顶部 136 设备像素状态栏在录制归一化时遮罩为黑（约 45 px 高），
    D1 帧没有该条带；
@@ -96,6 +98,13 @@ Column/Text 的页面，用 `FidelityAbility` 显式启动（默认 EntryAbility
 3. 字体：ACE 系统字体 vs D1 8×8 位图字体；实测 D1 的字形行序与 ACE 上下
    相反（`native/framesink` 既有行为，本批未改）；
 4. 无测量/换行/约束：同一 `fontSize` 的字形宽度与行高不同。
+
+2026-12-24 复核批做了来源固定：给 Fidelity 页的 5 个 Text 加 `fid_*`
+inspector id 后重跑，录制侧 canonical 由空变非空（`a1f7e81b…`）、
+`ace/manifest.json` 与 HAP sha 都变，但**两侧帧、差异图和 `report.json`/
+`report.md` 逐字节不变**（`defc2392…` / `d325efab…` / `4edb1bcf…` /
+`0f8d2493…` / `d06ce377…`），且当步日志含 `HAPSIM_P6_FIDELITY_LOADED`。
+所以 5.75% 确实来自已布局的 Fidelity 页，而不是启动窗。
 
 这些差异是**测量结果**，不表示 facade 支持了未实现的组件，也不进入
 `run-all` 或任何可安装性判据。

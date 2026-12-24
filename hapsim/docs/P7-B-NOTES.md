@@ -30,8 +30,16 @@
   按钮同样可用，但本批不混用两种返回路径。
 - `--steps short` 保留 P7-A 的两帧脚本
   （`builtin:complex-two-step-v1`：`01-home-initial` → 点 `p6_home_tap` →
-  `02-home-tap`），因此 P7-A 的现有证据可原样复算；`--steps none` 仍是
-  单帧 `01-initial`。三者的 `recordScript.path/sha256` 各自独立。
+  `02-home-tap`）；`--steps none` 是单帧 `01-initial`，自 P7-B 起有独立的
+  `builtin:complex-capture-only-v1` 身份，**旧的 `none` 证据不能按今天的
+  脚本原样复算**（其 `recordScript.path/sha256` 已与当时不同）。三者
+  `recordScript.path/sha256` 各自独立。
+- `short` 的第 1 步沿用 `HOME_INITIAL`（见 §1.1 第 1 行），因此**严于
+  P7-A**：将来首页 `pagePath`/文案一变，`short` 会以
+  `record-expect-failed` 结束，而不是安静地产出旧证据。这是有意收紧；
+  `short` 第 2 步仍是 `NO_EXPECT`（回放按字节比较该帧），两条合起来才是
+  P7-A 的复算语义，`o5record` 的 `short_plan_pins_the_p7a_assertion_combo`
+  钉住该组合。
 - 任一动作失败仍是 `collect-failed`（exit 1，设备类）。新增的只有
   **步骤断言**失败：`record-expect-failed`（exit 1）——采集成功但树/页面
   与脚本承诺不符，不再继续写一份“看起来成功”的证据。未新增 exit 3/124。
@@ -62,8 +70,9 @@ click/key 不得携带它们。旧 fixture（只有 click）字节不变。
 
 ### 1.4 两遍录制 / 回放结果
 
-2026-12-24 在 phone7 上同一环境录 `run3`/`run4`（新签 HAP sha256
-`0facaad4…18f0`，不入库），然后**停模拟器**做两次主机回放：
+2026-12-24 在 phone7 上同一环境录 `run3`/`run4`（HAP 在 app 内
+`.work/dist` 重新签名，gitignored；sha256 见当趟 `WORK/build.log`，
+不入库），然后**停模拟器**做两次主机回放：
 
 - manifest、6 张帧、6 份 canonical、`input/events.json`：两遍录制逐字节
   一致（`cmp_rc=0`）；
@@ -106,6 +115,14 @@ Column/Text** 的极简页面（真 ACE 侧 `entry/src/main/ets/pages/Fidelity.e
 产物 418×920）；D1 按最终帧尺寸渲染。页面尺寸、`crop`、帧 sha 均在
 manifest/报告中。**没有**为对齐而裁剪 D1 或伪造状态栏。
 
+Fidelity 页的 5 个 `Text` 都带 `fid_*` inspector id（`D1` 侧不参与
+canonical，`fidelity/page.js` 不变），所以录制侧 canonical 非空、稳定窗口
+会真正等待布局而不是首轮即收敛。`repro.sh --fidelity` 另断言
+`logs/0001-01-initial.hilog.txt` 含 `HAPSIM_P6_FIDELITY_LOADED`，排除
+“两遍一致地拍到 start window”的情况；若重跑只改变 `ace/manifest.json`
+与 HAP sha（canon 由空变非空），而 `report.json` 逐字节不变，就说明帧本身
+仍是同一布局。
+
 ### 2.3 工具：`tools/o5/compare_frames.py`
 
 ```bash
@@ -123,8 +140,9 @@ python3 -I tools/o5/compare_frames.py \
     都算差异；`diff / (max(w)*max(h))`。
   - **exact**：任一通道不同；**significant**：最大通道差 >
     `--pixel-threshold`（默认 8）。
-- 输出 `report.json`、`report.md`、`diff/NNNN-*.png`（红=exact 差异、
-  橙=仅单侧、黄=亚阈值差异、灰=一致、深灰=公共区域外）。
+- 输出 `report.json`、`report.md`、`diff/NNNN-*.png`（红=显著差异（两侧
+  都有且任一通道差 > 阈值）、黄=非零但亚阈值的差异（始终画出）、橙=仅
+  单侧、灰=一致、深灰=公共区域外）。
 - 安全：输入是不可信数据；拒绝符号链接/非普通文件/超过 D1 上限的帧
   （整文件 2 MiB、每边 4096、总像素 2,097,152），PNG 只接受 8-bit
   RGB/RGBA、非交错、filter 0–4，IDAT 有界解压；PAM 只接受 `P7` 头、
@@ -132,6 +150,10 @@ python3 -I tools/o5/compare_frames.py \
   符号链接，文件 0600。
 - **不是门禁**：不接 `run-all`、不参与可安装性判定。差异率是保真度
   量化，D1 与 ACE 的字体/布局本就不同，非零差异是预期。
+- **人工门**：`tools/o5/self-test.sh` 覆盖同帧 0%、fixture `0001` vs
+  `0002` = 194 px（显著 190）、超限画布（两个各自合法的输入合成
+  4096×4096）exit 2、符号链接输入 exit 2。它**不进 `run-all`**，改工具后
+  手动跑；工具本身的正确性由这道人工门看守。
 
 ### 2.4 本次数字
 

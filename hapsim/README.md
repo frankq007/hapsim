@@ -127,7 +127,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 283 个：258 单元 + 25 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 288 个：263 单元 + 25 CLI 黑盒契约）+ `p1.sh` |
 | `run --via-emulator`（默认关闭）：既有 HAP 预检 → hdc 设备选择 → 安装（可重复 `--hap`，按给定顺序装 entry+HSP，失败反序回滚）→ 启动 → 截图/UITree/hilog → 单个 JSON 文档 + `HAPSIM-EMU-*` 事件；**不启动 engine**，关闭时既有输出逐字节不变 | 已实现 | `cargo test`（emulator 单测）+ `p5d3e.sh`（fake hdc 硬门禁，含 golden 回归与 P6-2C 多包矩阵）+ `p5d3e-real.sh`（真模拟器软门禁，缺前置时 skip 不是 pass） |
 | `record --via-emulator` / `replay`（P7-A）：在真实模拟器上按固定脚本录制归一化帧/UITree/输入/日志与确定性 manifest；P7-B ③ 的 `--unattended` 一条命令起停模拟器、录制、卸载并证明 bundle 不在，`--steps-file` 支持 `tools/apps/` 下任意 app；`replay` 在主机上不启模拟器、不依赖 p06/sysroot/engine，逐帧校验 sha/尺寸/D1 PNG 剖面、canonical UITree 与终态，并以 **D1 同格式同命名**（RGBA8/PAM/PNG、`frames/<seq4>-<step>.<ext>`）重建。**“真”发生在录制时**：replay 只证明 fixture 完整性与材料化确定性，不重跑 ACE，`appStarted=false` | 已实现（replay 硬门禁；record 需真模拟器，软验证） | `cargo test`（`hapsim-o5` 单测）+ `p7a-replay.sh`（入库 fixture 正例 + 敌意矩阵，≤5s）+ 真模拟器两遍录制（`tools/apps/complex/evidence-o5/`） |
 | `record --steps default/short/none` / `--ability`（P7-B ①）：默认脚本升级为六步链（首页 → 详情 → Back → 设置 → Toggle → 一次滚动），步骤断言失败 `record-expect-failed`；`short` 保留 P7-A 两帧脚本；`--ability` 仅用于保真度对照的 FidelityAbility | 已实现（需真模拟器，软验证） | `cargo test` + 真模拟器两遍录制/回放逐字节一致（`tools/apps/complex/evidence-o5/comparison.txt`） |
@@ -1376,12 +1376,14 @@ realpath 必须留在 `tools/apps/`；格式为每行
 `run-all`。两个差异率口径：`common` = 差异像素 / (min w · min h)（只看
 两侧同尺寸的公共区域），`whole` =（公共区域差异 + 单侧像素）/ (max w ·
 max h)（含只有一侧存在的画布）。显著差异阈值默认 8（任一通道差 >8 才
-计入 significant）。差异图颜色：红=两侧都有且不同，橙=只在一侧存在，
-灰=相同，深灰=公共区域之外（`--significant-only` 时低于阈值的差异画
-黄色）。`tools/apps/complex/evidence-o5/fidelity/` 的现有数字是公共与整图
+计入 significant）。差异图颜色：红=显著差异（两侧都有且任一通道差 > 阈值），
+黄=非零但亚阈值的差异（始终画出），橙=只在一侧存在，灰=相同，深灰=
+公共区域之外。`tools/apps/complex/evidence-o5/fidelity/` 的现有数字是公共与整图
 口径都 22,099/384,560 = **5.75%**（显著 21,967 = 5.71%）；这**不代表 D1
 facade 支持了 complex 页面**（能力差距见 `capability-gap.md`）。差异图与
-两侧大帧不入库，只入 sha 和复现命令。可复制命令：
+两侧大帧不入库，只入 sha 和复现命令。工具正确性靠**人工门**
+`tools/o5/self-test.sh`（同帧 0%、fixture 194 px、超限画布/符号链接
+exit 2；不进 `run-all`）。可复制命令：
 
 ```bash
 python3 -I tools/o5/compare_frames.py --ace <ace-frames-dir> \
@@ -1396,6 +1398,10 @@ python3 -I tools/o5/compare_frames.py --ace <ace-frames-dir> \
 与镜像/版本钉住来支撑。已知限制：record 的 all-or-nothing 是 Drop 级
 （SIGKILL/断电会留半棵证据树），`replay --force` 先删旧输出再 rename
 （rename 失败时旧输出已丢）；两者都未在本批改为崩溃级/三步式。
+**步骤断言失败不留 out 是有意的**：`record-expect-failed` 与其他错误一样
+由 `OutCleanup` 删除本次新建的输出目录；失败 step id、problems 与当步
+`canon_sha256` 只出现在 stderr 的 `HAPSIM-RECORD-FAIL` detail，需要完整
+树时用同一脚本重跑至成功。
 
 验收：`tests/integration/p7a-replay.sh`（**硬门禁**，无模拟器，≤5s）对
 入库 fixture 断言逐帧 sha/canonical/终态/两遍回放逐字节一致，并跑敌意

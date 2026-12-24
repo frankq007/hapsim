@@ -434,6 +434,11 @@ stored-deflate 剖面（8-bit RGBA、filter=None、仅 IHDR/IDAT/IEND），
 - record 的 all-or-nothing 是 **Drop 级**：正常错误会删掉本次新建的输出
   目录，但崩溃/SIGKILL/断电仍可能留下半棵证据树；record 不覆盖已有目录，
   重跑必须用新的 `--out`。
+- **断言失败不留 out 是有意决定**：`record-expect-failed` 与其他错误走同一
+  条 `OutCleanup`（删除本次新建的输出目录），不保留半成品树。该 token 的
+  语义是“采集成功、状态不符”，失败细节（step id + problems）与当步
+  canonical 摘要 `canon_sha256=…` 只落在 stderr 的 `HAPSIM-RECORD-FAIL`
+  detail 里；需要完整树时用同一脚本重跑并让录制成功。
 - replay 的 `--force` 先 `remove_dir_all(<out>)` 再 rename 临时树；若
   rename 失败，**旧输出已经删除**。除这一处外，失败都发生在 rename 前，
   不留半成品；两者都未在本批改为崩溃级/三步式。
