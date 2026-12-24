@@ -1,0 +1,38 @@
+{
+  "attributes": {
+    "bounds": "[0,0][48,32]",
+    "id": "",
+    "text": "",
+    "type": ""
+  },
+  "children": [
+    {
+      "attributes": {
+        "bounds": "[0,0][48,32]",
+        "id": "",
+        "text": "",
+        "type": "root"
+      },
+      "children": [
+        {
+          "attributes": {
+            "bounds": "[8,8][40,16]",
+            "id": "p6_home_count",
+            "text": "P6-COUNT: 1",
+            "type": "Text"
+          },
+          "children": []
+        },
+        {
+          "attributes": {
+            "bounds": "[10,20][30,30]",
+            "id": "p6_home_tap",
+            "text": "TAP (1)",
+            "type": "Button"
+          },
+          "children": []
+        }
+      ]
+    }
+  ]
+}

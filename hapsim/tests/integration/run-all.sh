@@ -463,6 +463,13 @@ echo "== P6-E (deterministic engine conf/arg parsing mutation fuzz)"
 echo "== P6-H (deterministic HAP metadata JSON mutation fuzz)"
 env -u HAPSIM_P6H_TIMEOUT "$root/tests/integration/p6h-fuzz.sh" | tail -1
 
+# P7-A hard gate: host replay of the committed O5 fixture plus the hostile
+# input matrix.  Host-only (no hdc/emulator/uitest/engine/sysroot), so it is
+# unconditional and unaffected by the P3 sysroot skip below.  The body is
+# capped at 5 s and a missing cargo/python is a failure, never a skip.
+echo "== P7-A (O5 replay fixture + hostile matrix)"
+"$root/tests/integration/p7a-replay.sh" | tail -1
+
 echo "== P1/P2 integration"
 "$root/tests/integration/p1.sh" | tail -1
 
