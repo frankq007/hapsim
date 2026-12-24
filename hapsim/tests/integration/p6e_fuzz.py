@@ -53,6 +53,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # A forged event payload.  The token makes a genuine line distinguishable from
 # one that only *mentions* the token inside an arbitrary value field.
@@ -534,6 +537,31 @@ def param_comment_file(size, line_bytes=512):
     return text
 
 
+def fifo_writer(path, payload, chunk=8192):
+    """Feed `payload` into a FIFO from a background thread.
+
+    The engine's fstat() sees a non-regular file, so only the in-loop byte
+    counter can stop it.  The thread blocks until the engine opens the read
+    end; once the engine dies at the limit, the write fails with EPIPE and is
+    ignored.  Daemonised so a case that refuses before opening cannot hang the
+    process.
+    """
+    def writer():
+        try:
+            fd = os.open(path, os.O_WRONLY)
+            try:
+                for start in range(0, len(payload), chunk):
+                    os.write(fd, payload[start:start + chunk])
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+
+    thread = threading.Thread(target=writer, daemon=True)
+    thread.start()
+    return thread
+
+
 # ---------------------------------------------------------------------------
 # case registry
 # ---------------------------------------------------------------------------
@@ -815,25 +843,37 @@ def build_cases(r):
     # 5. P6-F parse limits: exactly the limit is accepted, one more unit is a
     #    typed refusal.  Each case asserts the exact reason token, not merely
     #    "it failed".
-    def engine_limit_case(text, expected, label):
+    def engine_limit_case(text, expected, label, expect_success=False, detail=None):
         def run():
             path = r.write_case(text)
             p = r.run_engine([path, "--check"])
             assert_no_panic(p.returncode, p.stdout, p.stderr, label)
-            return assert_engine(
+            # An "at" case must be *accepted*: expected=None alone is not
+            # enough, because the failure branch accepts any allowed reason.
+            if expect_success and p.returncode != 0:
+                raise CaseError(
+                    "%s: the exact limit was rejected (rc=%d): %r" %
+                    (label, p.returncode, one_line(decode(p.stderr)))
+                )
+            out, err = assert_engine(
                 p.returncode, p.stdout, p.stderr, "check", expected, r.tmp
             )
+            if detail is not None and detail not in err:
+                raise CaseError("%s: missing detail %r in %r" %
+                                (label, detail, one_line(err)))
+            return out, err
 
         return run
 
-    def add_limit(label, op, text, expected):
+    def add_limit(label, op, text, expected, expect_success=False, detail=None):
         cases.append(
             {
                 "case": label,
                 "seed": 0,
                 "op": op,
                 "base": "fixture",
-                "run": engine_limit_case(text, expected, label),
+                "run": engine_limit_case(text, expected, label, expect_success,
+                                         detail),
             }
         )
 
@@ -845,23 +885,27 @@ def build_cases(r):
     over_line = r.base.replace(
         MODEL_LINE, MODEL_LINE + "a" * (CONF_MAX_LINE - line_prefix + 1)
     )
-    add_limit("limits.conf_line_at", "conf_line_limit", at_line, None)
+    add_limit("limits.conf_line_at", "conf_line_limit", at_line, None,
+              expect_success=True)
     add_limit(
         "limits.conf_line_over", "conf_line_limit", over_line, "conf-line-too-long"
     )
 
-    # launcher.conf: file exactly 1 MiB / one byte more.
+    # launcher.conf: file exactly 1 MiB / one byte more.  The over case pins
+    # the fstat layer's detail; the FIFO case below pins the byte counter.
     add_limit(
         "limits.conf_size_at",
         "conf_size_limit",
         pad_conf_to_size(r.base, CONF_MAX_FILE),
         None,
+        expect_success=True,
     )
     add_limit(
         "limits.conf_size_over",
         "conf_size_limit",
         pad_conf_to_size(r.base, CONF_MAX_FILE + 1),
         "conf-too-large",
+        detail="file size",
     )
 
     # launcher.conf: exactly 1024 / 1025 parsed entries.
@@ -870,6 +914,7 @@ def build_cases(r):
         "conf_key_limit",
         add_conf_entries(r.base, CONF_MAX_ENTRIES),
         None,
+        expect_success=True,
     )
     add_limit(
         "limits.conf_keys_over",
@@ -878,41 +923,92 @@ def build_cases(r):
         "conf-too-many-keys",
     )
 
+    # A FIFO has no regular-file size, so fstat() is skipped and only the
+    # in-loop byte counter can stop it.  The detail differs from the fstat
+    # layer ("file exceeds" vs "file size ... exceeds").
+    def fifo_conf_case(payload, label):
+        def run():
+            path = os.path.join(r.tmp, "conf-%s.fifo" % label)
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+            os.mkfifo(path, 0o600)
+            writer = fifo_writer(path, payload)
+            try:
+                p = r.run_engine([path, "--check"])
+                assert_no_panic(p.returncode, p.stdout, p.stderr, label)
+                out, err = assert_engine(
+                    p.returncode, p.stdout, p.stderr, "check",
+                    "conf-too-large", r.tmp
+                )
+                if "file exceeds the limit" not in err:
+                    raise CaseError("%s: missing counter detail in %r" %
+                                    (label, one_line(err)))
+                return out, err
+            finally:
+                writer.join(timeout=5)
+                try:
+                    os.unlink(path)
+                except FileNotFoundError:
+                    pass
+
+        return run
+
+    cases.append(
+        {
+            "case": "limits.conf_size_fifo",
+            "seed": 0,
+            "op": "conf_size_fifo",
+            "base": "fifo",
+            "run": fifo_conf_case(
+                (b"#" + b"x" * 4000 + b"\n") * 300, "conf-size-fifo"
+            ),
+        }
+    )
+
     # param_file (system.para/hapsim.para layer): size, line count, line
     # length, at and over each cap.
-    def param_file_case(text, expected, label):
+    def param_file_case(text, expected, label, expect_success=False, detail=None):
         path = os.path.join(r.tmp, "param-%s.para" % label)
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
-        return engine_limit_case(with_param_file(r.base, path), expected, label)
+        return engine_limit_case(with_param_file(r.base, path), expected, label,
+                                 expect_success, detail)
 
-    def add_param_file_limit(label, text, expected):
+    def add_param_file_limit(label, text, expected, expect_success=False,
+                             detail=None):
         cases.append(
             {
                 "case": label,
                 "seed": 0,
                 "op": "param_file_limit",
                 "base": "param_file",
-                "run": param_file_case(text, expected, label),
+                "run": param_file_case(text, expected, label, expect_success,
+                                       detail),
             }
         )
 
     add_param_file_limit(
-        "limits.param_size_at", param_comment_file(PARAM_MAX_FILE), None
+        "limits.param_size_at", param_comment_file(PARAM_MAX_FILE), None,
+        expect_success=True
     )
     add_param_file_limit(
         "limits.param_size_over",
         param_comment_file(PARAM_MAX_FILE + 1),
         "param-too-large",
+        detail="file size",
     )
-    add_param_file_limit("limits.param_lines_at", "#\n" * PARAM_MAX_LINES, None)
+    add_param_file_limit("limits.param_lines_at", "#\n" * PARAM_MAX_LINES, None,
+                         expect_success=True)
     add_param_file_limit(
         "limits.param_lines_over",
         "#\n" * (PARAM_MAX_LINES + 1),
         "param-too-many-lines",
     )
     add_param_file_limit(
-        "limits.param_line_at", "#" + "x" * (PARAM_MAX_LINE - 1) + "\n", None
+        "limits.param_line_at", "#" + "x" * (PARAM_MAX_LINE - 1) + "\n", None,
+        expect_success=True
     )
     add_param_file_limit(
         "limits.param_line_over",
@@ -920,9 +1016,55 @@ def build_cases(r):
         "param-line-too-long",
     )
 
+    # The param side has the same two size guards: fstat for a regular file,
+    # the byte counter for a FIFO.  This case reaches the latter.
+    def fifo_param_case(payload, label):
+        def run():
+            fifo = os.path.join(r.tmp, "param-%s.fifo" % label)
+            try:
+                os.unlink(fifo)
+            except FileNotFoundError:
+                pass
+            os.mkfifo(fifo, 0o600)
+            conf = os.path.join(r.tmp, "conf-%s.conf" % label)
+            with open(conf, "w", encoding="utf-8") as f:
+                f.write(with_param_file(r.base, fifo))
+            writer = fifo_writer(fifo, payload)
+            try:
+                p = r.run_engine([conf, "--check"])
+                assert_no_panic(p.returncode, p.stdout, p.stderr, label)
+                out, err = assert_engine(
+                    p.returncode, p.stdout, p.stderr, "check",
+                    "param-too-large", r.tmp
+                )
+                if "file exceeds the limit" not in err:
+                    raise CaseError("%s: missing counter detail in %r" %
+                                    (label, one_line(err)))
+                return out, err
+            finally:
+                writer.join(timeout=5)
+                try:
+                    os.unlink(fifo)
+                except FileNotFoundError:
+                    pass
+
+        return run
+
+    cases.append(
+        {
+            "case": "limits.param_size_fifo",
+            "seed": 0,
+            "op": "param_size_fifo",
+            "base": "fifo",
+            "run": fifo_param_case(
+                (b"#" + b"x" * 4000 + b"\n") * 300, "param-size-fifo"
+            ),
+        }
+    )
+
     # persist.para (user state, read-only): same three caps.  The file is
     # removed after each case so later cases see no persist layer.
-    def persist_case(content, expected, label):
+    def persist_case(content, expected, label, expect_success=False, detail=None):
         def run():
             pdir = os.path.join(r.tmp, "run", "selftest", "data", "param")
             os.makedirs(pdir, mode=0o700, exist_ok=True)
@@ -933,9 +1075,18 @@ def build_cases(r):
                 path = r.write_case(r.base)
                 p = r.run_engine([path, "--check"])
                 assert_no_panic(p.returncode, p.stdout, p.stderr, label)
-                return assert_engine(
+                if expect_success and p.returncode != 0:
+                    raise CaseError(
+                        "%s: the exact limit was rejected (rc=%d): %r" %
+                        (label, p.returncode, one_line(decode(p.stderr)))
+                    )
+                out, err = assert_engine(
                     p.returncode, p.stdout, p.stderr, "check", expected, r.tmp
                 )
+                if detail is not None and detail not in err:
+                    raise CaseError("%s: missing detail %r in %r" %
+                                    (label, detail, one_line(err)))
+                return out, err
             finally:
                 try:
                     os.remove(persist)
@@ -944,33 +1095,39 @@ def build_cases(r):
 
         return run
 
-    def add_persist_limit(label, content, expected):
+    def add_persist_limit(label, content, expected, expect_success=False,
+                          detail=None):
         cases.append(
             {
                 "case": label,
                 "seed": 0,
                 "op": "persist_limit",
                 "base": "persist",
-                "run": persist_case(content, expected, label),
+                "run": persist_case(content, expected, label, expect_success,
+                                    detail),
             }
         )
 
     add_persist_limit(
-        "limits.persist_size_at", param_comment_file(PARAM_MAX_FILE), None
+        "limits.persist_size_at", param_comment_file(PARAM_MAX_FILE), None,
+        expect_success=True
     )
     add_persist_limit(
         "limits.persist_size_over",
         param_comment_file(PARAM_MAX_FILE + 1),
         "param-too-large",
+        detail="file size",
     )
-    add_persist_limit("limits.persist_lines_at", "#\n" * PARAM_MAX_LINES, None)
+    add_persist_limit("limits.persist_lines_at", "#\n" * PARAM_MAX_LINES, None,
+                      expect_success=True)
     add_persist_limit(
         "limits.persist_lines_over",
         "#\n" * (PARAM_MAX_LINES + 1),
         "param-too-many-lines",
     )
     add_persist_limit(
-        "limits.persist_line_at", "#" + "x" * (PARAM_MAX_LINE - 1) + "\n", None
+        "limits.persist_line_at", "#" + "x" * (PARAM_MAX_LINE - 1) + "\n", None,
+        expect_success=True
     )
     add_persist_limit(
         "limits.persist_line_over",
@@ -1183,6 +1340,53 @@ def build_cases(r):
         ("limits.cli_arg_json_over", "cli_arg_limit", cli_over_size_json),
     ]:
         cases.append({"case": name, "seed": 0, "op": op, "base": "argv", "run": fn})
+
+    # 8. The CLI's per-argv cap and the engine's per-conf-line cap are two
+    #    different defences.  A 64 KiB argv element is accepted by the CLI,
+    #    but the generated conf line adds the key/prefix and is then refused
+    #    by the engine.  Pin that shape end to end.
+    def cli_generated_conf_line_case():
+        data = os.path.join(r.tmp, "e2e-conf-data")
+        profile = os.path.join(REPO_ROOT, "config", "profiles", "phone.json")
+        p = r.run_cli([
+            b"run", b"com.example", b"--config-only",
+            b"--profile", os.fsencode(profile),
+            b"--instance", b"e2e",
+            b"--data-root", os.fsencode(data),
+            b"--host", os.fsencode(os.path.join(r.tmp, "host")),
+            b"--sysroot", os.fsencode(os.path.join(r.tmp, "sysroot")),
+            b"--", b"--ps", b"big", b"p" * CLI_MAX_ARG,
+        ])
+        if p.returncode != 0:
+            raise CaseError("e2e-conf-line: the CLI rejected a 64 KiB argv: %r" %
+                            one_line(decode(p.stderr)))
+        conf = os.path.join(data, "run", "e2e", "launcher.conf")
+        if not os.path.isfile(conf):
+            raise CaseError("e2e-conf-line: no launcher.conf at %s" % conf)
+        longest = max(open(conf, "rb").read().split(b"\n"), key=len)
+        if len(longest) <= CONF_MAX_LINE:
+            raise CaseError(
+                "e2e-conf-line: generated line %d is not over the engine cap" %
+                len(longest)
+            )
+        q = r.run_engine([conf, "--check"])
+        assert_no_panic(q.returncode, q.stdout, q.stderr, "e2e-conf-line")
+        out, err = assert_engine(
+            q.returncode, q.stdout, q.stderr, "check", "conf-line-too-long", r.tmp
+        )
+        if "line length %d exceeds" % len(longest) not in err:
+            raise CaseError("e2e-conf-line: wrong detail: %r" % one_line(err))
+        return out, err
+
+    cases.append(
+        {
+            "case": "limits.cli_generated_conf_line",
+            "seed": 0,
+            "op": "cli_to_engine_line",
+            "base": "argv+conf",
+            "run": cli_generated_conf_line_case,
+        }
+    )
 
     return cases
 

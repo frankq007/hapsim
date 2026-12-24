@@ -62,7 +62,7 @@ parser rejects rather than truncates:
 | `launcher.conf` entries (key lines + continuations) | 1024 | `conf-too-many-keys`, exit 2 |
 | `param_file`/`persist.para` line | 64 KiB | `param-line-too-long`, exit 2 |
 | `param_file`/`persist.para` size | 1 MiB (`fstat` first) | `param-too-large`, exit 2 |
-| `param_file`/`persist.para` lines | 4096 | `param-too-many-lines`, exit 2 |
+| `param_file`/`persist.para` lines | 4096 (comments and blank lines count; `launcher.conf` entries do not) | `param-too-many-lines`, exit 2 |
 
 Exactly a limit is accepted; one more byte is rejected.  The values are far
 above anything `hapsim-launch` writes (measured: longest generated line 464 B,

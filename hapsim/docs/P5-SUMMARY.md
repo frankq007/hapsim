@@ -66,7 +66,7 @@ exit 2，只有 `HAPSIM_ALLOW_EMU_SKIP=1` 才 exit 0；**skip 不是 pass，两�
 | P4-B | 原子安装 + run 接线 + `Bootstrap.main(args)` 入口与 argv 契约 | `cargo test`（`hapsim-install`）+ `p4.sh` + `selftest.sh` fake ArkVM | README「HAP 安装与 bootstrap 入口（P4-B）」、DESIGN §18.1 第 19–20 项 |
 | P6-D | HAP 预检的确定性变异模糊：固定种子+固定算子生成 106 例，真实 CLI 断言 exit 0/2、无 panic、stderr 单行、`hap-*` typed code、限额不可绕过、合法注释注入不回显 | `tests/integration/p6d-fuzz.sh`（`run-all.sh` P4 之后，≤60s） | README「tests/integration/p6d-fuzz.sh」、DESIGN §5 Step 1 P6-D |
 | P6-E | engine conf/arg 解析的确定性变异模糊：固定种子（`[0,1,2,7,13]`）+固定算子生成 140 例基线，宿主 engine + 真实 CLI 断言 exit 0/2、无 panic、失败类型化（`config-error`/`usage-error`/宿主 `runtime-stub`）、param 层序与 `persist.para` 只读、`HAPSIM-*` 物理行不可注入（conf/argv 的换行/CR 不伪造新事件行）、非 UTF-8 argv 不再 panic | `tests/integration/p6e-fuzz.sh`（`run-all.sh` P6-D 之后，≤60s，跑两遍比对） | README「tests/integration/p6e-fuzz.sh」、DESIGN §7.13 P6-E |
-| P6-F | 解析上限（fail-closed）：`launcher.conf` 单行 64 KiB/文件 1 MiB/条目 1024；`param_file` 与 `persist.para` 单行 64 KiB/文件 1 MiB/行数 4096；CLI argv 单元素（含 `--key=value`）64 KiB 且在 dispatch 前检查。超限为 `conf-*`/`param-*` exit 2（CLI `usage`，`--json` 单文档），不截断；恰好阈值通过。p6e 新增 22 个两侧用例（140 → 162），另加 1 个 CLI 单测与 2 个黑盒契约用例（231 → 234；P6-G 再新增 1 个 `hapsim-plan` 单测，234 → 235） | `tests/integration/p6e-fuzz.sh`（`limits.*`）、`cargo test` | README「tests/integration/p6e-fuzz.sh」、DESIGN §7.13「解析上限」、`native/engine/README.md` |
+| P6-F | 解析上限（fail-closed）：`launcher.conf` 单行 64 KiB/文件 1 MiB/条目 1024；`param_file` 与 `persist.para` 单行 64 KiB/文件 1 MiB/行数 4096；CLI argv 单元素（含 `--key=value`）64 KiB 且在 dispatch 前检查。超限为 `conf-*`/`param-*` exit 2（CLI `usage`，`--json` 单文档），不截断；恰好阈值通过。p6e 新增 25 个上限用例（22 个两侧 + 2 个 FIFO 非规则流 + 1 个 CLI→engine 端到端，140 → 165），另加 1 个 CLI 单测与 2 个黑盒契约用例（231 → 234；P6-G 再新增 1 个 `hapsim-plan` 单测，234 → 235） | `tests/integration/p6e-fuzz.sh`（`limits.*`）、`cargo test` | README「tests/integration/p6e-fuzz.sh」、DESIGN §7.13「解析上限」、`native/engine/README.md` |
 | P5-A/B/C | `libsamgr_proxy.z.so` / `libipc_single.z.so` 同 SONAME shim：MessageParcel/IPC 语义、本地 SA 代理与 stub 注册、AbilityHost 最小骨架 | `tests/integration/p5.sh`（含 `p5c_probe`）+ 宿主 `native/shims/tests/run.sh`（198 checks） | README「P5-A/P5-B/P5-C native shim」、DESIGN §7.3.2 |
 | P5-D0 | `--with-arkui`：1.1 JSNApi 上的 hello 页 facade，`HAPSIM-VIEW-TREE` / `HAPSIM-FRAME-SINK-CALL` / `PAGE-OK`，构建期 `LOCAL_EXPORT` manifest 作唯一导出真相源 | `tests/integration/p5d0.sh` | README「P5-D0 页面执行开关」、DESIGN §18.1 第 23 项 |
 | P5-D1 | `--frame-out`：软件帧 sink，自写光栅 + RGBA8/PAM/PNG，realpath 容器校验与类型化失败 | `tests/integration/p5d1.sh` | README「P5-D1 软件帧 sink」、DESIGN §18.1 第 24 项 |
@@ -138,7 +138,8 @@ shim 的诚实边界：它只拦截不实现，ABI 只是“调用不崩”的�
   cargo 测试目标**；P6-D follow-up 的 3 个 `extract_to` 纵深单测使计数
   228 → 231。同一提交两次运行的用例输出逐字节一致。
 - P6-E/F 变异模糊门禁：`tests/integration/p6e-fuzz.sh` 是 shell 包装 +
-  Python 标准库变异器（**162 例** = P6-E 140 + P6-F 22 个上限两侧用例，
+  Python 标准库变异器（**165 例** = P6-E 140 + P6-F 25：22 个上限两侧 +
+  2 个 FIFO 非规则流 + 1 个 CLI→engine 端到端，
   预算 ≤60s，实测 ~0.3–0.4s）；P6-E 给 `run_contract.rs` 增加了 1 个非
   UTF-8 argv 回归用例，P6-F 增加 1 个 64 KiB 边界单测与 2 个 argv 上限
   黑盒用例（231 → 234；P6-G 再 +1，234 → 235 = 210 + 25）。门禁自身连跑两遍并 `cmp`，同一提交
