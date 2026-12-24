@@ -450,10 +450,12 @@ echo "== P6-E (deterministic engine conf/arg parsing mutation fuzz)"
 # P6-H hard gate: deterministic module.json/config.json mutation fuzzing.  The
 # oracle is the same real CLI (P4-A preflight), so it needs no engine or
 # emulator.  Placed right after P6-E so a JSON-parser/whitelist regression
-# surfaces next to the other parsing gates.  The body is capped at 60 s and is
-# run twice to prove byte-identical output.
+# surfaces next to the other parsing gates.  The wrapper gives each of its two
+# runs a 60 s cap and then checks the combined elapsed time against the same
+# 60 s budget, so the worst case is ~2x60 s before it fails (normal ~1 s).
+# HAPSIM_P6H_TIMEOUT is unset so a caller's environment cannot enlarge the gate.
 echo "== P6-H (deterministic HAP metadata JSON mutation fuzz)"
-"$root/tests/integration/p6h-fuzz.sh" | tail -1
+env -u HAPSIM_P6H_TIMEOUT "$root/tests/integration/p6h-fuzz.sh" | tail -1
 
 echo "== P1/P2 integration"
 "$root/tests/integration/p1.sh" | tail -1

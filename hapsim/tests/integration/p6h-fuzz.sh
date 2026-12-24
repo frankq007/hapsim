@@ -6,9 +6,11 @@
 # module.json/config.json and parses them with hapsim_profile::json, so the
 # shipped binary is the parser under test.  No network, no emulator, no KVM.
 #
-# The fuzz body has a hard 60 s budget (override with HAPSIM_P6H_TIMEOUT);
-# exceeding it fails the gate.  The CLI build is shared with p4.sh/p6d and is
-# cached by cargo, so it is not part of the fuzz budget.
+# Each of the two mutator runs has a hard 60 s cap (override with
+# HAPSIM_P6H_TIMEOUT), and the combined elapsed time is then checked against
+# the same 60 s budget; the worst case is therefore ~2x60 s before the gate
+# fails.  The CLI build is shared with p4.sh/p6d and is cached by cargo, so it
+# is not part of the fuzz budget.
 #
 # Determinism: the Python stdout is the corpus + case list + a counts line and
 # is byte-identical across runs on the same commit.  The wrapper runs the

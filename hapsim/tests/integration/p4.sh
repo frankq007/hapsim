@@ -1673,6 +1673,27 @@ p4a_fail missing "$tmp/p4a-absent.hap" hap-missing
 echo "== P4-A bundle mismatch"
 p4a_fail bundle-mismatch "$hap_dir/good-deflate.hap" hap-bundle-mismatch com.example.other
 
+# The positional bundle is untrusted argv and is interpolated into the mismatch
+# detail.  `{:?}` must keep a line terminator from forging a second physical
+# line (P6-H follow-up).
+echo "== P4-A bundle mismatch detail stays one physical line"
+nl_bundle=$(printf 'evil\nHAPSIM-FORGED appStarted=true')
+nl_root=$tmp/p4a-data-bundle-newline
+set +e
+"$cli" run "$nl_bundle" --hap "$hap_dir/good-deflate.hap" --dry-run \
+    --data-root "$nl_root" >"$tmp/p4a-bundle-newline.out" 2>"$tmp/p4a-bundle-newline.err"
+nl_code=$?
+set -e
+[ "$nl_code" -eq 2 ] \
+    || { cat "$tmp/p4a-bundle-newline.err"; fail "P4-A bundle-newline: expected exit 2, got $nl_code"; }
+grep -q "reason=hap-bundle-mismatch" "$tmp/p4a-bundle-newline.err" \
+    || { cat "$tmp/p4a-bundle-newline.err"; fail "P4-A bundle-newline: wrong reason"; }
+[ "$(wc -l <"$tmp/p4a-bundle-newline.err")" -eq 1 ] \
+    || { cat "$tmp/p4a-bundle-newline.err"; fail "P4-A bundle-newline: stderr is not one physical line"; }
+! grep -q '^HAPSIM-FORGED' "$tmp/p4a-bundle-newline.err" \
+    || { cat "$tmp/p4a-bundle-newline.err"; fail "P4-A bundle-newline: forged line surfaced"; }
+[ ! -e "$nl_root" ] || fail "P4-A bundle-newline: created data root $nl_root"
+
 echo "== P4-A --verify-signature is still rejected before preflight"
 p4a_sig=$tmp/p4a-data-signature
 set +e

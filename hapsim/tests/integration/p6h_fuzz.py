@@ -12,8 +12,9 @@ Corpus: the compiled metadata bytes inside the committed ``tests/hap`` good
 fixtures (``good-stored``, ``good-config-only``, ``good-both``,
 ``installable-v1``).  Every case rebuilds a stored-method ZIP around the
 mutated payload with fixed header fields and zeroed DOS timestamps, so the
-container never varies; only the metadata bytes do.  Each corpus entry prints
-its fixture and SHA-256 so the exact input is reproducible.
+container never varies; only the metadata bytes do.  The corpus loader prints
+one provenance line per metadata entry (five lines: fixture, entry name and
+both SHA-256 values) so the exact input is reproducible.
 
 Determinism contract:
 
@@ -56,6 +57,7 @@ to more than a bounded tree.
 import argparse
 import hashlib
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -96,6 +98,21 @@ KNOWN_REASONS = frozenset(
 MAX_DEPTH = 128
 MAX_VALUES = 262_144
 MAX_STRING_BYTES = 256 * 1024
+
+# Positional locks.  The over-limit cases above exceed the bound by exactly one
+# and end near the boundary, so they cannot tell "refuse where the violation is
+# first read" apart from "read everything, then refuse".  These inputs are far
+# past the limit and carry a large tail; the refusal's reported byte offset
+# must stay at the violating token, far before EOF.  A check moved after the
+# loop/container close then either scans the whole input (offset jumps to EOF)
+# or overflows the parser stack (100k arrays, rc=134/abort).
+#
+# Metadata entries are capped at 1 MiB by hapsim-hap, so the string/tail
+# payloads stay under that: a 5 MiB value would fail hap-entry-too-large before
+# the JSON parser ever sees it (and prove nothing about the check's position).
+HUGE_DEPTH = 100_000
+LONG_STRING_BYTES = 600 * 1024
+VALUE_TAIL_BYTES = 330 * 1024
 
 # P6-H per-invocation time bound.  Normal preflight is ~5 ms; an order of
 # magnitude below the 50 ms target is the pass condition, 500 ms gives loaded
@@ -378,6 +395,13 @@ def op_deep_array_over(entries, seed):
     return as_payloads(stage_doc(top_extra=b',"x":' + _deep_arrays(MAX_DEPTH, seed)))
 
 
+def op_deep_array_huge(entries, seed):
+    # 100_000 arrays: a depth check deferred to container close recurses 100k
+    # frames and overflows the stack (observed rc=134/SIGABRT) instead of the
+    # typed refusal near byte 213.
+    return as_payloads(stage_doc(top_extra=b',"x":' + _deep_arrays(HUGE_DEPTH, seed)))
+
+
 def op_deep_object_at(entries, seed):
     return as_payloads(
         stage_doc(top_extra=b',"x":' + _deep_objects(MAX_DEPTH - 1))
@@ -413,6 +437,16 @@ def op_long_value_over(entries, seed):
     return as_payloads(
         stage_doc(top_extra=b',"x":"' + filler * (MAX_STRING_BYTES + 1) + b'"')
     )
+
+
+def op_long_value_huge(entries, seed):
+    # 300 KiB (seed even) and 600 KiB (seed odd) values, both inside the 1 MiB
+    # entry cap.  The refusal offset must be the same ~262 KiB in both cases --
+    # it tracks the limit, not the value length (a deferred check reports
+    # ~300 KiB / ~600 KiB respectively).
+    size = LONG_STRING_BYTES // 2 if seed % 2 == 0 else LONG_STRING_BYTES
+    filler = b"v" if seed % 2 == 0 else b"V"
+    return as_payloads(stage_doc(top_extra=b',"x":"' + filler * size + b'"'))
 
 
 # 4. Duplicate keys (same value and different value) and the value-count limit.
@@ -453,6 +487,21 @@ def op_array_values_at(entries, seed):
 
 def op_array_values_over(entries, seed):
     return as_payloads(_array_doc(MAX_VALUES - _MIN_VALUES_PREFIX + 1))
+
+
+def op_array_values_tail_over(entries, seed):
+    # 300_000 values (over 262_144) followed by a ~330 KiB string: the refusal
+    # is reported at the violating value (~524 KiB in), leaving the tail
+    # unread.  A deferred count reports near EOF instead.  The whole payload
+    # stays under the 1 MiB metadata-entry cap.
+    zeros = b",".join([b"0"] * 300_000)
+    return as_payloads(
+        stage_doc(
+            version_code=None,
+            abilities=[],
+            top_extra=b',"x":[' + zeros + b'],"tail":"' + b"t" * VALUE_TAIL_BYTES + b'"',
+        )
+    )
 
 
 # 5. Type mismatches and missing required fields.
@@ -609,6 +658,37 @@ def op_line_sep_unknown_field(entries, seed):
     )
 
 
+# Line terminators in name fields that reach an error detail.  Preflight
+# validates module.name/mainElement/abilities[].name first, so these are
+# rejected as hap-metadata-invalid; the quoted value in the detail relies on
+# Rust's `{:?}` escaping (locked by the single-physical-line assertion), not on
+# hand-written sanitization.  bundleName has the same shape above.
+def op_module_name_newline(entries, seed):
+    return as_payloads(stage_doc(module=b"entry\\u000a" + INJECT_MARKER.encode()))
+
+
+def op_module_name_line_sep_raw(entries, seed):
+    return as_payloads(
+        stage_doc(module=("entry " + INJECT_MARKER).encode("utf-8"))
+    )
+
+
+def op_module_main_element_newline(entries, seed):
+    return as_payloads(
+        stage_doc(
+            module_extra=b',"mainElement":"Entry\\u000a'
+            + INJECT_MARKER.encode()
+            + b'"'
+        )
+    )
+
+
+def op_ability_name_newline(entries, seed):
+    return as_payloads(
+        stage_doc(abilities=[b"Entry\\u000a" + INJECT_MARKER.encode()])
+    )
+
+
 # 9. Allowlist length/character boundaries.
 def op_bundle_len_6(entries, seed):
     return as_payloads(stage_doc(bundle=b"abcdef"))
@@ -742,6 +822,7 @@ SPECS = [
     # Nesting: exactly the limit is accepted, one more is hap-json-invalid.
     ("deep_array_at", "stage", "ok", None, [0, 1]),
     ("deep_array_over", "stage", "fail", "hap-json-invalid", [0, 1]),
+    ("deep_array_huge", "stage", "fail", "hap-json-invalid", [0]),
     ("deep_object_at", "stage", "ok", None, [0]),
     ("deep_object_over", "stage", "fail", "hap-json-invalid", [0]),
     # String/key bounds: exactly the limit accepted, one more refused.
@@ -749,6 +830,7 @@ SPECS = [
     ("long_key_over", "stage", "fail", "hap-json-invalid", [0]),
     ("long_value_at", "stage", "ok", None, [0]),
     ("long_value_over", "stage", "fail", "hap-json-invalid", [0]),
+    ("long_value_huge", "stage", "fail", "hap-json-invalid", [0, 1]),
     # Duplicate keys are refused (same value and different value).
     ("dup_bundle_same", "stage", "fail", "hap-json-invalid", [0]),
     ("dup_bundle_diff", "stage", "fail", "hap-json-invalid", [0]),
@@ -756,6 +838,7 @@ SPECS = [
     # Value-count limit: exactly the limit accepted, one more refused.
     ("array_values_at", "stage", "ok", None, [0]),
     ("array_values_over", "stage", "fail", "hap-json-invalid", [0]),
+    ("array_values_tail_over", "stage", "fail", "hap-json-invalid", [0]),
     # Type mismatches and missing required fields.
     ("type_bundle_number", "stage", "fail", "hap-metadata-invalid", [0]),
     ("type_app_array", "stage", "fail", "hap-metadata-invalid", [0]),
@@ -798,6 +881,11 @@ SPECS = [
     ("line_sep_escape_in_bundle", "stage", "fail", "hap-metadata-invalid", [0, 1]),
     ("line_sep_raw_in_bundle", "stage", "fail", "hap-metadata-invalid", [0, 1]),
     ("line_sep_unknown_field", "stage", "ok", None, [0, 1]),
+    # Line terminators in other name fields that reach an error detail.
+    ("module_name_newline", "stage", "fail", "hap-metadata-invalid", [0]),
+    ("module_name_line_sep_raw", "stage", "fail", "hap-metadata-invalid", [0]),
+    ("module_main_element_newline", "stage", "fail", "hap-metadata-invalid", [0]),
+    ("ability_name_newline", "stage", "fail", "hap-metadata-invalid", [0]),
     # Allowlist boundaries (P6-G device grammar: 7-128 bytes, letter first,
     # no '-'; module/ability 255; versionName 64).
     ("bundle_len_6", "stage", "fail", "hap-metadata-invalid", [0]),
@@ -837,6 +925,45 @@ SPECS = [
 for _op, _base, _expect, _reason, _seeds in SPECS:
     if _op not in OPS:
         raise SystemExit("p6h: spec references unknown operator %r" % _op)
+
+# Every over-limit/duplicate case pins the parser's own message substring, so a
+# refusal for a different reason cannot satisfy the case.
+MESSAGE_SUBSTR = {
+    "deep_array_over": "nesting too deep",
+    "deep_array_huge": "nesting too deep",
+    "deep_object_over": "nesting too deep",
+    "long_key_over": "string too long",
+    "long_value_over": "string too long",
+    "long_value_huge": "string too long",
+    "array_values_over": "too many values",
+    "array_values_tail_over": "too many values",
+    "dup_bundle_same": "duplicate object key",
+    "dup_bundle_diff": "duplicate object key",
+    "dup_unknown_same": "duplicate object key",
+    "module_name_newline": "module.name",
+    "module_name_line_sep_raw": "module.name",
+    "module_main_element_newline": "entry ability",
+    "ability_name_newline": "module.abilities[0].name",
+}
+
+# Positional locks: op -> maximum reported "at byte N".  The offset is anchored
+# to the limit itself (plus a prefix tolerance), not to the input length:
+# pristine reports nearly the same offset for a 300 KiB and a 600 KiB value,
+# while a check deferred until the value/input has been read reports at or near
+# EOF (~600 KiB / ~916 KiB payloads here).  The real prefix (versionCode and
+# separators included) puts the violation at MAX+137..MAX+141 in this shape;
+# the same parser reports MAX+200 on the profile path (a 5,000,201-byte
+# HAPSIM_PROFILES value), so 4096 covers every observed prefix without
+# weakening the discrimination.
+# Only these over-far cases carry a position assertion: the +1 cases move by
+# exactly one byte when the check is deferred, so they keep guarding the
+# threshold itself and cannot witness position.
+POSITION_MAX_OFFSET = {
+    # Over-far string value: ~262_2xx (limit + prefix).
+    "long_value_huge": MAX_STRING_BYTES + 4096,
+    # Over-far value count: ~524_3xx (two bytes per value up to 262_145).
+    "array_values_tail_over": 2 * MAX_VALUES + 4096,
+}
 
 # Committed bad fixtures that must stay refused with their existing tokens
 # (the "known bad is never OK" net; P6-D has the same shape).
@@ -983,6 +1110,26 @@ def check_hap_case(cli, name, seed, op, base, expect, expected_reason, hap_path)
         raise CaseError("%s: code %r is not a known hap-* token" % (name, code))
     if expected_reason is not None and code != expected_reason:
         raise CaseError("%s: expected %r, got %r" % (name, expected_reason, code))
+
+    message = error.get("message")
+    substr = MESSAGE_SUBSTR.get(op)
+    if substr is not None:
+        if not isinstance(message, str) or substr not in message:
+            raise CaseError(
+                "%s: expected message containing %r, got %r" % (name, substr, message)
+            )
+    lock = POSITION_MAX_OFFSET.get(op)
+    if lock is not None:
+        match = re.search(r"at byte (\d+)", message if isinstance(message, str) else "")
+        if match is None:
+            raise CaseError("%s: refusal message has no 'at byte N': %r" % (name, message))
+        offset = int(match.group(1))
+        if offset > lock:
+            raise CaseError(
+                "%s: reported offset %d is past the %d-byte ceiling (the bound "
+                "was checked after reading more than it needs): %r"
+                % (name, offset, lock, message)
+            )
     return "fail"
 
 

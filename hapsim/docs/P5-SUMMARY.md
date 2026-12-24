@@ -67,7 +67,7 @@ exit 2，只有 `HAPSIM_ALLOW_EMU_SKIP=1` 才 exit 0；**skip 不是 pass，两�
 | P6-D | HAP 预检的确定性变异模糊：固定种子+固定算子生成 106 例，真实 CLI 断言 exit 0/2、无 panic、stderr 单行、`hap-*` typed code、限额不可绕过、合法注释注入不回显 | `tests/integration/p6d-fuzz.sh`（`run-all.sh` P4 之后，≤60s） | README「tests/integration/p6d-fuzz.sh」、DESIGN §5 Step 1 P6-D |
 | P6-E | engine conf/arg 解析的确定性变异模糊：固定种子（`[0,1,2,7,13]`）+固定算子生成 140 例基线，宿主 engine + 真实 CLI 断言 exit 0/2、无 panic、失败类型化（`config-error`/`usage-error`/宿主 `runtime-stub`）、param 层序与 `persist.para` 只读、`HAPSIM-*` 物理行不可注入（conf/argv 的换行/CR 不伪造新事件行）、非 UTF-8 argv 不再 panic | `tests/integration/p6e-fuzz.sh`（`run-all.sh` P6-D 之后，≤60s，跑两遍比对） | README「tests/integration/p6e-fuzz.sh」、DESIGN §7.13 P6-E |
 | P6-F | 解析上限（fail-closed）：`launcher.conf` 单行 64 KiB/文件 1 MiB/条目 1024；`param_file` 与 `persist.para` 单行 64 KiB/文件 1 MiB/行数 4096；CLI argv 单元素（含 `--key=value`）64 KiB 且在 dispatch 前检查。超限为 `conf-*`/`param-*` exit 2（CLI `usage`，`--json` 单文档），不截断；恰好阈值通过。p6e 新增 25 个上限用例（22 个两侧 + 2 个 FIFO 非规则流 + 1 个 CLI→engine 端到端，140 → 165），另加 1 个 CLI 单测与 2 个黑盒契约用例（231 → 234；P6-G 再新增 1 个 `hapsim-plan` 单测，234 → 235） | `tests/integration/p6e-fuzz.sh`（`limits.*`）、`cargo test` | README「tests/integration/p6e-fuzz.sh」、DESIGN §7.13「解析上限」、`native/engine/README.md` |
-| P6-H | HAP metadata JSON 解析面的确定性变异模糊与加固：语料为 committed good fixture 的 `module.json`/`config.json`（打印 SHA-256/来源），确定性重建 ZIP 后生成 101 例（4 baseline + 4 known-bad + 93 变异，24 allowed-OK 两侧）。新增 JSON 解析上限（深度 128、值 262144、单字符串 256 KiB，恰好通过/+1 拒绝）、重复键拒绝；修 config.json bundleName 在 mismatch detail 的换行注入（先白名单 + `{:?}`）；bundleName 7–128/首字母/无 `-`、module/ability 255、versionName 64/65（经 `run --hap` 写前门）两侧 | `tests/integration/p6h-fuzz.sh`（`run-all.sh` P6-E 之后，≤60s，跑两遍比对） | README「tests/integration/p6h-fuzz.sh」、DESIGN §5 Step 1 P6-H |
+| P6-H | HAP metadata JSON 解析面的确定性变异模糊与加固：语料为 committed good fixture 的 `module.json`/`config.json`（启动时打印 5 行 SHA-256/来源），确定性重建 ZIP 后生成 109 例（4 baseline + 4 known-bad + 101 变异，24 allowed-OK 两侧）。新增 JSON 解析上限（深度 128、值 262144、单字符串 256 KiB，恰好通过/129、262145、+1 拒绝）、重复键拒绝；限额/重复键钉 parser message 子串，另有位置锁定三档（300/600 KiB 串、~938 KB 值数尾巴、100k 层深度）把 `at byte N` 锚在上限而非 EOF；修 config.json bundleName 在 mismatch detail 的换行注入（先白名单 + `{:?}`）；bundleName 7–128/首字母/无 `-`、module/ability 255、versionName 64/65（经 `run --hap` 写前门）、名称字段换行/U+2028 两侧 | `tests/integration/p6h-fuzz.sh`（`run-all.sh` P6-E 之后，`env -u HAPSIM_P6H_TIMEOUT`，两遍各 ≤60s + 合计检查，跑两遍比对） | README「tests/integration/p6h-fuzz.sh」、DESIGN §5 Step 1 P6-H |
 | P5-A/B/C | `libsamgr_proxy.z.so` / `libipc_single.z.so` 同 SONAME shim：MessageParcel/IPC 语义、本地 SA 代理与 stub 注册、AbilityHost 最小骨架 | `tests/integration/p5.sh`（含 `p5c_probe`）+ 宿主 `native/shims/tests/run.sh`（198 checks + 事件消毒 9 checks） | README「P5-A/P5-B/P5-C native shim」、DESIGN §7.3.2 |
 | P5-D0 | `--with-arkui`：1.1 JSNApi 上的 hello 页 facade，`HAPSIM-VIEW-TREE` / `HAPSIM-FRAME-SINK-CALL` / `PAGE-OK`，构建期 `LOCAL_EXPORT` manifest 作唯一导出真相源 | `tests/integration/p5d0.sh` | README「P5-D0 页面执行开关」、DESIGN §18.1 第 23 项 |
 | P5-D1 | `--frame-out`：软件帧 sink，自写光栅 + RGBA8/PAM/PNG，realpath 容器校验与类型化失败 | `tests/integration/p5d1.sh` | README「P5-D1 软件帧 sink」、DESIGN §18.1 第 24 项 |
@@ -151,14 +151,17 @@ shim 的诚实边界：它只拦截不实现，ABI 只是“调用不崩”的�
   P6-F 的三个上限突变（conf 单行、param 单行、CLI argv）分别使对应
   `limits.*` 用例变红，还原后全绿。
 - P6-H 变异模糊门禁：`tests/integration/p6h-fuzz.sh` 是 shell 包装 +
-  Python 标准库变异器（**101 例** = 4 baseline + 4 known-bad + 93 变异，
+  Python 标准库变异器（**109 例** = 4 baseline + 4 known-bad + 101 变异，
   24 个显式 allowed-OK 两侧；深度/值/单字符串上限 262144/256 KiB 与
-  bundleName/module/ability/versionName 边界；预算 ≤60s，实测整器
-  ~0.4s，wrapper ~0.8s）；门禁内跑两遍 `cmp`，同一提交逐字节一致。四个
-  突变（关深度检查、关重复键拒绝、关 bundleName 长度、去掉 config
-  bundle 校验并恢复原始字符串插值）分别使
+  bundleName/module/ability/versionName 边界；限额/重复键钉 message 子串，
+  位置锁定三档把 `at byte N` 锚在上限；两遍各 ≤60s + 事后合计检查，实测
+  整器 ~0.9s）；门禁内跑两遍 `cmp`，同一提交逐字节一致。六个突变（关深度
+  检查、关重复键拒绝、关 bundleName 长度、去掉 config bundle 校验并恢复
+  原始字符串插值、串检查移到循环后、深度检查移到容器关闭处）分别使
   `deep_array_over`/`dup_bundle_same`/`known:bad-metadata-long`/
-  `config_bundle_newline` 变红，还原后全绿。
+  `config_bundle_newline`/`long_value_huge`（位置上限，300/600 KiB 报
+  307341/614541，而 +1 的 `long_value_over` 仍绿）/`deep_array_huge`
+  （rc=-6 abort）变红，还原后全绿。
 - 若门禁跑出不同数字，先报告差异，不自行改口径。
 
 ### 关键 commit（`git log --oneline`）

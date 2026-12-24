@@ -1228,7 +1228,7 @@ fn run_cmd(args: &[String]) -> Result<u8> {
                 hap.clone(),
                 reason::HAP_BUNDLE_MISMATCH,
                 format!(
-                    "run bundle '{}' does not match HAP app.bundleName '{}'",
+                    "run bundle {:?} does not match HAP app.bundleName {:?}",
                     parsed.bundle, preflight.bundle_name
                 ),
             ));
@@ -1468,7 +1468,7 @@ fn run_emulator(parsed: &ParsedRun) -> Result<u8> {
             metas[entry].hap.clone(),
             reason::HAP_BUNDLE_MISMATCH,
             format!(
-                "run bundle '{}' does not match HAP app.bundleName '{}'",
+                "run bundle {:?} does not match HAP app.bundleName {:?}",
                 parsed.bundle, metas[entry].bundle
             ),
         ));
