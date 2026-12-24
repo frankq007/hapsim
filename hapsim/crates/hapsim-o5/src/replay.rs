@@ -119,7 +119,8 @@ fn replay_inner(request: &ReplayRequest) -> Result<Json, O5Error> {
         manifest_sha
     );
 
-    // 2. bundle binding, then SHA256SUMS if present.
+    // 2. bundle binding, then SHA256SUMS if present (it must then cover
+    //    manifest.json itself, or a deleted line would unhook the manifest).
     if request.bundle != manifest.bundle {
         return Err(invalid(
             BUNDLE_MISMATCH,
@@ -416,6 +417,17 @@ fn verify_sha256sums(base: &Path, manifest: &Manifest) -> Result<(), O5Error> {
             ));
         }
         checked.push((hex.to_string(), rel.to_string(), asset, cap, reason));
+    }
+    // A list that exists must anchor the manifest itself.  Without this rule
+    // deleting the one `manifest.json` line would leave every non-consumed
+    // manifest field (module, ability, environment, recordScript) unanchored
+    // while the replay still exits 0.  A missing list stays optional, but then
+    // replay only proves the fixture is self-consistent.
+    if !checked.iter().any(|(_, rel, _, _, _)| rel == "manifest.json") {
+        return Err(invalid(
+            SHA256SUMS_INVALID,
+            "SHA256SUMS exists but does not list manifest.json",
+        ));
     }
     // Pass 2: stream each digest now that every size is bounded.
     for (hex, rel, asset, cap, reason) in checked {
@@ -1152,7 +1164,13 @@ mod tests {
         fs::write(base.join("manifest.json"), &manifest_bytes).unwrap();
 
         let mut sums = String::new();
-        for rel in [frame_path.as_str(), raw_path, canon_path, "input/events.json"] {
+        for rel in [
+            "manifest.json",
+            frame_path.as_str(),
+            raw_path,
+            canon_path,
+            "input/events.json",
+        ] {
             let data = fs::read(base.join(rel)).unwrap();
             sums.push_str(&format!("{}  {}\n", sha(&data), rel));
         }
@@ -1229,6 +1247,32 @@ mod tests {
         assert_eq!(
             result.document.get("failureReason").and_then(Json::as_str),
             Some(ASSET_MISSING)
+        );
+        assert!(!fixture.root.path().join("out").exists());
+    }
+
+    #[test]
+    fn replay_refuses_a_sum_list_that_omits_the_manifest() {
+        let fixture = build_fixture();
+        let sums = fs::read_to_string(fixture.root.path().join("SHA256SUMS")).unwrap();
+        assert!(sums.lines().any(|line| line.ends_with("  manifest.json")));
+        let without: String = sums
+            .lines()
+            .filter(|line| !line.ends_with("  manifest.json"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        fs::write(fixture.root.path().join("SHA256SUMS"), without).unwrap();
+        // Editing a manifest field the replay never consumes must not go
+        // unnoticed just because its SHA256SUMS line was deleted.
+        let manifest_path = fixture.root.path().join("manifest.json");
+        let mut value = Manifest::parse(&fs::read(&manifest_path).unwrap()).unwrap();
+        value.module = "tampered".into();
+        fs::write(&manifest_path, to_bytes(&value.to_json())).unwrap();
+        let result = replay(&request(&fixture, "out"));
+        assert_eq!(result.exit, EXIT_INVALID);
+        assert_eq!(
+            result.document.get("failureReason").and_then(Json::as_str),
+            Some(SHA256SUMS_INVALID)
         );
         assert!(!fixture.root.path().join("out").exists());
     }

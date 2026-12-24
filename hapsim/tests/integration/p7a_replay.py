@@ -18,9 +18,12 @@ Positive cases:
 
 Negative matrix (each case clones the fixture into a scratch dir).  A case
 that edits the manifest also rewrites the `manifest.json` line of
-`SHA256SUMS`, because the list must cover the manifest too:
+`SHA256SUMS` (except the deliberate incomplete-list case), because a list
+that exists must cover the manifest too:
   tampered frame -> frame-sha-mismatch / 1            (detail)
   manifest changed, list stale -> asset-sha-mismatch / 1   manifest.json
+  manifest line deleted from SHA256SUMS -> sha256sums-invalid / 2
+                                             (does not list manifest.json)
   missing frame -> asset-missing / 2
   unreferenced file under frames/ -> asset-extra / 2
   duplicate/skipped seq -> frame-order / 2
@@ -69,7 +72,7 @@ MANIFEST_MAX_BYTES = 1024 * 1024
 SUMS_MAX_BYTES = 1024 * 1024
 ASSET_MAX_BYTES = 16 * 1024 * 1024
 SUMS_TOTAL_MAX_BYTES = 64 * 1024 * 1024
-EXPECTED_NEGATIVE_CASES = 21
+EXPECTED_NEGATIVE_CASES = 22
 
 
 def sha256(data: bytes) -> str:
@@ -441,6 +444,8 @@ def negative(cli: Path, fixture: Path, root: Path) -> int:
 
     # 2. a manifest field the compiler never consumes is still covered by
     #    SHA256SUMS: editing it without updating the list is a failure (1).
+    #    (A list that exists must itself list manifest.json; deleting that
+    #    line is case 22.)
     case = clone(fixture, root, "manifest-stale")
     manifest = load_manifest(case)
     manifest["module"] = "evilmodule"
@@ -710,6 +715,32 @@ def negative(cli: Path, fixture: Path, root: Path) -> int:
     keep = out / "keep.txt"
     keep.write_text("keep\n", encoding="utf-8")
     expect_failure(cli, bundle, case, out, "out-exists", 2, keep=keep)
+    cases += 1
+
+    # 22. a SHA256SUMS that exists but omits the manifest.json line is an
+    #     incomplete list -> sha256sums-invalid (2).  Without this rule,
+    #     deleting the line would silently unhook every manifest field the
+    #     replay never consumes (module here), and the replay would exit 0.
+    case = clone(fixture, root, "sums-without-manifest")
+    manifest = load_manifest(case)
+    manifest["module"] = "evilmodule"
+    write_manifest(case, manifest)
+    sums_path = case / "SHA256SUMS"
+    kept = "".join(
+        line
+        for line in sums_path.read_text(encoding="utf-8").splitlines(keepends=True)
+        if not line.rstrip("\n").endswith("  manifest.json")
+    )
+    sums_path.write_text(kept, encoding="utf-8")
+    expect_failure(
+        cli,
+        bundle,
+        case,
+        root / "out-sums-without-manifest",
+        "sha256sums-invalid",
+        2,
+        want_detail="does not list manifest.json",
+    )
     cases += 1
 
     if cases != EXPECTED_NEGATIVE_CASES:

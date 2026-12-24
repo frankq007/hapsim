@@ -9,8 +9,9 @@
 #     byte-identical;
 #   - secondary positive: tests/fixtures/o5-synthetic (48x32) covers the D1
 #     PAM/RGBA formats and the size boundary;
-#   - negative (on the real fixture, 21 cases): tampered sha / manifest not
-#     covered by SHA256SUMS -> 1; missing/extra/order/unsafe (symlink, `../`,
+#   - negative (on the real fixture, 22 cases): tampered sha / manifest not
+#     covered by SHA256SUMS -> 1; SHA256SUMS present but missing the
+#     manifest.json line / missing/extra/order/unsafe (symlink, `../`,
 #     absolute, backslash, drive, NUL)/oversized manifest/oversized PNG/
 #     over-2M-pixels/bad IDAT/oversized or aggregate SHA256SUMS/root file
 #     over the asset cap/dangling input reference/bundle/out-exists -> 2,
