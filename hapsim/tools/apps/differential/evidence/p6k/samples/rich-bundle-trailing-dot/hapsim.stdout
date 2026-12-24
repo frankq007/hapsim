@@ -1,0 +1,11 @@
+{
+  "hap": {
+    "ability": "EntryAbility",
+    "bundleName": "com.example.app.",
+    "entry": "module.json",
+    "module": "entry",
+    "moduleType": "entry"
+  },
+  "preflight": "ok",
+  "schemaVersion": 1
+}

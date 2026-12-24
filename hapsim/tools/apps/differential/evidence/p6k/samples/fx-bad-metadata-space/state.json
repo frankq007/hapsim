@@ -1,0 +1,22 @@
+{
+  "attempts": 1,
+  "classification": "consistent-reject-masked",
+  "collected_at": "2026-12-24T12:06:50Z",
+  "device": {
+    "after": "absent",
+    "before": "absent",
+    "companion_after": "",
+    "companion_before": "",
+    "device_class": "install-error",
+    "device_detail": "code=9568259 install parse profile missing prop.",
+    "signed_sha256": "ab9a27db38add1760f8aeeac54a3e991e1c212dd0189f4c346ab8fa2e041e465"
+  },
+  "disposition": "no action; device refusal is the install manifest, not the injected defect",
+  "elapsed_s": "1.8",
+  "hapsim": {
+    "exit": "exit-2",
+    "token": "hap-metadata-invalid"
+  },
+  "id": "fx-bad-metadata-space",
+  "sha256": "71800b8440de3f979d089bb078d5a7fdf6e17b161f9f7f3c9590c2f04ecc8ff6"
+}

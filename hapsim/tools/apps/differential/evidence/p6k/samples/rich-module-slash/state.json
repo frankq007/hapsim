@@ -1,0 +1,22 @@
+{
+  "attempts": 1,
+  "classification": "consistent-reject",
+  "collected_at": "2026-12-24T12:07:31Z",
+  "device": {
+    "after": "absent",
+    "before": "absent",
+    "companion_after": "",
+    "companion_before": "",
+    "device_class": "install-error",
+    "device_detail": "code=9568269 install file path invalid.",
+    "signed_sha256": "dfbbee726067f6a1e6b4b7a26c64c21bd276f8d4d820331f59826cdb786adc70"
+  },
+  "disposition": "no action (both refuse)",
+  "elapsed_s": "1.2",
+  "hapsim": {
+    "exit": "exit-2",
+    "token": "hap-metadata-invalid"
+  },
+  "id": "rich-module-slash",
+  "sha256": "918f427fa2db77d9a7c83058674a05705f23b478ef1e80d941c837a1102ed3c8"
+}

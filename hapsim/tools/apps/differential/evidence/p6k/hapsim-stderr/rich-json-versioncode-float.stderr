@@ -1,0 +1,1 @@
+hapsim: hap /home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-json-versioncode-float.hap: module.json: app.versionCode is not a non-negative integer (reason=hap-metadata-invalid)

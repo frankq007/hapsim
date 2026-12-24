@@ -1,0 +1,22 @@
+{
+  "attempts": 1,
+  "classification": "untestable",
+  "collected_at": "2026-12-24T12:08:07Z",
+  "device": {
+    "after": "",
+    "before": "",
+    "companion_after": "",
+    "companion_before": "",
+    "device_class": "n/a",
+    "device_detail": "sample signer refused: file can support a maximum size of 4G and 65535 sub files. > If this value is exceeded, it will be automatically converted to zip64. > Please check if file is zip64 format, or zip formatted correctly.",
+    "signed_sha256": ""
+  },
+  "disposition": "record limit",
+  "elapsed_s": "0.5",
+  "hapsim": {
+    "exit": "exit-2",
+    "token": "hap-not-zip"
+  },
+  "id": "p6d-trailing-append",
+  "sha256": "4943ca06ab2dc761a45a42d180a8f32f9826d0eb789aa8c65ab0a23b03432940"
+}

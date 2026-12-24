@@ -1,0 +1,1 @@
+hapsim: hap /home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-hsp-lib.hsp: module.type is 'shared': an HSP is not an installable HAP (reason=hap-shared-module)

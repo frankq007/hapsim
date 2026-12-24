@@ -1,0 +1,5 @@
+const.ohos.apiversion=26
+const.product.software.version=emulator 7.0.0.130(SP8DEVC00E999R4P11)
+hdc_target=127.0.0.1:5555
+guest_udid=454D5504C4E5805838360776889C1EEB84CA9A122531F7061931D00000000000
+collected_at=2026-12-24T12:06:44Z

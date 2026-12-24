@@ -1,0 +1,22 @@
+{
+  "attempts": 1,
+  "classification": "leak",
+  "collected_at": "2026-12-24T12:06:59Z",
+  "device": {
+    "after": "absent",
+    "before": "absent",
+    "companion_after": "",
+    "companion_before": "",
+    "device_class": "install-error",
+    "device_detail": "code=9568259 install parse profile missing prop.",
+    "signed_sha256": "93ff89c3e1fcc301e9280e003bba42fdb6cd9ae54465eae7b7f153d7fcb6ea85"
+  },
+  "disposition": "device install-manifest requirement, outside the bare-preflight input contract",
+  "elapsed_s": "0.8",
+  "hapsim": {
+    "exit": "ok",
+    "token": "ok"
+  },
+  "id": "rich-version-missing",
+  "sha256": "5620818114728362b77cb8e1c217496d30e53c609881a479273d258c6332af4b"
+}

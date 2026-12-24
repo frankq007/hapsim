@@ -1,0 +1,22 @@
+{
+  "attempts": 1,
+  "classification": "over-strict",
+  "collected_at": "2026-12-24T12:07:12Z",
+  "device": {
+    "after": "absent",
+    "before": "absent",
+    "companion_after": "",
+    "companion_before": "",
+    "device_class": "install-ok",
+    "device_detail": "code=",
+    "signed_sha256": "00ffd0a2c03baa98bad6f8a7eeabbc780d1d3a720ade5c80278e1b21679ff6d8"
+  },
+  "disposition": "retain: safety-oriented refusal of path escape",
+  "elapsed_s": "1.4",
+  "hapsim": {
+    "exit": "exit-2",
+    "token": "hap-zip-unsafe"
+  },
+  "id": "rich-nul-name",
+  "sha256": "b2767790d20e258be0602c320b78f3f5cf895649c0353003fc3e6fb645e29bff"
+}

@@ -1,0 +1,1 @@
+hapsim: hap /home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-module-dotdot.hap: module.json: module.name: invalid module.name "..": must not be '.' or '..' (reason=hap-metadata-invalid)

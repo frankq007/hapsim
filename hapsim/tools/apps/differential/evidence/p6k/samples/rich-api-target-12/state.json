@@ -1,0 +1,22 @@
+{
+  "attempts": 1,
+  "classification": "consistent-accept",
+  "collected_at": "2026-12-24T12:07:53Z",
+  "device": {
+    "after": "absent",
+    "before": "absent",
+    "companion_after": "",
+    "companion_before": "",
+    "device_class": "install-ok",
+    "device_detail": "code=",
+    "signed_sha256": "8f752c0425d1a97122ca495fc9ccc1af16b9479758740456b3b23d833baaa248"
+  },
+  "disposition": "no action (both accept)",
+  "elapsed_s": "1.4",
+  "hapsim": {
+    "exit": "ok",
+    "token": "ok"
+  },
+  "id": "rich-api-target-12",
+  "sha256": "e03a830130f253d5cad08265cf4d5b19f6f57481793b480e391ea173c0a6c8dd"
+}

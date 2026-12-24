@@ -1,0 +1,9 @@
+== rich-entry-dep-lib companion install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-hsp-lib-signed.hsp msg:install bundle successfully. 
+AppMod finish
+== rich-entry-dep-lib sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-entry-dep-lib-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-entry-dep-lib uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish

@@ -1,0 +1,1 @@
+hapsim: hap /home/frankq/myapksim/hapsim/tools/apps/differential/corpus/p6d-dotdot.hap: entry name "../aaaaaaaaaaaa" is unsafe: '.' or '..' component (reason=hap-zip-unsafe)

@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "hap-metadata-invalid",
+    "message": "hap /home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-ability-empty.hap: module.json: module.abilities[0].name: invalid ability.name: must not be empty (reason=hap-metadata-invalid)",
+    "path": "/home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-ability-empty.hap",
+    "reason": "hap-metadata-invalid"
+  },
+  "schemaVersion": 1
+}

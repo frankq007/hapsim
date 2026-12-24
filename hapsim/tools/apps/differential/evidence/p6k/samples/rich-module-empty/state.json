@@ -1,0 +1,22 @@
+{
+  "attempts": 1,
+  "classification": "consistent-reject",
+  "collected_at": "2026-12-24T12:07:29Z",
+  "device": {
+    "after": "absent",
+    "before": "absent",
+    "companion_after": "",
+    "companion_before": "",
+    "device_class": "install-error",
+    "device_detail": "code=9568344 install parse profile prop check error.",
+    "signed_sha256": "52fe8a8f23afee007fca0736c9500f7dc59e73d91573fc654eab89e8991dbf0c"
+  },
+  "disposition": "no action (both refuse)",
+  "elapsed_s": "1.1",
+  "hapsim": {
+    "exit": "exit-2",
+    "token": "hap-metadata-invalid"
+  },
+  "id": "rich-module-empty",
+  "sha256": "4b86d4808719cb2d15a936b3f6237bda5cd98b12c7dcfb695006400190a5ba33"
+}

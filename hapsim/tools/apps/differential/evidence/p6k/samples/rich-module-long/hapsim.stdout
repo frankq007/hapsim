@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "hap-metadata-invalid",
+    "message": "hap /home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-module-long.hap: module.json: module.name: invalid module.name \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": 256 bytes exceeds the 255-byte limit (reason=hap-metadata-invalid)",
+    "path": "/home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-module-long.hap",
+    "reason": "hap-metadata-invalid"
+  },
+  "schemaVersion": 1
+}

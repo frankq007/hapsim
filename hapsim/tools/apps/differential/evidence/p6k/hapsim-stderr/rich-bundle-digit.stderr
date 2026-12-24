@@ -1,0 +1,1 @@
+hapsim: hap /home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-bundle-digit.hap: module.json: app.bundleName: invalid bundleName "1com.example.app": character '1' at byte 0 is not allowed (the first character must be an ASCII letter; letters, digits, '.' and '_' are allowed) (reason=hap-metadata-invalid)

@@ -1,0 +1,22 @@
+{
+  "attempts": 1,
+  "classification": "over-strict",
+  "collected_at": "2026-12-24T12:08:01Z",
+  "device": {
+    "after": "absent",
+    "before": "absent",
+    "companion_after": "",
+    "companion_before": "",
+    "device_class": "install-ok",
+    "device_detail": "code=",
+    "signed_sha256": "29c806cc9330de030990bbe935501b02ff5aaacc8084d38821746466b90d91f8"
+  },
+  "disposition": "retain: defensive (line-oriented conf / ambiguous parse); device is measurably more lenient",
+  "elapsed_s": "1.5",
+  "hapsim": {
+    "exit": "exit-2",
+    "token": "hap-metadata-invalid"
+  },
+  "id": "rich-json-versioncode-float",
+  "sha256": "cfeaf1d0066a5150076454a1a6737f87d2b7bae01e8a8b785536adbcd52bbec6"
+}

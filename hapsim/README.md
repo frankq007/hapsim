@@ -76,8 +76,8 @@ tools/                                  tools/
 | [tools/apps/complex/](tools/apps/complex/) | P6-1B 复杂 ArkTS 验证 App（多页面 router 导航、List/ForEach、media/i18n/异步）与 `--via-emulator` 真实 hdc/uitest 交互 e2e、证据与缺口记录 |
 | [tools/apps/multi-module/](tools/apps/multi-module/) | P6-2B 多模块 demo：entry HAP 依赖 shared HSP（`module.type=shared`）；构建/签名脚本、安装顺序与失败矩阵证据 |
 | [docs/P6-MULTI-MODULE.md](docs/P6-MULTI-MODULE.md) | P6-2B 多模块/HSP 现状评估：单文件多模块不存在、运行路径 fail-closed、静态预检修复（`hap-module-dependency`/`hap-shared-module`）、HSP 工程量与计划 |
-| [docs/P6-DIFFERENTIAL.md](docs/P6-DIFFERENTIAL.md) | P6-G：静态预检 vs 模拟器 `hdc install` 的一轮差分证据（23 个样本、sha256/来源、逐条结论与处置、bundleName 语法修复、复现命令与未覆盖项；不接门禁） |
-| [tools/apps/differential/](tools/apps/differential/) | P6-G 差分语料与运行器：`build_corpus.py`（确定性生成 23 个样本）、`run_diff.py`（hapsim + 调试签名 + 模拟器安装/卸载，证据落 `evidence/`，含逐样本 stdout/stderr）；需人工运行，非门禁 |
+| [docs/P6-DIFFERENTIAL.md](docs/P6-DIFFERENTIAL.md) | P6-K：静态预检 vs 模拟器 `hdc install` 的 60 样本差分（P6-G 的 23 个保留 + 37 个新形态；sha256/来源、逐条结论与处置、bundleName 语法修复、复现命令与未覆盖项；不接门禁） |
+| [tools/apps/differential/](tools/apps/differential/) | P6-K 差分语料与无人值守运行器：`build_corpus.py`（确定性生成 60 个样本 + `SHA256SUMS`）、`run_diff.py`（hapsim + 调试签名 + 模拟器安装/卸载 + 超时/重试/重启/总时限，证据落 `evidence/p6k/`）；需人工运行，非门禁 |
 | [Cargo.toml](Cargo.toml) | workspace：`crates/hapsim-{dscore,profile,plan,launch,run,hap,install,cli}` |
 | [crates/hapsim-cli/](crates/hapsim-cli/) | `hapsim` 命令：`run`（P4-A `--hap` 预检 + P4-B 安装/启动接线）、`<hap>`、`profiles`、`instances`、`path`、`completion`、`version`（workspace 八个 crate） |
 | [crates/hapsim-hap/](crates/hapsim-hap/) | P4-A HAP 预检：ZIP/DEFLATE 读取用 vendored `zip` 2.4.2（内部 `flate2` 1.1.11）；路径/符号链接/大小上限、`module.json`/`config.json` 提取与 `hap_meta` 校验；P4-B 复用同一份已校验字节做受限解压（`HapPackage`，无第三方依赖） |
@@ -160,7 +160,7 @@ P6-A…H 为协调侧编号（A=P6-1B、B=P6-2B、C=P6-2C、D–H 同名），�
 | P6-D | HAP 预检的确定性变异模糊：106 例，固定种子/算子，真实 CLI 断言 exit 0/2、无 panic、stderr 单行、`hap-*` 类型化 | `tests/integration/p6d-fuzz.sh`（`run-all.sh` 内硬门禁，≤60s，无网络/模拟器） | 覆盖 EOCD/长度谎报/路径逃逸/符号链接/zip-bomb；具体 token 分支由 `p4.sh` 看守 |
 | P6-E | engine conf/argv 解析的确定性变异模糊：140 例基线，宿主 engine + 真实 CLI；`HAPSIM-*` 物理行不可注入 | `tests/integration/p6e-fuzz.sh`（硬门禁，≤60s，跑两遍 `cmp`） | conf 键值/引号/CRLF/未知键/`${NAME}`/param 层序/argv 重复与缺值 |
 | P6-F | 解析上限（fail-closed）：conf 单行 64 KiB / 文件 1 MiB / 条目 1024；param 单行 64 KiB / 文件 1 MiB / 4096 行；CLI argv 单元素 64 KiB | 同一个 `p6e-fuzz.sh` 内的 25 个上限用例（22 两侧 + 2 FIFO + 1 端到端）+ `cargo test` 单测 | 恰好阈值通过、超 1 字节类型化拒绝；`conf-*`/`param-*` 先于 profile/HAP/data-root 读取 |
-| P6-G | 静态预检 vs 模拟器 `hdc install` 的一轮差分证据：23 个样本、sha256/来源、逐条结论与处置 | 人工运行，非门禁 | [docs/P6-DIFFERENTIAL.md](docs/P6-DIFFERENTIAL.md)、[tools/apps/differential/](tools/apps/differential/)；确认 bundleName 7–128/首字母/无 `-` 规则 |
+| P6-G/P6-K | 静态预检 vs 模拟器 `hdc install` 差分证据：P6-G 的 23 个样本 + P6-K 扩到 60 个并无人值守复跑；sha256/来源、逐条结论与处置 | 人工运行，非门禁 | [docs/P6-DIFFERENTIAL.md](docs/P6-DIFFERENTIAL.md)、[tools/apps/differential/](tools/apps/differential/)；确认 bundleName 7–128/首字母/无 `-` 规则，并记录 60 样本的 leak/过严/不可测判定 |
 | P6-H | HAP metadata JSON 解析面变异模糊与加固：109 例（4 baseline + 4 known-bad + 101 变异），深度/值/字符串/重复键/代理对/注入 | `tests/integration/p6h-fuzz.sh`（硬门禁，≤60s，两遍 `cmp`；单次 ≤500ms） | 上限 128/262144/256 KiB 两侧；位置锁定把 `at byte N` 锚在上限；不覆盖设备侧行为 |
 
 关于并发验证的边界：engine 自检和 `p1.sh` 都用外部 `flock` 进程模拟

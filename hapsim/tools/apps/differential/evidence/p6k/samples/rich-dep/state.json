@@ -1,0 +1,22 @@
+{
+  "attempts": 1,
+  "classification": "consistent-reject",
+  "collected_at": "2026-12-24T12:07:07Z",
+  "device": {
+    "after": "absent",
+    "before": "absent",
+    "companion_after": "",
+    "companion_before": "",
+    "device_class": "install-error",
+    "device_detail": "code=9568305 Failed to install the HAP or HSP because the dependent module does not exist. entry's dependent module: library does not exist",
+    "signed_sha256": "105135604352455cef5018284b8225ad7587921bcfc9cd86b02cee4162c7dbf4"
+  },
+  "disposition": "no action (both refuse)",
+  "elapsed_s": "1.1",
+  "hapsim": {
+    "exit": "exit-2",
+    "token": "hap-module-dependency"
+  },
+  "id": "rich-dep",
+  "sha256": "0bb17be57894e0fdb08b9c6a7776de62ac3a5725755b17d3ebd07563193a2419"
+}

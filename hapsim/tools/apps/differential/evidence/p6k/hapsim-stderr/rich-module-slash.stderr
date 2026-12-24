@@ -1,0 +1,1 @@
+hapsim: hap /home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-module-slash.hap: module.json: module.name: invalid module.name "ent/ry": character '/' at byte 3 is not allowed (control characters, newlines, backslashes and spaces are rejected) (reason=hap-metadata-invalid)

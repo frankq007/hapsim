@@ -1,0 +1,6 @@
+== rich-module-dotdot sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-module-dotdot-signed.hap msg:error: failed to install bundle. code:9568344 error: install parse profile prop check error. 
+AppMod finish
+-- rich-module-dotdot uninstall com.example.app rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish

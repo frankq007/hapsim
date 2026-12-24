@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "hap-metadata-invalid",
+    "message": "hap /home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-ability-newline.hap: module.json: module.abilities[0].name: invalid ability.name \"Entry\\nAbility\": character '\\n' at byte 5 is not allowed (control characters, newlines, backslashes and spaces are rejected) (reason=hap-metadata-invalid)",
+    "path": "/home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-ability-newline.hap",
+    "reason": "hap-metadata-invalid"
+  },
+  "schemaVersion": 1
+}

@@ -1,0 +1,22 @@
+{
+  "attempts": 1,
+  "classification": "over-strict",
+  "collected_at": "2026-12-24T12:07:54Z",
+  "device": {
+    "after": "absent",
+    "before": "absent",
+    "companion_after": "",
+    "companion_before": "",
+    "device_class": "install-ok",
+    "device_detail": "code=",
+    "signed_sha256": "cee32339af873c6b156381b398d42eb5403b8615c03bb72fff7acb8861eed512"
+  },
+  "disposition": "retain: single-HAP entry; the multi-HAP path takes the HSP list",
+  "elapsed_s": "1.4",
+  "hapsim": {
+    "exit": "exit-2",
+    "token": "hap-shared-module"
+  },
+  "id": "rich-hsp-lib",
+  "sha256": "385139b5ccf5d2384a75acab185fe7864ca405654a6acef09f0d44ed6f0ea9cc"
+}

@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "hap-zip-unsafe",
+    "message": "hap /home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-traversal.hap: entry name \"../evil\" is unsafe: '.' or '..' component (reason=hap-zip-unsafe)",
+    "path": "/home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-traversal.hap",
+    "reason": "hap-zip-unsafe"
+  },
+  "schemaVersion": 1
+}

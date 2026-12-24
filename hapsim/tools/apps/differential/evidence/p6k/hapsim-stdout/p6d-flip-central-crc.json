@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "hap-zip-invalid",
+    "message": "hap /home/frankq/myapksim/hapsim/tools/apps/differential/corpus/p6d-flip-central-crc.hap: module.json: Invalid checksum (reason=hap-zip-invalid)",
+    "path": "/home/frankq/myapksim/hapsim/tools/apps/differential/corpus/p6d-flip-central-crc.hap",
+    "reason": "hap-zip-invalid"
+  },
+  "schemaVersion": 1
+}

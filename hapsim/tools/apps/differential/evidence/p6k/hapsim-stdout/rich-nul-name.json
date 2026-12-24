@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "hap-zip-unsafe",
+    "message": "hap /home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-nul-name.hap: entry name \"x\\0y\" is unsafe: contains NUL (reason=hap-zip-unsafe)",
+    "path": "/home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-nul-name.hap",
+    "reason": "hap-zip-unsafe"
+  },
+  "schemaVersion": 1
+}

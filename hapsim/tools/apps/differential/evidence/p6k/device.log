@@ -1,0 +1,339 @@
+== fx-good-deflate sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/fx-good-deflate-signed.hap msg:error: failed to install bundle. code:9568259 error: install parse profile missing prop. 
+AppMod finish
+-- fx-good-deflate uninstall com.example.app rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
+== fx-version-missing sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/fx-version-missing-signed.hap msg:error: failed to install bundle. code:9568259 error: install parse profile missing prop. 
+AppMod finish
+-- fx-version-missing uninstall com.example.app rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
+== fx-symlink sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/fx-symlink-signed.hap msg:error: failed to install bundle. code:9568259 error: install parse profile missing prop. 
+AppMod finish
+-- fx-symlink uninstall com.example.app rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
+== fx-bad-metadata-space sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/fx-bad-metadata-space-signed.hap msg:error: failed to install bundle. code:9568259 error: install parse profile missing prop. 
+AppMod finish
+-- fx-bad-metadata-space uninstall com.example app rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
+== rich-good sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-good-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-good uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-bundle-7 sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-bundle-7-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-bundle-7 uninstall abcdefg rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-bundle-128 sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-bundle-128-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-bundle-128 uninstall a.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-bundle-upper sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-bundle-upper-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-bundle-upper uninstall Com.Example.App rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-version-missing sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-version-missing-signed.hap msg:error: failed to install bundle. code:9568259 error: install parse profile missing prop. 
+AppMod finish
+-- rich-version-missing uninstall com.example.app rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
+== rich-bundle-digit sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-bundle-digit-signed.hap msg:error: failed to install bundle. code:9568344 error: install parse profile prop check error. 
+AppMod finish
+-- rich-bundle-digit uninstall 1com.example.app rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
+== rich-bundle-short sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-bundle-short-signed.hap msg:error: failed to install bundle. code:9568344 error: install parse profile prop check error. 
+AppMod finish
+-- rich-bundle-short uninstall abcdef rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
+== rich-bundle-long sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-bundle-long-signed.hap msg:error: failed to install bundle. code:9568344 error: install parse profile prop check error. 
+AppMod finish
+-- rich-bundle-long uninstall a.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
+== rich-bundle-hyphen sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-bundle-hyphen-signed.hap msg:error: failed to install bundle. code:9568344 error: install parse profile prop check error. 
+AppMod finish
+-- rich-bundle-hyphen uninstall com.ex-ample.app rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
+== rich-dep sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-dep-signed.hap msg:error: failed to install bundle. code:9568305 error: Failed to install the HAP or HSP because the dependent module does not exist. entry's dependent module: library does not exist 
+AppMod finish
+-- rich-dep uninstall com.example.app rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
+== rich-hsp sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-hsp-signed.hsp msg:install bundle successfully. 
+AppMod finish
+-- rich-hsp uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-symlink sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-symlink-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-symlink uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-traversal sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-traversal-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-traversal uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-nul-name sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-nul-name-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-nul-name uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-type-bogus sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-type-bogus-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-type-bogus uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-no-resources sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-no-resources-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-no-resources uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-bundle-127 sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-bundle-127-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-bundle-127 uninstall a.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-bundle-underscore sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-bundle-underscore-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-bundle-underscore uninstall com.exa_mple.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-bundle-leading-underscore sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-bundle-leading-underscore-signed.hap msg:error: failed to install bundle. code:9568344 error: install parse profile prop check error. 
+AppMod finish
+-- rich-bundle-leading-underscore uninstall _com.example rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
+== rich-bundle-trailing-dot sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-bundle-trailing-dot-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-bundle-trailing-dot uninstall com.example.app. rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-bundle-double-dot sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-bundle-double-dot-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-bundle-double-dot uninstall com..example rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-bundle-nonascii sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-bundle-nonascii-signed.hap msg:error: failed to install bundle. code:9568344 error: install parse profile prop check error. 
+AppMod finish
+-- rich-bundle-nonascii uninstall com.example.应用 rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
+== rich-module-long sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-module-long-signed.hap msg:error: failed to install bundle. code:9568344 error: install parse profile prop check error. 
+AppMod finish
+-- rich-module-long uninstall com.example.app rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
+== rich-module-empty sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-module-empty-signed.hap msg:error: failed to install bundle. code:9568344 error: install parse profile prop check error. 
+AppMod finish
+-- rich-module-empty uninstall com.example.app rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
+== rich-module-slash sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-module-slash-signed.hap msg:error: failed to install bundle. code:9568269 error: install file path invalid. 
+AppMod finish
+-- rich-module-slash uninstall com.example.app rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
+== rich-module-dotdot sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-module-dotdot-signed.hap msg:error: failed to install bundle. code:9568344 error: install parse profile prop check error. 
+AppMod finish
+-- rich-module-dotdot uninstall com.example.app rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
+== rich-ability-empty sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-ability-empty-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-ability-empty uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-ability-long sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-ability-long-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-ability-long uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-ability-slash sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-ability-slash-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-ability-slash uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-ability-nul sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-ability-nul-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-ability-nul uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-ability-newline sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-ability-newline-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-ability-newline uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-ability-missing-name sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-ability-missing-name-signed.hap msg:error: failed to install bundle. code:9568259 error: install parse profile missing prop. 
+AppMod finish
+-- rich-ability-missing-name uninstall com.example.app rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
+== rich-version-long sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-version-long-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-version-long uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-version-slash sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-version-slash-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-version-slash uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-version-empty sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-version-empty-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-version-empty uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-empty-resources sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-empty-resources-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-empty-resources uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-permission-unknown sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-permission-unknown-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-permission-unknown uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-permission-request-missing-decl sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-permission-request-missing-decl-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-permission-request-missing-decl uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-permission-empty-name sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-permission-empty-name-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-permission-empty-name uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-api-min-newer sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-api-min-newer-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-api-min-newer uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-api-target-12 sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-api-target-12-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-api-target-12 uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-hsp-lib sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-hsp-lib-signed.hsp msg:install bundle successfully. 
+AppMod finish
+-- rich-hsp-lib uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-entry-dep-lib companion install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-hsp-lib-signed.hsp msg:install bundle successfully. 
+AppMod finish
+== rich-entry-dep-lib sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-entry-dep-lib-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-entry-dep-lib uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-json-dup-bundle sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-json-dup-bundle-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-json-dup-bundle uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-json-unknown-in-app sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-json-unknown-in-app-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-json-unknown-in-app uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-json-versioncode-float sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-json-versioncode-float-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-json-versioncode-float uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== p6d-comment-benign sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/p6d-comment-benign-signed.hap msg:error: failed to install bundle. code:9568337 error: install parse unexpected. 
+AppMod finish
+-- p6d-comment-benign uninstall com.example.app rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
+== p6d-usize-over sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/p6d-usize-over-signed.hap msg:error: failed to install bundle. code:9568340 error: install parse no profile. 
+AppMod finish
+-- p6d-usize-over uninstall com.example.app rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
+== p6d-dotdot sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/p6d-dotdot-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- p6d-dotdot uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== p6d-flip-central-crc sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/p6d-flip-central-crc-signed.hap msg:error: failed to install bundle. code:9568340 error: install parse no profile. 
+AppMod finish
+-- p6d-flip-central-crc uninstall com.example.app rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
+== p6d-comment-inject-valid sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/p6d-comment-inject-valid-signed.hap msg:error: failed to install bundle. code:9568337 error: install parse unexpected. 
+AppMod finish
+-- p6d-comment-inject-valid uninstall com.example.app rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
+== p6d-lie-usize-zero sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/p6d-lie-usize-zero-signed.hap msg:error: failed to install bundle. code:9568340 error: install parse no profile. 
+AppMod finish
+-- p6d-lie-usize-zero uninstall com.example.app rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish

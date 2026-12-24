@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "hap-metadata-invalid",
+    "message": "hap /home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-bundle-nonascii.hap: module.json: app.bundleName: invalid bundleName \"com.example.应用\": character '应' at byte 12 is not allowed (the first character must be an ASCII letter; letters, digits, '.' and '_' are allowed) (reason=hap-metadata-invalid)",
+    "path": "/home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-bundle-nonascii.hap",
+    "reason": "hap-metadata-invalid"
+  },
+  "schemaVersion": 1
+}

@@ -1,0 +1,1 @@
+hapsim: hap /home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-bundle-hyphen.hap: module.json: app.bundleName: invalid bundleName "com.ex-ample.app": character '-' at byte 6 is not allowed (the first character must be an ASCII letter; letters, digits, '.' and '_' are allowed) (reason=hap-metadata-invalid)

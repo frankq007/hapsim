@@ -1,0 +1,6 @@
+== p6d-dotdot sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/p6d-dotdot-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- p6d-dotdot uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish

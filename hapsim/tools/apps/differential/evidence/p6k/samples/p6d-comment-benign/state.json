@@ -1,0 +1,22 @@
+{
+  "attempts": 1,
+  "classification": "leak",
+  "collected_at": "2026-12-24T12:08:02Z",
+  "device": {
+    "after": "absent",
+    "before": "absent",
+    "companion_after": "",
+    "companion_before": "",
+    "device_class": "install-error",
+    "device_detail": "code=9568337 install parse unexpected.",
+    "signed_sha256": "f9d487348fa4811eb1f3164e4c2ce57f49d064ff927b642dc51190c24736648d"
+  },
+  "disposition": "retain: legal EOCD comment is never echoed, so there is no injection risk; device refuses it \u2014 option: reject non-empty comments to match the device",
+  "elapsed_s": "1.2",
+  "hapsim": {
+    "exit": "ok",
+    "token": "ok"
+  },
+  "id": "p6d-comment-benign",
+  "sha256": "7204456e064186d958b2f8e3bda395c15d6b07307cba8029b64c8673eee4d389"
+}

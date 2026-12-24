@@ -1,0 +1,6 @@
+== rich-dep sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-dep-signed.hap msg:error: failed to install bundle. code:9568305 error: Failed to install the HAP or HSP because the dependent module does not exist. entry's dependent module: library does not exist 
+AppMod finish
+-- rich-dep uninstall com.example.app rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish

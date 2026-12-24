@@ -1,0 +1,6 @@
+== rich-bundle-underscore sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-bundle-underscore-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-bundle-underscore uninstall com.exa_mple.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish

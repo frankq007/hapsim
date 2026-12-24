@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "hap-module-dependency",
+    "message": "hap /home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-dep.hap: module.dependencies requires external module(s) library; HSP dependencies are not supported (reason=hap-module-dependency)",
+    "path": "/home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-dep.hap",
+    "reason": "hap-module-dependency"
+  },
+  "schemaVersion": 1
+}

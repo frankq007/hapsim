@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "hap-not-zip",
+    "message": "hap /home/frankq/myapksim/hapsim/tools/apps/differential/corpus/p6d-trailing-append.hap: no end-of-central-directory record at the end of the file (reason=hap-not-zip)",
+    "path": "/home/frankq/myapksim/hapsim/tools/apps/differential/corpus/p6d-trailing-append.hap",
+    "reason": "hap-not-zip"
+  },
+  "schemaVersion": 1
+}

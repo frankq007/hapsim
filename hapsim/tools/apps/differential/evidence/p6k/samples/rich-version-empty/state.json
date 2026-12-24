@@ -1,0 +1,22 @@
+{
+  "attempts": 1,
+  "classification": "consistent-accept",
+  "collected_at": "2026-12-24T12:07:44Z",
+  "device": {
+    "after": "absent",
+    "before": "absent",
+    "companion_after": "",
+    "companion_before": "",
+    "device_class": "install-ok",
+    "device_detail": "code=",
+    "signed_sha256": "66f10a6f72decbc11942c37745790d55f86706fb3ca9e2073f07c83a54e26872"
+  },
+  "disposition": "no action (both accept)",
+  "elapsed_s": "1.4",
+  "hapsim": {
+    "exit": "ok",
+    "token": "ok"
+  },
+  "id": "rich-version-empty",
+  "sha256": "66d5366d871af9ff09f301b561a4307cc7d2aeb1cf8b15db7e5669e9425f54f1"
+}

@@ -1,0 +1,1 @@
+hapsim: hap /home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-size-under.hap: entry "module.json" inflates past its declared size (reason=hap-entry-too-large)

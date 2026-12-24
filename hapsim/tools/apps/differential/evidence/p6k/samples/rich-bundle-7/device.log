@@ -1,0 +1,6 @@
+== rich-bundle-7 sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-bundle-7-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-bundle-7 uninstall abcdefg rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish

@@ -1,0 +1,6 @@
+== rich-permission-empty-name sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-permission-empty-name-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-permission-empty-name uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish

@@ -1,0 +1,6 @@
+== rich-version-long sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-version-long-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-version-long uninstall com.example.app rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish

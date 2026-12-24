@@ -1,0 +1,22 @@
+{
+  "attempts": 1,
+  "classification": "unattributable",
+  "collected_at": "2026-12-24T12:08:09Z",
+  "device": {
+    "after": "absent",
+    "before": "absent",
+    "companion_after": "",
+    "companion_before": "",
+    "device_class": "install-error",
+    "device_detail": "code=9568340 install parse no profile.",
+    "signed_sha256": "08e1eea70137d50a5fb1d4e41b04b882200f0440694f3763598ced54caac1592"
+  },
+  "disposition": "record limit: profile/signature-pipeline refusal, not evidence about the defect",
+  "elapsed_s": "1.1",
+  "hapsim": {
+    "exit": "exit-2",
+    "token": "hap-entry-too-large"
+  },
+  "id": "p6d-lie-usize-zero",
+  "sha256": "0c9d63293f338ac50d2f0ad60f9f59b2f2c767d766add53d3c5b2ca713e94aac"
+}

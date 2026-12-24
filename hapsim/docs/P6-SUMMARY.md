@@ -168,6 +168,13 @@ profile/HAP/data-root/hdc 读取。**不覆盖资源耗尽压测**（GB 级文�
 成功才卸载，证据分 pre-fix/post-fix 落盘。结论写在
 [P6-DIFFERENTIAL.md](P6-DIFFERENTIAL.md)，**不接门禁**（`a4d5db2`）。
 
+**P6-K 追加（2026-12-24，`6889bf3`）**：语料扩到 **60 个样本**（P6-G 的
+23 个原样保留 + 37 个新形态：名称/JSON/资源/权限/API 边界、HSP 组合、
+P6-D 结构变异），运行器加上单样本超时/重试/模拟器重启/30 分钟硬上限和
+逐样本证据，并在同一台 phone7 上无人值守实跑 60/60（85.8 s，0 重试、
+0 重启）。最新总表、分类与逐条判定以
+[P6-DIFFERENTIAL.md](P6-DIFFERENTIAL.md) 为准。
+
 **真问题**：`app.bundleName` 语法漏检——旧白名单接受 `-`、6 字节、
 129 字节和数字开头的名字，设备 bundle manager 全部拒绝。按设备实测收紧为
 **7–128 字节、首字节 ASCII 字母、仅字母/数字/`.`/`_`、无 `-`**，并补
@@ -293,9 +300,10 @@ DEFLATE、路径/符号链接/尺寸/总量限制、`module.json`/`config.json` 
 
 不美化地列在这里，详见链接：
 
-- **P6-G 是一次性差分证据，不接门禁**，且只对 bundleName 这个可测子集
-  给出“可修漏检”的结论；23 个样本里还有设备不可测/不可归因各 1 个。
-  复核未重跑设备（[P6-DIFFERENTIAL.md](P6-DIFFERENTIAL.md)）。
+- **P6-G/P6-K 是一次性差分证据，不接门禁**；P6-G 只对 bundleName 这个
+  可测子集给出“可修漏检”的结论。P6-K 的 60 样本轮仍有不可测 4 个
+  （签名器先拒绝）与不可归因 3 个（`9568340 install parse no profile`），
+  见 [P6-DIFFERENTIAL.md](P6-DIFFERENTIAL.md)。
 - **P6-H 不覆盖设备侧**，也不覆盖 P4-A 不读的字段（`pack.info`、
   `resources.index`、权限、`compileSdkVersion`、JSON5 源码形态）；对设备
   UI 树只是共享上限，正常树远低于阈值，未测超大真实树。
@@ -346,6 +354,6 @@ python3 tools/docs-token-check.py
 本文是 P6 的**事实汇总**：所有结论都能在链接的 README / DESIGN / P6 专项
 文档与提交里核到；本文不新增契约、不改退出码、不改门禁阈值、不改测试
 断言，也不把“未接门禁的一次性证据”写成门禁、把“窄口径”写成完整支持。
-P6-G 的证据结论以 [P6-DIFFERENTIAL.md](P6-DIFFERENTIAL.md) 为准，本文
+P6-G/P6-K 的证据结论以 [P6-DIFFERENTIAL.md](P6-DIFFERENTIAL.md) 为准，本文
 只转述、不重判；P5 的历史裁决记录以 [P5-SUMMARY.md](P5-SUMMARY.md) 为准。
 任何冲突以 [DESIGN.md](../DESIGN.md) 与 [README.md](../README.md) 为准。

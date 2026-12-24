@@ -1,0 +1,6 @@
+== rich-ability-missing-name sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/rich-ability-missing-name-signed.hap msg:error: failed to install bundle. code:9568259 error: install parse profile missing prop. 
+AppMod finish
+-- rich-ability-missing-name uninstall com.example.app rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish

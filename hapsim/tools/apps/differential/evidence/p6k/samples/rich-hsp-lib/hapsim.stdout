@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "hap-shared-module",
+    "message": "hap /home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-hsp-lib.hsp: module.type is 'shared': an HSP is not an installable HAP (reason=hap-shared-module)",
+    "path": "/home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-hsp-lib.hsp",
+    "reason": "hap-shared-module"
+  },
+  "schemaVersion": 1
+}

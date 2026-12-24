@@ -1,0 +1,6 @@
+== p6d-comment-benign sample install rc=0
+[Info]App install path:/tmp/hapsim-p6k-wgf9kkb4/p6d-comment-benign-signed.hap msg:error: failed to install bundle. code:9568337 error: install parse unexpected. 
+AppMod finish
+-- p6d-comment-benign uninstall com.example.app rc=0
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
