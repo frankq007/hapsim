@@ -72,6 +72,14 @@ hapsim run com.hapsim.p6multi \
 `HAPSIM-WARN emulator-entry-not-last`）。回滚不区分本次新装与原有安装。
 引擎路径（`run --hap` 不带 `--via-emulator`）仍只接受单个 HAP。
 
+## O5 步骤脚本样本
+
+`dist/o5-steps.txt` 是 P7-B ③ 的非 complex app 样本：`hapsim record
+--unattended` 在入口 HAP 同目录自动发现它（也可用 `--steps-file` 显式指定），
+录制一帧并断言 `P6 MULTI-MODULE HOME` 与 HSP 提供的
+`P6-LIBRARY: FROM-HSP-LIBRARY`。真实运行事件与卸载证明见
+[../complex/evidence-o5/unattended.txt](../complex/evidence-o5/unattended.txt)。
+
 ## 关键事实
 
 - 一个 HAP 只带一个 `module.json`，其 `module.type` 是 `entry` 或 `feature`；

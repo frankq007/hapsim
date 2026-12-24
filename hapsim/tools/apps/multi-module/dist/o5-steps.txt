@@ -1,0 +1,4 @@
+capture 01-home-initial
+expect 01-home-initial p6m_home_title|Text|P6 MULTI-MODULE HOME
+expect 01-home-initial p6m_home_library_text|Text|P6-LIBRARY: FROM-HSP-LIBRARY
+page 01-home-initial pages/Index
