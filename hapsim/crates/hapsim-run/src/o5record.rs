@@ -1151,9 +1151,14 @@ fn choose_unattended_hdc(
             )),
         };
     }
-    for candidate in [Some(derived), path_hdc, o4_hdc.map(Path::new), Some(o4_clt_hdc)]
-        .into_iter()
-        .flatten()
+    for candidate in [
+        Some(derived),
+        path_hdc,
+        o4_hdc.map(Path::new),
+        Some(o4_clt_hdc),
+    ]
+    .into_iter()
+    .flatten()
     {
         // O4_HDC set but unusable keeps its existing behaviour: fall through
         // to the remaining sources instead of failing closed.
@@ -3725,12 +3730,8 @@ mod tests {
     #[test]
     fn start_timeout_stops_what_it_started() {
         let root = test_dir("start-timeout");
-        let (start, stop, marker) = start_stop_pair(
-            &root,
-            "timeout",
-            "#!/bin/sh\nsleep 10 &\nsleep 30\n",
-            0,
-        );
+        let (start, stop, marker) =
+            start_stop_pair(&root, "timeout", "#!/bin/sh\nsleep 10 &\nsleep 30\n", 0);
         let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
         let began = Instant::now();
         let err = expect_start_failure(
@@ -3996,10 +3997,8 @@ mod tests {
             "not-running"
         );
         // The real stop.sh stop branch, and any custom stop script.
-        assert_eq!(
-            stop_detail("stopping instance phone7 (pid 42)\nEmulator -stop rc=0\nstopped after 3s\n"),
-            "stopped"
-        );
+        let stopped = "stopping instance phone7 (pid 42)\nEmulator -stop rc=0\nstopped after 3s\n";
+        assert_eq!(stop_detail(stopped), "stopped");
         assert_eq!(stop_detail(""), "stopped");
     }
 

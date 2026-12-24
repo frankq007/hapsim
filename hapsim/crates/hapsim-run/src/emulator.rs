@@ -1672,10 +1672,8 @@ mod tests {
     /// the implementation).
     fn command_script(tag: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!(
-            "hapsim-run-cmd-{}-{tag}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("hapsim-run-cmd-{}-{tag}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let path = root.join("script.sh");
