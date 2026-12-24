@@ -76,11 +76,9 @@ pub const WRITE_FAILED: &str = "write-failed";
 // Record reasons (DESIGN §P7-A §4.2; synced into DESIGN §19).
 pub const RECORD_OUT_EXISTS: &str = "record-out-exists";
 pub const RECORD_UNSTABLE: &str = "record-unstable";
-pub const RECORD_TOO_MANY_STEPS: &str = "record-too-many-steps";
 pub const RECORD_FRAME_TOO_LARGE: &str = "record-frame-too-large";
 pub const RECORD_APP_NOT_ALLOWED: &str = "record-app-not-allowed";
-pub const RECORD_DIVERGENT: &str = "record-divergent";
-pub const RECORD_CONFIG: &str = "config";
+pub const RECORD_SELFCHECK_FAILED: &str = "record-selfcheck-failed";
 
 /// Mirror of `hapsim_sanitize_event_value` (`native/engine/event_sanitize.c`):
 /// drop C0/C1/U+2028/U+2029, replace every code unit outside

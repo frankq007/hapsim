@@ -25,7 +25,7 @@ use hapsim_o5::manifest::{
 };
 use hapsim_o5::png::{decode_guest_png, encode_d1_png, Frame};
 use hapsim_o5::{
-    O5Error, RECORD_APP_NOT_ALLOWED, RECORD_OUT_EXISTS, RECORD_UNSTABLE,
+    O5Error, RECORD_APP_NOT_ALLOWED, RECORD_OUT_EXISTS, RECORD_SELFCHECK_FAILED, RECORD_UNSTABLE,
 };
 use hapsim_profile::json::{self, Json};
 
@@ -147,6 +147,12 @@ pub fn record(request: &RecordRequest) -> RecordResult {
 
 fn invalid(reason: &'static str, detail: impl Into<String>) -> O5Error {
     O5Error::invalid(reason, detail)
+}
+
+/// Every device-collection failure is exit 1 (DESIGN §19: `collect-failed`),
+/// whether it is a bad hdc rc, a missing node, a decode problem or a limit.
+fn collect_failed(detail: impl Into<String>) -> O5Error {
+    O5Error::new("collect-failed", detail, 1)
 }
 
 fn config_failure(failure: crate::emulator::Failure) -> O5Error {
@@ -339,10 +345,7 @@ fn record_inner(
                     dump_stable_tree(&mut session, request)?;
                 let _ = raw;
                 let node = find_node(&tree, node_id).ok_or_else(|| {
-                    invalid(
-                        "collect-failed",
-                        format!("UITree has no node '{node_id}' to click"),
-                    )
+                    collect_failed(format!("UITree has no node '{node_id}' to click"))
                 })?;
                 let bounds = node
                     .get("attributes")
@@ -350,7 +353,7 @@ fn record_inner(
                     .and_then(Json::as_str)
                     .and_then(parse_bounds)
                     .ok_or_else(|| {
-                        invalid("collect-failed", format!("node '{node_id}' has no bounds"))
+                        collect_failed(format!("node '{node_id}' has no bounds"))
                     })?;
                 let (x, y) = ((bounds.0 + bounds.2) / 2, (bounds.1 + bounds.3) / 2);
                 let out = hdc_shell(
@@ -363,11 +366,7 @@ fn record_inner(
                     return Err(invalid("hdc-missing", "cannot execute hdc"));
                 }
                 if out.timed_out || !out.ok {
-                    return Err(O5Error::new(
-                        "collect-failed",
-                        format!("uitest uiInput click rc={}", out.exit_label()),
-                        1,
-                    ));
+                    return Err(collect_failed(format!("uitest uiInput click rc={}", out.exit_label())));
                 }
                 event_seq += 1;
                 input_events.push(Event {
@@ -405,7 +404,7 @@ fn record_inner(
 
     let (width, height) = device_size.unwrap_or((0, 0));
     if width == 0 || height == 0 {
-        return Err(invalid("collect-failed", "no device frame was captured"));
+        return Err(collect_failed("no device frame was captured"));
     }
     let mask_rects = vec![[0, 0, width as i64, STATUS_BAR_H.min(height as i64)]];
 
@@ -442,7 +441,7 @@ fn record_inner(
     let manifest_bytes = to_bytes(&manifest.to_json());
     write_0600(&request.out.join("manifest.json"), &manifest_bytes)?;
 
-    let info_bytes = record_info(start, &device, &manifest, &step_timings, &event_timings)?;
+    let info_bytes = record_info(start, &device, &hap.hap, &manifest, &step_timings, &event_timings)?;
     write_0600(&request.out.join("record-info.json"), &info_bytes)?;
 
     if let Some((png, tree, log)) = first_provenance {
@@ -473,7 +472,7 @@ fn record_inner(
     });
     if replay.exit != 0 {
         return Err(O5Error::new(
-            "record-divergent",
+            RECORD_SELFCHECK_FAILED,
             format!("self-check replay failed (exit {})", replay.exit),
             1,
         ));
@@ -582,11 +581,7 @@ fn dump_once(session: &mut Session, request: &RecordRequest) -> Result<Vec<u8>, 
         return Err(invalid("hdc-missing", "cannot execute hdc"));
     }
     if out.timed_out || !out.ok || !out.text().contains("DumpLayout saved to") {
-        return Err(O5Error::new(
-            "collect-failed",
-            format!("uitest dumpLayout rc={}", out.exit_label()),
-            1,
-        ));
+        return Err(collect_failed(format!("uitest dumpLayout rc={}", out.exit_label())));
     }
     let recv = hdc_recv(
         &session.hdc,
@@ -599,14 +594,10 @@ fn dump_once(session: &mut Session, request: &RecordRequest) -> Result<Vec<u8>, 
         return Err(invalid("hdc-missing", "cannot execute hdc"));
     }
     if recv.timed_out || !recv.ok {
-        return Err(O5Error::new(
-            "collect-failed",
-            format!("file recv uitree rc={}", recv.exit_label()),
-            1,
-        ));
+        return Err(collect_failed(format!("file recv uitree rc={}", recv.exit_label())));
     }
     fs::read(&local).map_err(|err| {
-        O5Error::new("collect-failed", format!("cannot read uitree: {err}"), 1)
+        collect_failed(format!("cannot read uitree: {err}"))
     })
 }
 
@@ -624,9 +615,9 @@ fn dump_stable_tree(
         let parsed_first = parse_tree(&first)?;
         let parsed_second = parse_tree(&second)?;
         let canon_first =
-            canonical_capped(&parsed_first).map_err(|d| invalid("collect-failed", d))?;
+            canonical_capped(&parsed_first).map_err(collect_failed)?;
         let canon_second =
-            canonical_capped(&parsed_second).map_err(|d| invalid("collect-failed", d))?;
+            canonical_capped(&parsed_second).map_err(collect_failed)?;
         if canon_first == canon_second {
             return Ok((second, parsed_second, canon_second, polls));
         }
@@ -645,9 +636,9 @@ fn dump_stable_tree(
 
 fn parse_tree(bytes: &[u8]) -> Result<Json, O5Error> {
     let text = std::str::from_utf8(bytes)
-        .map_err(|_| O5Error::new("collect-failed", "UITree is not UTF-8", 1))?;
+        .map_err(|_| collect_failed("UITree is not UTF-8"))?;
     json::parse(text).map_err(|err| {
-        O5Error::new("collect-failed", format!("UITree JSON: {err}"), 1)
+        collect_failed(format!("UITree JSON: {err}"))
     })
 }
 
@@ -663,23 +654,15 @@ fn capture_step(
 
     let shot = capture_screenshot(session)?;
     let frame = decode_guest_png(&shot).map_err(|err| {
-        O5Error::new(
-            "collect-failed",
-            format!("screenshot decode: {}", err.detail),
-            1,
-        )
+        collect_failed(format!("screenshot decode: {}", err.detail))
     })?;
     let (width, height) = (frame.width, frame.height);
     match *device_size {
         Some(known) if known != (width, height) => {
-            return Err(O5Error::new(
-                "collect-failed",
-                format!(
+            return Err(collect_failed(format!(
                     "device frame changed size from {}x{} to {width}x{height}",
                     known.0, known.1
-                ),
-                1,
-            ))
+                )))
         }
         _ => *device_size = Some((width, height)),
     }
@@ -769,11 +752,7 @@ fn capture_screenshot(session: &mut Session) -> Result<Vec<u8>, O5Error> {
         || !shot.ok
         || !shot.text().to_lowercase().contains("success: snapshot display")
     {
-        return Err(O5Error::new(
-            "collect-failed",
-            format!("snapshot_display rc={}", shot.exit_label()),
-            1,
-        ));
+        return Err(collect_failed(format!("snapshot_display rc={}", shot.exit_label())));
     }
     let recv = hdc_recv(
         &session.hdc,
@@ -786,14 +765,10 @@ fn capture_screenshot(session: &mut Session) -> Result<Vec<u8>, O5Error> {
         return Err(invalid("hdc-missing", "cannot execute hdc"));
     }
     if recv.timed_out || !recv.ok {
-        return Err(O5Error::new(
-            "collect-failed",
-            format!("file recv screenshot rc={}", recv.exit_label()),
-            1,
-        ));
+        return Err(collect_failed(format!("file recv screenshot rc={}", recv.exit_label())));
     }
     fs::read(&local)
-        .map_err(|err| O5Error::new("collect-failed", format!("screenshot: {err}"), 1))
+        .map_err(|err| collect_failed(format!("screenshot: {err}")))
 }
 
 fn capture_log(session: &mut Session, request: &RecordRequest) -> Result<Vec<u8>, O5Error> {
@@ -807,11 +782,7 @@ fn capture_log(session: &mut Session, request: &RecordRequest) -> Result<Vec<u8>
         return Err(invalid("hdc-missing", "cannot execute hdc"));
     }
     if out.timed_out || !out.ok {
-        return Err(O5Error::new(
-            "collect-failed",
-            format!("hilog rc={}", out.exit_label()),
-            1,
-        ));
+        return Err(collect_failed(format!("hilog rc={}", out.exit_label())));
     }
     let mut bytes = out.stdout;
     if !out.stderr.is_empty() {
@@ -858,11 +829,7 @@ fn normalize(
     let x1 = app.2.clamp(x0, img_w);
     let y1 = app.3.clamp(y0, img_h);
     if x1 <= x0 || y1 <= y0 {
-        return Err(O5Error::new(
-            "collect-failed",
-            "app window bounds are empty",
-            1,
-        ));
+        return Err(collect_failed("app window bounds are empty"));
     }
     let (cw, ch) = ((x1 - x0) as usize, (y1 - y0) as usize);
     let mut pixels = Vec::with_capacity(cw * ch * 4);
@@ -1001,6 +968,7 @@ fn step_info(
 fn record_info(
     start: Instant,
     device: &str,
+    hap_path: &Path,
     manifest: &Manifest,
     steps: &[Json],
     events: &[(u32, u64)],
@@ -1031,6 +999,12 @@ fn record_info(
     root.insert(
         "bundle".to_string(),
         Json::Str(manifest.bundle.clone()),
+    );
+    // The source HAP path is host-local and volatile, so it lives only in
+    // this audit-only file; the deterministic manifest keeps sha/size.
+    root.insert(
+        "hapPath".to_string(),
+        Json::Str(hap_path.display().to_string()),
     );
     root.insert("steps".to_string(), Json::Arr(steps.to_vec()));
     let events_json = events

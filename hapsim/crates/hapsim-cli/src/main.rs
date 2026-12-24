@@ -305,7 +305,8 @@ RECORD OPTIONS (real emulator; O5)
   --hilog-tag TAG       hilog tag collected per step (default HAPSIM_O4)
   --profile NAME|FILE   recorded profile identity (default phone)
   --steps default|none  fixed built-in step script (default for com.hapsim.p6complex)
-  --timeout SEC         overall device-command timeout (record never uses exit 3)
+  --timeout SEC         per device-command timeout (a timeout is classified as
+                        exit 1 or 2; record/replay never use 124 or exit 3)
 
 REPLAY OPTIONS (host only; no emulator/hdc/uitest/engine/sysroot)
   --bundle NAME         must equal manifest.bundle
