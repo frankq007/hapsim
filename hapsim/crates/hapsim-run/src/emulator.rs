@@ -1451,11 +1451,23 @@ impl CmdOutput {
 /// script (and even after a timeout kill) is gone; waiting for EOF there would
 /// block indefinitely.
 ///
-/// The bound is only safe because every text consumer fails closed when the
-/// tail is missing (audited call sites):
-/// * `hdc list targets` (`select_device`, `unattended_inner`): a target in the
-///   lost tail is simply absent from the parse, so the result is zero or
-///   multiple targets -> error, never a guessed device;
+/// Text consumers split into two classes.  Consumers that require a positive
+/// marker fail closed when the tail is missing; consumers that parse text into
+/// a count/selection need their own check because a lost tail is not an error
+/// there (audited call sites):
+/// * `hdc list targets` (`select_device`, `unattended_inner`): this parses text
+///   into a count/selection, so truncation can silently change the choice.
+///   The unattended prelude samples it twice (`probe_targets_twice`): both
+///   probes must agree on a non-empty list, so `2 -> 1` is caught and fails
+///   closed as `device-ambiguous`; without `--device-id` the list must also
+///   hold exactly one target, while an explicit id must appear exactly once in
+///   each probe of the identical list.  Every hdc command after the choice
+///   names the target with `-t <id>`.  One probe empty and the other not also
+///   fails closed.  Only two empty probes take the start-emulator branch —
+///   including the residual case where both probes truncate an actual `1 -> 0`
+///   identically.  The recheck can only see a difference between the two
+///   outputs, so two identically truncated reads can still slip through; real
+///   hdc timing is untested.  Recorded in docs/P7-B-NOTES.md;
 /// * `install`, `bm uninstall`, `aa start`, `snapshot_display`,
 ///   `uitest dumpLayout`: success requires a positive marker, so a truncated
 ///   read is a failure (`install-failed` / uninstall failure / `launch-failed`

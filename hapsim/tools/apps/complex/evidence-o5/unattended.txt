@@ -46,8 +46,9 @@ rc=0 is recorded as probeVerdict=unproven and fails the run.
 Re-verified 2026-12-25 on the same signed HAP (hap_sha256, manifest_sha256
 b4d569… and both replay report_sha256 87a0f6… unchanged) after the absence
 criterion was tightened; that run is the source of the probeRc/probeVerdict
-fields above.  This file is updated by the commit that introduced them; use
-`git log -1 -- tools/apps/complex/evidence-o5/unattended.txt` to identify it.
+fields above, which were introduced in commit e1f4b44.  The event line's
+`probeRc=` field was added later, in commit 5478e52; the sample above keeps
+the as-captured shape and shows the current shape in the note.
 The refreshed SHA256SUMS lists both `manifest.json` and
 `emulator/uninstall.json`, and the second host replay (after uninstall.json
 joined the tree) reports the same report_sha256 as the in-record self-check.

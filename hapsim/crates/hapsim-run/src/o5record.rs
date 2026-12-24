@@ -1589,6 +1589,103 @@ fn unattended_end(
     }
 }
 
+/// How long `unattended_inner` waits between its two `hdc list targets`
+/// probes.  The bounded reader can truncate the first response (a target in
+/// the lost tail is simply absent), so the prelude samples the list twice and
+/// only proceeds on a stable answer.  This is one fixed sleep, deliberately
+/// the same order of magnitude as `READER_GRACE` (500 ms): the prelude adds at
+/// most this much latency and never polls.
+const TARGET_PROBE_SETTLE: Duration = Duration::from_millis(500);
+
+/// The decision from the two target probes.
+enum TargetProbe {
+    /// The two probes agreed on a target this run may use.
+    Selected(String),
+    /// Both probes were empty: the caller may start the emulator.
+    Empty,
+}
+
+/// One `hdc list targets` probe through the shared bounded-command path
+/// (`spawn_retrying_text_busy` and `READER_GRACE` live inside `run_command`).
+fn probe_targets_once(hdc: &Path, timeout: Duration) -> Result<Vec<String>, O5Error> {
+    let out = run_command(hdc, &["list".to_string(), "targets".to_string()], timeout);
+    if let Some(err) = out.spawn_error {
+        return Err(invalid("hdc-missing", format!("cannot execute hdc: {err}")));
+    }
+    Ok(parse_targets(&out.text()))
+}
+
+/// Sample the target list twice and only accept a stable answer.  A truncated
+/// first read can turn two targets into one; comparing a second sample after a
+/// bounded settle catches that instead of silently installing onto a guessed
+/// device.  The residual boundary — two identically truncated reads — is
+/// recorded in docs/P7-B-NOTES.md.
+///
+/// An explicit `--device-id` is an intentional choice, not a guess: it must
+/// appear exactly once in each probe, but the list may legitimately hold other
+/// targets.  Every later hdc command names the selected target with `-t`.
+fn probe_targets_twice(
+    hdc: &Path,
+    timeout: Duration,
+    wanted: Option<&str>,
+) -> Result<TargetProbe, O5Error> {
+    let first = probe_targets_once(hdc, timeout)?;
+    std::thread::sleep(TARGET_PROBE_SETTLE);
+    let second = probe_targets_once(hdc, timeout)?;
+    if first.is_empty() && second.is_empty() {
+        return Ok(TargetProbe::Empty);
+    }
+    if first != second {
+        return Err(invalid(
+            "device-ambiguous",
+            format!(
+                "target list changed between two probes ({} -> {} targets)",
+                first.len(),
+                second.len()
+            ),
+        ));
+    }
+    match wanted {
+        Some(id)
+            if first.iter().filter(|target| target.as_str() == id).count() == 1
+                && second.iter().filter(|target| target.as_str() == id).count() == 1 =>
+        {
+            Ok(TargetProbe::Selected(id.to_string()))
+        }
+        Some(id) => Err(invalid(
+            "device-ambiguous",
+            format!("--device-id '{id}' must appear exactly once in both target lists"),
+        )),
+        None => match first.len() {
+            1 => Ok(TargetProbe::Selected(first.into_iter().next().unwrap())),
+            _ => Err(invalid(
+                "device-ambiguous",
+                "hdc has multiple targets; pass --device-id",
+            )),
+        },
+    }
+}
+
+/// The unattended prelude's target decision.  A stable target proceeds; two
+/// empty probes hand control to `start`; every other shape fails closed.
+/// `proceed` is injected so the guard cells can observe exactly one
+/// continuation (the install/record path) or none.
+fn resolve_target_or_start<T>(
+    hdc: &Path,
+    timeout: Duration,
+    wanted: Option<&str>,
+    start: impl FnOnce() -> Result<(String, EmulatorGuard), UnattendedEnd>,
+    proceed: impl FnOnce(String, Option<EmulatorGuard>) -> T,
+) -> Result<T, UnattendedEnd> {
+    match probe_targets_twice(hdc, timeout, wanted).map_err(UnattendedEnd::Error)? {
+        TargetProbe::Selected(device) => Ok(proceed(device, None)),
+        TargetProbe::Empty => {
+            let (device, guard) = start()?;
+            Ok(proceed(device, Some(guard)))
+        }
+    }
+}
+
 fn unattended_inner(
     request: &RecordRequest,
     start: Instant,
@@ -1597,29 +1694,18 @@ fn unattended_inner(
     let wait_ms = ready_ms().unwrap_or(15_000);
     let hdc = unattended_hdc_end(unattended_hdc_choice(request))?;
 
-    let targets = run_command(
+    let (device, started) = resolve_target_or_start(
         &hdc,
-        &["list".to_string(), "targets".to_string()],
         timeout,
-    );
-    if let Some(err) = targets.spawn_error {
-        return Err(UnattendedEnd::Error(invalid(
-            "hdc-missing",
-            format!("cannot execute hdc: {err}"),
-        )));
-    }
-    let mut guard = EmulatorGuard::disarmed();
-    let target_list = parse_targets(&targets.text());
-    let device = match target_list.len() {
-        1 => target_list.into_iter().next().unwrap(),
-        0 => {
+        request.device_id.as_deref(),
+        || {
             let repo_root = hapsim_dscore::dev_repo_root();
             let (start_script, stop_script) =
                 emulator_scripts_end(request.emulator_start.as_deref(), repo_root.as_deref())?;
             if let Some(reason) = probe_environment_from_env(&hdc, &start_script, &stop_script) {
                 return Err(UnattendedEnd::Skipped(reason));
             }
-            let (device, started) = start_emulator(
+            start_emulator(
                 request,
                 &hdc,
                 &start_script,
@@ -1627,20 +1713,11 @@ fn unattended_inner(
                 timeout,
                 default_start_timeout(),
                 wait_ms,
-            )?;
-            guard = started;
-            device
-        }
-        _ => match request.device_id.as_deref() {
-            Some(id) if target_list.iter().any(|t| t == id) => id.to_string(),
-            _ => {
-                return Err(UnattendedEnd::Error(invalid(
-                    "device-ambiguous",
-                    "hdc has multiple targets; pass --device-id",
-                )))
-            }
+            )
         },
-    };
+        |device, guard| (device, guard),
+    )?;
+    let mut guard = started.unwrap_or_else(EmulatorGuard::disarmed);
 
     let mut progress = RecordProgress::default();
     let recorded = record_inner(request, start, &mut progress);
@@ -1655,19 +1732,7 @@ fn unattended_inner(
     if progress.installed > 0 {
         let (json, failure) =
             uninstall_and_probe(request, &hdc, &device, progress.installed, timeout);
-        // The probe rc is part of the evidence; print it next to the verdict so
-        // a spawn failure/signal (`null`) is distinguishable without opening
-        // uninstall.json.
-        let probe_rc = match json.get("probeRc") {
-            Some(Json::Num(code)) => format!("{}", *code as i64),
-            _ => "null".to_string(),
-        };
-        emit_event(format!(
-            "HAPSIM-O5-UNINSTALL {} packages={} absent={} probeRc={probe_rc}",
-            if failure.is_none() { "ok" } else { "failed" },
-            progress.installed,
-            json.get("absent").and_then(Json::as_bool).unwrap_or(false)
-        ));
+        emit_uninstall_event(progress.installed, &json, failure.is_some());
         uninstall_json = Some(json);
         uninstall_failed = failure;
     }
@@ -1685,6 +1750,23 @@ fn unattended_inner(
         stop_report,
         recheck_replay,
     )
+}
+
+/// The `HAPSIM-O5-UNINSTALL` trace line.  `probeRc` mirrors the evidence
+/// document, including `null` for a spawn failure or a signalled probe, so the
+/// numeric and null shapes are distinguishable without opening
+/// `emulator/uninstall.json`.
+fn emit_uninstall_event(installed: usize, json: &Json, failed: bool) {
+    let probe_rc = match json.get("probeRc") {
+        Some(Json::Num(code)) => format!("{}", *code as i64),
+        _ => "null".to_string(),
+    };
+    emit_event(format!(
+        "HAPSIM-O5-UNINSTALL {} packages={} absent={} probeRc={probe_rc}",
+        if failed { "failed" } else { "ok" },
+        installed,
+        json.get("absent").and_then(Json::as_bool).unwrap_or(false)
+    ));
 }
 
 /// The post-recording outcome, in product order (PM D8/F2):
@@ -3757,6 +3839,38 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// Low-priority ① (item 178): the uninstall event line carries `probeRc=`
+    /// for both the numeric and the null shape.  Deleting the field from the
+    /// format string reds both assertions.
+    #[test]
+    fn uninstall_event_line_carries_the_numeric_and_null_probe_rc() {
+        fn doc(probe_rc: Json, ok: bool) -> Json {
+            let mut map = BTreeMap::new();
+            map.insert("schemaVersion".to_string(), Json::Num(1.0));
+            map.insert(
+                "kind".to_string(),
+                Json::Str("hapsim-o5-uninstall".to_string()),
+            );
+            map.insert("ok".to_string(), Json::Bool(ok));
+            map.insert("absent".to_string(), Json::Bool(false));
+            map.insert("probeRc".to_string(), probe_rc);
+            Json::Obj(map)
+        }
+        let (_, events) =
+            capture_events(|| emit_uninstall_event(1, &doc(Json::Num(0.0), true), false));
+        assert!(
+            events.contains("HAPSIM-O5-UNINSTALL ok packages=1 absent=false probeRc=0"),
+            "{events}"
+        );
+        // A spawn failure or signal has no exit code; the evidence document
+        // and the event line both say null.
+        let (_, events) = capture_events(|| emit_uninstall_event(2, &doc(Json::Null, false), true));
+        assert!(
+            events.contains("HAPSIM-O5-UNINSTALL failed packages=2 absent=false probeRc=null"),
+            "{events}"
+        );
+    }
+
     /// D9: the first failure detail says whether the uninstall command could
     /// not start or merely printed no success marker; the two are different
     /// sentences, not one shared "did not report success".
@@ -4085,6 +4199,369 @@ mod tests {
             Err(UnattendedEnd::Skipped(_)) => panic!("expected an error, not a skip"),
             Ok(_) => panic!("expected an error, got a started emulator"),
         }
+    }
+
+    /// Fake `hdc` for the two-probe target cells.  `list targets` bumps a probe
+    /// counter and runs `answers` (which may branch on `$n`, 1-based);
+    /// `install` appends one byte to an install counter.  Both counters are
+    /// files under `root`, so a test can assert call counts directly.
+    fn fake_sequential_hdc(root: &Path, answers: &str) -> PathBuf {
+        let probes = root.join("hdc-probes");
+        let installs = root.join("hdc-installs");
+        fake_executable(
+            root,
+            "hdc-seq",
+            &format!(
+                "#!/bin/sh\n\
+                 probes='{}'\n\
+                 installs='{}'\n\
+                 case \"$*\" in\n\
+                   'list targets')\n\
+                     n=$(cat \"$probes\" 2>/dev/null || echo 0)\n\
+                     n=$((n+1))\n\
+                     printf '%s\\n' \"$n\" > \"$probes\"\n\
+                     {answers}\n\
+                     ;;\n\
+                   install*)\n\
+                     printf x >> \"$installs\"\n\
+                     printf '%s\\n' 'install bundle successfully'\n\
+                     ;;\n\
+                   *)\n\
+                     exit 1\n\
+                     ;;\n\
+                 esac\n",
+                probes.display(),
+                installs.display()
+            ),
+        )
+    }
+
+    fn probe_count(root: &Path) -> u32 {
+        fs::read_to_string(root.join("hdc-probes"))
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    fn bytes_at(path: &Path) -> usize {
+        fs::read(path).map(|bytes| bytes.len()).unwrap_or(0)
+    }
+
+    /// B (item 178): two probes that agree on one target proceed, and the
+    /// install continuation runs exactly once (the fake hdc counts both the
+    /// `list targets` calls and the install command).
+    #[test]
+    fn a_stable_unique_target_proceeds_to_install_once() {
+        let root = test_dir("target-stable");
+        let hdc = fake_sequential_hdc(&root, "printf '%s\\n' '127.0.0.1:5555'");
+        let mut installs = 0;
+        let device = match resolve_target_or_start(
+            &hdc,
+            Duration::from_secs(5),
+            None,
+            || panic!("a stable target must not start the emulator"),
+            |device, guard| {
+                assert!(guard.is_none(), "a stable target owns no emulator");
+                run_command(
+                    &hdc,
+                    &["install".to_string(), "entry.hap".to_string()],
+                    Duration::from_secs(5),
+                );
+                installs += 1;
+                device
+            },
+        ) {
+            Ok(device) => device,
+            Err(_) => panic!("two identical unique probes must proceed"),
+        };
+        assert_eq!(device, "127.0.0.1:5555");
+        assert_eq!(installs, 1, "the continuation must run once");
+        assert_eq!(probe_count(&root), 2, "both probes must run");
+        assert_eq!(bytes_at(&root.join("hdc-installs")), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// B (item 178): a first probe that saw one target and a second that saw
+    /// two must fail closed with the existing `device-ambiguous`/exit 2 and
+    /// never reach install.  Deleting the second probe (using the first result
+    /// directly) makes this cell red.
+    #[test]
+    fn a_target_list_that_changes_between_probes_fails_closed_before_install() {
+        let root = test_dir("target-changed");
+        let hdc = fake_sequential_hdc(
+            &root,
+            "if [ \"$n\" -eq 1 ]; then printf '%s\\n' '127.0.0.1:5555'; \
+             else printf '%s\\n' '127.0.0.1:5555' '127.0.0.1:5557'; fi",
+        );
+        let mut installs = 0;
+        let err = match resolve_target_or_start(
+            &hdc,
+            Duration::from_secs(5),
+            None,
+            || panic!("a changed target list must not start the emulator"),
+            |_device, _guard| installs += 1,
+        ) {
+            Err(UnattendedEnd::Error(err)) => err,
+            Err(UnattendedEnd::Skipped(_)) => panic!("a changed list is an error, not a skip"),
+            Ok(()) => panic!("a changed target list must fail closed"),
+        };
+        assert_eq!(err.reason, "device-ambiguous");
+        assert_eq!(err.exit, 2);
+        assert!(
+            err.detail
+                .contains("target list changed between two probes"),
+            "{}",
+            err.detail
+        );
+        assert_eq!(installs, 0, "no install may run on an inconsistent list");
+        assert_eq!(bytes_at(&root.join("hdc-installs")), 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// B (item 178): empty -> one target is also a change, so it fails closed
+    /// instead of starting the emulator (the old 0 branch) or selecting the
+    /// target.  Mutating the equality check to "only look at the second
+    /// probe" makes this cell red.
+    #[test]
+    fn an_empty_first_probe_and_a_target_second_probe_fails_closed_without_starting() {
+        let root = test_dir("target-0-then-1");
+        let hdc = fake_sequential_hdc(
+            &root,
+            "if [ \"$n\" -eq 1 ]; then printf '%s\\n' '[Empty]'; \
+             else printf '%s\\n' '127.0.0.1:5555'; fi",
+        );
+        let mut installs = 0;
+        let err = match resolve_target_or_start(
+            &hdc,
+            Duration::from_secs(5),
+            None,
+            || panic!("0 -> 1 must not start the emulator"),
+            |_device, _guard| installs += 1,
+        ) {
+            Err(UnattendedEnd::Error(err)) => err,
+            Err(UnattendedEnd::Skipped(_)) => panic!("a changed list is an error, not a skip"),
+            Ok(()) => panic!("0 -> 1 must fail closed"),
+        };
+        assert_eq!(err.reason, "device-ambiguous");
+        assert_eq!(err.exit, 2);
+        assert!(
+            err.detail
+                .contains("target list changed between two probes"),
+            "{}",
+            err.detail
+        );
+        assert_eq!(installs, 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// B (item 178): two empty probes keep the existing behaviour — the
+    /// emulator start runs (and owns the guard), then the continuation installs
+    /// once.
+    #[test]
+    fn two_empty_probes_still_start_the_emulator() {
+        let root = test_dir("target-0-0");
+        let hdc = fake_sequential_hdc(&root, "printf '%s\\n' '[Empty]'");
+        let started = root.join("start-calls");
+        let start_script = fake_executable(
+            &root,
+            "start.sh",
+            &format!("#!/bin/sh\nprintf x >> '{}'\n", started.display()),
+        );
+        let stop_script = fake_executable(&root, "stop.sh", "#!/bin/sh\nexit 0\n");
+        let mut installs = 0;
+        let device = match resolve_target_or_start(
+            &hdc,
+            Duration::from_secs(5),
+            None,
+            || {
+                run_command(&start_script, &[], Duration::from_secs(5));
+                Ok((
+                    "127.0.0.1:5555".to_string(),
+                    EmulatorGuard::armed(stop_script),
+                ))
+            },
+            |device, guard| {
+                assert!(guard.is_some(), "a started emulator must own a guard");
+                installs += 1;
+                drop(guard);
+                device
+            },
+        ) {
+            Ok(device) => device,
+            Err(_) => panic!("two empty probes must start the emulator"),
+        };
+        assert_eq!(device, "127.0.0.1:5555");
+        assert_eq!(bytes_at(&started), 1, "start must run once");
+        assert_eq!(installs, 1, "the continuation must run once");
+        assert_eq!(probe_count(&root), 2, "both probes must run");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Item 178 follow-up: an explicit `--device-id` that appears once in each
+    /// of two identical multi-target probes is the user's choice, not a guess,
+    /// and proceeds to install once.  Requiring a unique list here reds this
+    /// cell.
+    #[test]
+    fn an_explicit_device_id_in_an_identical_multi_target_list_proceeds() {
+        let root = test_dir("target-multi-id");
+        let hdc = fake_sequential_hdc(&root, "printf '%s\\n' '127.0.0.1:5555' '127.0.0.1:5557'");
+        let mut installs = 0;
+        let device = match resolve_target_or_start(
+            &hdc,
+            Duration::from_secs(5),
+            Some("127.0.0.1:5555"),
+            || panic!("an explicit device id must not start the emulator"),
+            |device, guard| {
+                assert!(guard.is_none(), "an explicit selection owns no emulator");
+                installs += 1;
+                device
+            },
+        ) {
+            Ok(device) => device,
+            Err(_) => panic!("an id present exactly once in both probes must proceed"),
+        };
+        assert_eq!(device, "127.0.0.1:5555");
+        assert_eq!(installs, 1);
+        assert_eq!(probe_count(&root), 2);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Item 178 follow-up: the id must appear **exactly once** in each probe.
+    /// A duplicate line is ambiguous even though `any` would accept it;
+    /// relaxing `count() == 1` back to `any` makes this cell red.
+    #[test]
+    fn a_duplicate_device_id_in_both_probes_fails_closed_before_install() {
+        let root = test_dir("target-duplicate-id");
+        let hdc = fake_sequential_hdc(&root, "printf '%s\\n' '127.0.0.1:5555' '127.0.0.1:5555'");
+        let mut installs = 0;
+        let err = match resolve_target_or_start(
+            &hdc,
+            Duration::from_secs(5),
+            Some("127.0.0.1:5555"),
+            || panic!("an ambiguous id must not start the emulator"),
+            |_device, _guard| installs += 1,
+        ) {
+            Err(UnattendedEnd::Error(err)) => err,
+            Err(UnattendedEnd::Skipped(_)) => panic!("a duplicate id is an error, not a skip"),
+            Ok(()) => panic!("a duplicate id must fail closed"),
+        };
+        assert_eq!(err.reason, "device-ambiguous");
+        assert_eq!(err.exit, 2);
+        assert!(
+            err.detail
+                .contains("must appear exactly once in both target lists"),
+            "{}",
+            err.detail
+        );
+        assert_eq!(installs, 0, "no install may run on an ambiguous id");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Item 178 follow-up: once a target is selected, every hdc command except
+    /// the two `list targets` probes must name it with `-t <id>`; nothing may
+    /// fall back to a default device.  Dropping a `-t` or substituting another
+    /// device reds this cell.
+    #[test]
+    fn every_hdc_command_after_target_selection_carries_the_chosen_id() {
+        let root = test_dir("target-t-flag");
+        let log = root.join("hdc-argv");
+        let hdc = fake_executable(
+            &root,
+            "hdc-t",
+            &format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' \"$*\" >> '{}'\n\
+                 case \"$*\" in\n\
+                   'list targets') printf '%s\\n' '127.0.0.1:5555' ;;\n\
+                   *' install '*) printf '%s\\n' 'install bundle successfully' ;;\n\
+                   *' file recv '*) : ;;\n\
+                   *' shell '*)\n\
+                     case \"$*\" in\n\
+                       *'bm uninstall'*) printf '%s\\n' 'uninstall bundle successfully' ;;\n\
+                       *'uitest dumpLayout'*)\n\
+                         printf '%s\\n' 'DumpLayout saved to /data/local/tmp/hapsim-emu-ready.json'\n\
+                         printf '%s\\n' '{{\"attributes\":{{\"type\":\"root\"}}}}' ;;\n\
+                       *'aa start'*) printf '%s\\n' 'start ability successfully' ;;\n\
+                       *) : ;;\n\
+                     esac ;;\n\
+                   *) : ;;\n\
+                 esac\n",
+                log.display()
+            ),
+        );
+        let hap = root.join("entry.hap");
+        fs::write(&hap, b"hap").unwrap();
+        let package = EmulatorPackage {
+            hap: hap.clone(),
+            role: crate::emulator::PackageRole::Entry,
+            module: "entry".to_string(),
+        };
+        let mut calls = 0;
+        let device = match resolve_target_or_start(
+            &hdc,
+            Duration::from_secs(5),
+            None,
+            || panic!("a stable target must not start the emulator"),
+            |device, _guard| {
+                match install(&hdc, &device, &hap, Duration::from_secs(5)) {
+                    InstallOutcome::Ok => {}
+                    _ => panic!("the fake install must report success"),
+                }
+                launch(
+                    &hdc,
+                    &device,
+                    "com.hapsim.p6complex",
+                    "EntryAbility",
+                    Duration::from_secs(5),
+                )
+                .expect("the fake launch must report success");
+                hdc_shell(&hdc, &device, "echo hi", Duration::from_secs(5));
+                hdc_recv(
+                    &hdc,
+                    &device,
+                    "/data/local/tmp/x",
+                    &root.join("local.bin"),
+                    Duration::from_secs(5),
+                );
+                wait_for_app(
+                    &hdc,
+                    &device,
+                    "com.hapsim.p6complex",
+                    Duration::from_secs(5),
+                    Some(1_000),
+                )
+                .expect("the fake readiness probe must succeed");
+                let _ = uninstall(
+                    &hdc,
+                    &device,
+                    "com.hapsim.p6complex",
+                    &package,
+                    Duration::from_secs(5),
+                );
+                calls += 1;
+                device
+            },
+        ) {
+            Ok(device) => device,
+            Err(_) => panic!("a stable target must proceed"),
+        };
+        assert_eq!(device, "127.0.0.1:5555");
+        assert_eq!(calls, 1);
+        let logged = fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = logged.lines().collect();
+        assert_eq!(lines.get(0), Some(&"list targets"));
+        assert_eq!(lines.get(1), Some(&"list targets"));
+        assert!(
+            lines.len() > 2,
+            "the continuation ran no hdc command: {logged}"
+        );
+        for line in &lines[2..] {
+            assert!(
+                line.starts_with("-t 127.0.0.1:5555 "),
+                "hdc command without the selected target: {line}"
+            );
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// Every post-spawn non-zero exit stops exactly once.  5/6/7 are the

@@ -295,22 +295,45 @@ ACE Column 默认居中且内容从状态栏下方开始、系统字体 vs 8×8 
   D7）。其他预算各有来源：`start.sh` 单次尝试 = `ready_ms + 120 s`；就绪
   窗口 = `ready_ms`（默认 15 s）；停止 = `O4_STOP_TIMEOUT + 30 s`。
   `--max-runtime SEC`（默认
-  900）是整轮上限，超时为 `record-timeout` exit 1（不用 124/3）。检查发生
-  在阶段/步骤边界，已在飞行中的 hdc 命令仍由自己的 timeout 约束。
-  信号/提前返回的清理是 Drop 级，SIGKILL/断电不做。
+  900）是整轮上限，超时为 `record-timeout` exit 1（不用 124/3）。检查只在
+  `record_inner` 的阶段/步骤边界，已在飞行中的 hdc 命令仍由自己的
+  timeout 约束；它不是墙钟硬上限——`finish_recording` 的停止链最长还可
+  再超出 `stop_budget()`（默认 90 s）。信号/提前返回的清理是 Drop 级，
+  SIGKILL/断电不做。
 - **D2 读线程边界（已知边界登记）**：子进程 stdout/stderr 的 reader 在
   直接子进程退出后最多再等 `READER_GRACE`（500 ms），避免孙进程/自定义
   start.sh 泄漏的 pipe writer 卡住调用方。只依赖 rc/timed_out 的调用可以
-  直接使用；所有读取文本的调用点都 fail-closed：`hdc list targets` 丢尾行
-  只可能变成 0/多 target → 报错；install/uninstall/launch/screenshot/
-  dumpLayout 需要正向 marker，截断即失败；就绪探针缺 JSON 即“未就绪”；
-  `bm dump` 需要登记的 not-found 原文，截断即 `unproven`。唯一残余边界在
-  `stop_detail`：它只用文本区分两个**成功**子类，若自定义 stop 脚本的输出
-  超过 reader 已收字节且 `is not running` 落在丢失的尾部，会把
+  直接使用；文本消费点分两类。① 需要**正向 marker** 的：install/uninstall/
+  launch/screenshot/dumpLayout 截断即失败；就绪探针缺 JSON 即“未就绪”；
+  `bm dump` 需要登记的 not-found 原文，截断即 `unproven`。`stop_detail`
+  只用文本区分两个**成功**子类，丢失 `is not running` 尾行会把
   `not-running` 标成 `stopped`；失败与否由 rc/timed_out/spawn 判定，绝不
-  由文本判定，因此不会把失败谎报成成功。正向看守：
+  由文本判定，因此不会把失败谎报成成功（该子类仍是残余边界）。
+  ② 把文本**解析成计数/选择**的：`hdc list targets` 截断可静默改变选择。
+  无人值守前奏因此采样两次（`probe_targets_twice`，两次 `run_command` 之间
+  固定等 `TARGET_PROBE_SETTLE`=500 ms，与 reader 宽限同量级；只等一次、
+  不轮询）：两次都必须非空且列表相同才继续——无 `--device-id` 时还要求
+  两次都是同一唯一 target；显式 `--device-id` 时该 id 必须在两次列表里
+  各**恰好出现一次**（`filter(...).count()==1`，两次都成立），列表可多于
+  一台（用户选择，不算猜）。命中后每条后续 hdc 命令都以 `-t <id>` 开头，
+  不回落默认设备。`2→1` 被复查拦下并按
+  `device-ambiguous` exit 2 fail-closed；一次为空一次非空、或两次不同，
+  同样 fail-closed 且不 install；只有两次都为空才走“再拉实例”分支
+  （`1→0` 若两次同形截断仍会多拉一次，由 start 后的 target 等待兜底）。
+  复查只能看见两次输出**不同**的截断，两次同形截断仍可能漏过；真 hdc
+  时序未测，登记为已知边界。正向看守：读线程
   `a_late_grandchild_line_survives_the_bounded_reader_grace`（150 ms 后写
-  `late-line`，500 ms 内返回且行完整；`READER_GRACE=1ms` 即红）。
+  `late-line`，500 ms 内返回且行完整；`READER_GRACE=1ms` 即红）；两次采样
+  由 `a_stable_unique_target_proceeds_to_install_once`、
+  `a_target_list_that_changes_between_probes_fails_closed_before_install`、
+  `an_empty_first_probe_and_a_target_second_probe_fails_closed_without_starting`、
+  `two_empty_probes_still_start_the_emulator`；
+  `an_explicit_device_id_in_an_identical_multi_target_list_proceeds`（多台 +
+  id 各一次的正格）、
+  `a_duplicate_device_id_in_both_probes_fails_closed_before_install`（重复
+  id 反例）、
+  `every_hdc_command_after_target_selection_carries_the_chosen_id`（选定后
+  全部 `-t <id>` 的 argv 看守）看守。
 - **D9 ETXTBSY 有界重试**：`spawn` 只对 `Text file busy` 重试，最多 40 次、
   间隔 5 ms（等待合计 ≤200 ms，另加命令自身耗时）；耗尽返回最后一次
   原始 `spawn_error`（不吞错、不改 rc）。机制：fake 脚本 write→chmod→
@@ -321,6 +344,9 @@ ACE Column 默认居中且内容从状态栏下方开始、系统字体 vs 8×8 
   `emulator::spawn_retrying_text_busy` 共享 helper，start/stop 与
   probe/hdc 链（`hdc list targets`、`bm uninstall`、`bm dump` 等）共用。
   看守：`text_busy_retry_is_bounded_and_returns_the_last_error`。
+  **残余**：该用例只守 helper 自身的重试循环；`spawn`/`run_command` 是否
+  真的接到 `spawn_retrying_text_busy` 没有接线看守，拆掉接线不会被现有
+  用例发现（item 178 裁定只登记、不加用例）。
 - **测试样本**：`tools/apps/multi-module/dist/o5-steps.txt`（非 complex app，
   自动发现）；真实一次无人值守的事件与卸载证明见
   [tools/apps/complex/evidence-o5/unattended.txt](../tools/apps/complex/evidence-o5/unattended.txt)。

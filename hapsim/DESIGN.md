@@ -4299,7 +4299,15 @@ manifest → 自检回放 → 反序卸载本次命令成功安装的前缀 → 
 设备、不自动起停、不自动卸载），P7-A/P7-B 既有证据与复算不受影响。
 
 - **环境探测与跳过**：先看 `hdc list targets`；已有唯一 target 时不启动，
-  结束时也不 stop。没有 target 时按固定顺序探测显示（`DISPLAY`/
+  结束时也不 stop。前奏采样两次（固定间隔 500 ms，只等一次、不轮询）：
+  两次列表必须相同且非空才继续——无 `--device-id` 时还要求两次都只有
+  一台（自动选设备不是猜）；显式 `--device-id` 时该 id 必须在两次列表里
+  各**恰好出现一次**（`filter(...).count()==1`，两次都成立），列表可多于
+  一台——这是用户选择，不算猜。命中后每条后续 hdc 命令都以 `-t <id>`
+  指定该设备，不回落默认设备。两次列表不同、或一次空一次非空，都按
+  `device-ambiguous` exit 2 fail-closed 且不 install；两次都空才进入启动
+  分支（两次同形截断的残余边界见 docs/P7-B-NOTES.md）。
+  没有 target 时按固定顺序探测显示（`DISPLAY`/
   `WAYLAND_DISPLAY`）、可读 `/dev/kvm`、`start.sh`/`stop.sh`、模拟器与
   hdc 可执行、`$O4_DEPLOYED_ROOT/$O4_INSTANCE` 实例目录；缺任一项只在
   **stderr** 打印单行
@@ -4398,8 +4406,10 @@ manifest → 自检回放 → 反序卸载本次命令成功安装的前缀 → 
   `stop_budget()`）。各预算来源：`start.sh` 单次尝试 = `ready_ms + 120 s`
   （`HAPSIM_EMU_READY_MS`，默认 300 s）；就绪窗口 = `ready_ms`（默认
   15 s）；停止 = `O4_STOP_TIMEOUT + 30 s`（默认 60 + 30 s）。`--max-runtime SEC`（默认 900）是整轮上限，超出为
-  `record-timeout` exit 1（record/replay 仍不使用 124 或 3）。检查发生在
-  阶段/步骤边界；信号/提前返回是 Drop 级清理，SIGKILL/断电不做崩溃级保证。
+  `record-timeout` exit 1（record/replay 仍不使用 124 或 3）。检查只在
+  `record_inner` 的阶段/步骤边界，不是墙钟硬上限：`finish_recording` 的
+  停止链最长还可再超出 `stop_budget()`（默认 90 s）。信号/提前返回是
+  Drop 级清理，SIGKILL/断电不做崩溃级保证。
 - **schema 一致**：无人值守复用同一个 `record_inner`，manifest、
   `record-info.json`、`input/events.json` 与手动 record 逐字段一致；
   `uninstall.json` 只是额外证据。录制后跑一次主机回放自检；卸载成功路径在
