@@ -178,6 +178,10 @@ HSP。完整字节复核：`(cd corpus && sha256sum -c SHA256SUMS)`。
 - **权限**：未知权限、只 request 不 declare、空权限名。
 - **API/SDK 版本**：`minAPIVersion/targetAPIVersion=260000100`（新于设备
   API 26）、API-12 元数据用 API-26 SDK 签名。
+- **另一 SDK 版本的签名 profile**：**untestable（不伪造）**——本机只有
+  API 26 一套 `OpenHarmony.p12` 与 debug profile 模板，没有第二套 SDK
+  签名材料；上面的 API 变体只覆盖 `module.json` 的版本字段，不能代表
+  “签名 profile 由另一 SDK 生成”这一类。
 - **HSP**：单独 `module.type=shared`（历史 + 同 bundle 的 library）、
   entry+HSP 组合安装。
 - **结构**（P6-D 算子）：中央目录 CRC 翻位、EOCD 后追加 NUL、合法 EOCD
@@ -396,7 +400,9 @@ P6-G 的 23 个样本原样保留（sha256 未变），本轮的 23 个 `P6-G` �
   名与非法 versionName；预检/安装路径的拒绝是防御性/路径安全口径，不是
   设备实测规则。
 - **不覆盖**并发、断电、真实解压炸弹；不包含签名材料轮换或另一 SDK 版本
-  的 profile（本机无第二套材料，标 untestable 的只有结构坏档案）。
+  的 profile（本机无第二套材料，该类形态整体标 untestable）。
+- 逐样本 `untestable` 的 4 条都是签名器先拒绝结构坏档案；“另一 SDK 版本的
+  签名 profile”是**形态级** untestable，不计入 60 样本的分类计数。
 
 ## 证据路径
 
