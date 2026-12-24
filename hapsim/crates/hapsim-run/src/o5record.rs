@@ -1503,27 +1503,40 @@ fn unattended_inner(
         }
     };
     // Evidence was recorded: persist the uninstall proof — success or failure
-    // alike — and refresh SHA256SUMS before judging the cleanup outcome, so a
-    // failed cleanup still leaves `emulator/uninstall.json` behind.
-    if let Some(json) = &uninstall_json {
-        persist_uninstall(request, json).map_err(UnattendedEnd::Error)?;
-    }
-    if let Some(failure) = uninstall_failed {
-        return Err(UnattendedEnd::Error(O5Error::new(
-            UNINSTALL_FAILED,
-            format!(
-                "{failure}; recording exists at {} (recorded, cleanup failed)",
-                request.out.display()
-            ),
-            1,
-        )));
-    }
+    // alike — and refresh SHA256SUMS before judging the cleanup outcome.
+    persist_cleanup(request, uninstall_json.as_ref(), uninstall_failed)?;
     recheck_replay(request).map_err(UnattendedEnd::Error)?;
     eprintln!(
         "HAPSIM-RECORD-DONE steps={steps} frames={steps} out={} manifest_sha256={manifest_sha}",
         hapsim_o5::sanitize_event_value(&request.out.display().to_string())
     );
     Ok(RecordResult { document, exit: 0 })
+}
+
+/// The cleanup decision after a successful recording: persist the uninstall
+/// proof (success or failure alike) and refresh `SHA256SUMS` *before* judging
+/// the cleanup outcome, so a failed cleanup still leaves
+/// `emulator/uninstall.json` behind.  This order is the product behaviour, so
+/// it lives in one testable function instead of inline in `unattended_inner`.
+fn persist_cleanup(
+    request: &RecordRequest,
+    uninstall_json: Option<&Json>,
+    uninstall_failed: Option<String>,
+) -> Result<(), UnattendedEnd> {
+    if let Some(json) = uninstall_json {
+        persist_uninstall(request, json).map_err(UnattendedEnd::Error)?;
+    }
+    match uninstall_failed {
+        Some(failure) => Err(UnattendedEnd::Error(O5Error::new(
+            UNINSTALL_FAILED,
+            format!(
+                "{failure}; recording exists at {} (recorded, cleanup failed)",
+                request.out.display()
+            ),
+            1,
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Write `emulator/uninstall.json` and refresh `SHA256SUMS` over the recorded
@@ -3401,6 +3414,35 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// The judge reads the raw merged output, never the 240-character
+    /// `probeSummary`: a reply whose registered marker starts after byte 240
+    /// must still prove absence even though the summary cannot show it.
+    #[test]
+    fn absence_is_judged_on_raw_output_not_the_truncated_summary() {
+        let padding = "x".repeat(300);
+        let probe = format!(
+            "printf '%s\\n' '{padding}' \
+             'error: failed to get information and the parameters may be wrong.'; exit 0"
+        );
+        let (root, json, failure) = probe_with("probe-long-marker", &probe);
+        assert_eq!(failure, None);
+        assert_eq!(json.get("absent").and_then(Json::as_bool), Some(true));
+        let summary = json
+            .get("probeSummary")
+            .and_then(Json::as_str)
+            .expect("probeSummary is a string");
+        assert!(
+            !summary.contains("failed to get information"),
+            "probeSummary must be capped before the marker: {summary}"
+        );
+        assert!(
+            summary.len() <= 243,
+            "probeSummary is not capped at 240 + \"...\": {}",
+            summary.len()
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn every_registered_not_found_reply_proves_absence() {
         for marker in BM_DUMP_NOT_FOUND {
@@ -3486,6 +3528,47 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&probe_root);
+    }
+
+    /// Pin the branch *order* `unattended_inner` uses after a successful
+    /// recording.  Calling `persist_uninstall` directly (as the test above
+    /// does) cannot see a swap that returns the cleanup failure first; this
+    /// test drives `persist_cleanup`, so moving the write after the failure
+    /// return leaves no uninstall.json and turns red.
+    #[test]
+    fn failed_cleanup_persists_before_it_reports_the_failure() {
+        let (probe_root, json, failure) = probe_with("persist-order", "exit 1");
+        let failure = failure.expect("rc=1 probe must be a cleanup failure");
+        let root = test_dir("persist-order-out");
+        let out = root.join("out");
+        fs::create_dir_all(out.join("emulator")).unwrap();
+        fs::write(out.join("manifest.json"), b"{}\n").unwrap();
+        fs::write(out.join("SHA256SUMS"), "").unwrap();
+        let mut request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
+        request.out = out.clone();
+        match persist_cleanup(&request, Some(&json), Some(failure)) {
+            Err(UnattendedEnd::Error(err)) => {
+                assert_eq!(err.reason, UNINSTALL_FAILED);
+                assert_eq!(err.exit, 1);
+            }
+            _ => panic!("a failed cleanup must still be reported as an error"),
+        }
+        let written = fs::read_to_string(out.join("emulator/uninstall.json"))
+            .expect("uninstall.json must reach disk before the failure is reported");
+        let parsed = json::parse(&written).unwrap();
+        assert_eq!(parsed.get("ok").and_then(Json::as_bool), Some(false));
+        // The refreshed two-column manifest really covers the tree (the same
+        // check `sha256sum -c` performs).
+        let sums = fs::read_to_string(out.join("SHA256SUMS")).unwrap();
+        assert!(sums.contains("  manifest.json\n"), "{sums}");
+        assert!(sums.contains("  emulator/uninstall.json\n"), "{sums}");
+        for line in sums.lines() {
+            let (hash, rel) = line.split_once("  ").expect(line);
+            let bytes = fs::read(out.join(rel)).unwrap();
+            assert_eq!(hash, sha256_hex(&bytes), "{rel}");
+        }
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&probe_root);
     }
