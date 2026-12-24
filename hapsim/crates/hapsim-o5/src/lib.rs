@@ -82,6 +82,24 @@ pub const RECORD_SELFCHECK_FAILED: &str = "record-selfcheck-failed";
 /// P7-B: a captured step did not match the fixed script's canonical/page
 /// expectation (the device collection itself succeeded).
 pub const RECORD_EXPECT_FAILED: &str = "record-expect-failed";
+/// P7-B ③: an unattended step script is malformed, outside the app tree, or
+/// asks for coordinates outside the current screen.
+pub const RECORD_STEPS_INVALID: &str = "record-steps-invalid";
+/// P7-B ③: the unattended whole-run cap (`--max-runtime`) elapsed.
+pub const RECORD_TIMEOUT: &str = "record-timeout";
+/// P7-B ③: unattended cleanup failed: an uninstall did not report success, the
+/// bundle was still on the device, or the absence probe could not run.
+pub const UNINSTALL_FAILED: &str = "uninstall-failed";
+/// P7-B ③: `tools/emulator/start.sh` exited non-zero (other than 4, already
+/// running, which is accepted without taking over the stop).
+pub const EMULATOR_START_FAILED: &str = "emulator-start-failed";
+/// P7-B ③: unattended environment probe reasons (values of
+/// `HAPSIM-O5-SKIPPED reason=...`; exit 2, or 0 with HAPSIM_ALLOW_EMU_SKIP=1).
+pub const O5_SKIP_MISSING_DISPLAY: &str = "missing-display";
+pub const O5_SKIP_MISSING_KVM: &str = "missing-kvm";
+pub const O5_SKIP_MISSING_TOOLS: &str = "missing-tools";
+pub const O5_SKIP_MISSING_INSTANCE: &str = "missing-instance";
+pub const O5_SKIP_MISSING_EMULATOR: &str = "missing-emulator";
 
 /// Mirror of `hapsim_sanitize_event_value` (`native/engine/event_sanitize.c`):
 /// drop C0/C1/U+2028/U+2029, replace every code unit outside

@@ -305,9 +305,24 @@ RECORD OPTIONS (real emulator; O5)
   --hilog-tag TAG       hilog tag collected per step (default HAPSIM_O4)
   --profile NAME|FILE   recorded profile identity (default phone)
   --steps default|short|none
-                        fixed built-in step script.  default is the P7-B chain
+                        fixed built-in step script for com.hapsim.p6complex.
+                        default is the P7-B chain
                         (home/detail/back/settings/toggle/scroll); short is the
                         P7-A two-frame script; none captures one frame
+  --steps-file FILE     user step script (UTF-8, <=1 MiB/<=4096 lines/<=64
+                        steps; actions capture|click|key|swipe plus optional
+                        expect|page).  FILE's realpath must stay under
+                        tools/apps/.  Without it, a non-complex app uses the
+                        o5-steps.txt next to its entry HAP
+  --unattended          one command: start the emulator if no hdc target,
+                        record, uninstall this run's packages, prove them
+                        absent in emulator/uninstall.json, then stop an
+                        emulator this run started.  Missing display/KVM/
+                        tools/instance/start.sh prints one HAPSIM-O5-SKIPPED
+                        line and exits 2 (0 only with HAPSIM_ALLOW_EMU_SKIP=1)
+  --emulator-start FILE override tools/emulator/start.sh (requires --unattended)
+  --max-runtime SEC     whole-run cap for --unattended (default 900; per
+                        device command stays --timeout)
   --ability NAME        override the HAP's entry ability used for the launch
                         (default: the HAP's mainElement ability)
   --timeout SEC         per device-command timeout (a timeout is classified as
@@ -876,7 +891,11 @@ fn record_cmd(args: &[String]) -> Result<u8> {
     let mut hilog_tag: Option<String> = None;
     let mut profile = "phone".to_string();
     let mut timeout_ms: Option<u64> = None;
-    let mut steps = RecordSteps::Default;
+    let mut steps: Option<RecordSteps> = None;
+    let mut steps_file: Option<PathBuf> = None;
+    let mut unattended = false;
+    let mut emulator_start: Option<PathBuf> = None;
+    let mut max_runtime_ms: Option<u64> = None;
     let mut ability_override: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
@@ -912,7 +931,7 @@ fn record_cmd(args: &[String]) -> Result<u8> {
             }
             "--steps" => {
                 let value = take_value(args, &mut i, "--steps", inline)?;
-                steps = match value.as_str() {
+                steps = Some(match value.as_str() {
                     "default" => RecordSteps::Default,
                     "short" => RecordSteps::Short,
                     "none" => RecordSteps::None,
@@ -922,7 +941,28 @@ fn record_cmd(args: &[String]) -> Result<u8> {
                              (only 'default', 'short' or 'none')"
                         )))
                     }
-                };
+                });
+            }
+            "--steps-file" => {
+                steps_file = Some(PathBuf::from(take_value(
+                    args,
+                    &mut i,
+                    "--steps-file",
+                    inline,
+                )?))
+            }
+            "--unattended" => unattended = true,
+            "--emulator-start" => {
+                emulator_start = Some(PathBuf::from(take_value(
+                    args,
+                    &mut i,
+                    "--emulator-start",
+                    inline,
+                )?))
+            }
+            "--max-runtime" => {
+                let secs = take_value(args, &mut i, "--max-runtime", inline)?;
+                max_runtime_ms = Some(parse_seconds(&secs, "--max-runtime")?);
             }
             "--ability" => {
                 ability_override = Some(take_value(args, &mut i, "--ability", inline)?)
@@ -939,11 +979,33 @@ fn record_cmd(args: &[String]) -> Result<u8> {
         }
         i += 1;
     }
+    if unattended && !via_emulator {
+        return Err(Error::config(
+            "record: --unattended requires --via-emulator",
+        ));
+    }
     if !via_emulator {
         return Err(Error::usage(
             "record: --via-emulator is required (recording needs a real device)",
         ));
     }
+    if steps.is_some() && steps_file.is_some() {
+        return Err(Error::config(
+            "record: --steps and --steps-file are mutually exclusive",
+        ));
+    }
+    if (emulator_start.is_some() || max_runtime_ms.is_some()) && !unattended {
+        return Err(Error::config(
+            "record: --emulator-start and --max-runtime require --unattended",
+        ));
+    }
+    let max_runtime_ms = if unattended {
+        Some(max_runtime_ms.unwrap_or(
+            hapsim_run::o5record::DEFAULT_MAX_RUNTIME_SECS * 1000,
+        ))
+    } else {
+        None
+    };
     let out = out.ok_or_else(|| Error::usage("record: missing --out <new dir>"))?;
     if haps.is_empty() {
         return Err(Error::usage("record: at least one --hap is required"));
@@ -1047,6 +1109,10 @@ fn record_cmd(args: &[String]) -> Result<u8> {
         profile,
         timeout_ms,
         steps,
+        steps_file,
+        unattended,
+        emulator_start,
+        max_runtime_ms,
     };
     let result = hapsim_run::o5record::record(&request);
     println!("{}", json::to_string(&result.document));

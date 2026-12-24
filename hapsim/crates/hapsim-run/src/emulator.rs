@@ -856,7 +856,7 @@ fn rollback(
 /// `hdc uninstall <bundle>` was rejected because it would delete every package
 /// of the bundle and make the earlier HSP steps report a false failure.
 /// The command is argv-only and built from constants and validated tokens.
-fn uninstall(
+pub(crate) fn uninstall(
     hdc: &Path,
     device: &str,
     bundle: &str,
@@ -886,7 +886,7 @@ fn bm_uninstall_command(bundle: &str, module: &str) -> String {
 
 /// First few non-empty output lines, joined, capped: the failure detail must
 /// name the device's own reason without becoming a log dump.
-fn output_summary(text: &str) -> String {
+pub(crate) fn output_summary(text: &str) -> String {
     const MAX: usize = 240;
     let joined = text
         .lines()

@@ -15,6 +15,7 @@
 //! `com.hapsim.p6complex`.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -29,17 +30,32 @@ use hapsim_o5::manifest::{
 };
 use hapsim_o5::png::{decode_guest_png, encode_d1_png, Frame};
 use hapsim_o5::{
-    O5Error, RECORD_APP_NOT_ALLOWED, RECORD_EXPECT_FAILED, RECORD_OUT_EXISTS,
-    RECORD_SELFCHECK_FAILED, RECORD_UNSTABLE,
+    O5Error, EMULATOR_START_FAILED, O5_SKIP_MISSING_DISPLAY, O5_SKIP_MISSING_EMULATOR,
+    O5_SKIP_MISSING_INSTANCE, O5_SKIP_MISSING_KVM, O5_SKIP_MISSING_TOOLS,
+    RECORD_APP_NOT_ALLOWED, RECORD_EXPECT_FAILED, RECORD_OUT_EXISTS, RECORD_SELFCHECK_FAILED,
+    RECORD_STEPS_INVALID, RECORD_TIMEOUT, RECORD_UNSTABLE, UNINSTALL_FAILED,
 };
 use hapsim_profile::json::{self, Json};
 
 use crate::emulator::{
-    hdc_recv, hdc_shell, install, launch, resolve_hdc, run_command, select_device, settle,
-    wait_for_app, EmulatorPackage, InstallOutcome,
+    hdc_recv, hdc_shell, install, launch, output_summary, parse_targets, resolve_hdc,
+    run_command, select_device, settle, uninstall, wait_for_app, EmulatorPackage,
+    InstallOutcome, StepStatus,
 };
 
-const ALLOWED_BUNDLE: &str = "com.hapsim.p6complex";
+/// The app whose fixed built-in step scripts remain available without a file.
+const COMPLEX_BUNDLE: &str = "com.hapsim.p6complex";
+/// Unattended step-script limits (P7-B ③).
+const STEPS_MAX_BYTES: u64 = 1024 * 1024;
+const STEPS_MAX_LINES: usize = 4096;
+const STEPS_MAX_ACTIONS: usize = 64;
+const STEP_TOKEN_MAX: usize = 64;
+const CANON_LINE_MAX: usize = 512;
+const PAGE_PATH_MAX: usize = 128;
+const VELOCITY_MIN: u64 = 200;
+const VELOCITY_MAX: u64 = 40_000;
+/// Default whole-run cap for `--unattended` (seconds).
+pub const DEFAULT_MAX_RUNTIME_SECS: u64 = 900;
 const SHORT_SCRIPT_ID: &str = "builtin:complex-two-step-v1";
 const SHORT_SCRIPT_BODY: &str =
     "capture:01-home-initial;click:p6_home_tap;capture:02-home-tap";
@@ -86,7 +102,26 @@ pub struct RecordRequest {
     pub out: PathBuf,
     pub profile: String,
     pub timeout_ms: Option<u64>,
-    pub steps: RecordSteps,
+    /// `None` means "not given": complex uses `Default`, any other app must
+    /// find an `o5-steps.txt` next to its entry HAP.
+    pub steps: Option<RecordSteps>,
+    /// P7-B ③: explicit step-script file (mutually exclusive with `steps`).
+    pub steps_file: Option<PathBuf>,
+    /// P7-B ③: start/stop the emulator, install, record, uninstall and prove
+    /// absence in one command.
+    pub unattended: bool,
+    /// Override for `tools/emulator/start.sh`.
+    pub emulator_start: Option<PathBuf>,
+    /// Whole-run cap for `--unattended` (per device command stays `timeout_ms`).
+    pub max_runtime_ms: Option<u64>,
+}
+
+/// How far the unattended driver has to roll back, and which packages to
+/// probe: install is strictly in order, so a prefix of `packages` was
+/// installed.
+#[derive(Debug, Default)]
+struct RecordProgress {
+    installed: usize,
 }
 
 /// The one stdout document and the process exit code.
@@ -98,140 +133,148 @@ pub struct RecordResult {
 
 /// Record-time expectation for one captured step.  These are assertions made
 /// against the live UITree; they are not stored in the manifest.
+#[derive(Debug, Clone, Default)]
 struct Expect {
     /// Exact canonical lines (`id|type|text`) that must be present.
-    lines: &'static [&'static str],
+    lines: Vec<String>,
     /// The typed root's `pagePath` must equal this value.
-    page_path: Option<&'static str>,
+    page_path: Option<String>,
     /// The canonical text must differ from the previous capture.
     changed: bool,
 }
 
-const fn expect(lines: &'static [&'static str], page_path: Option<&'static str>) -> Expect {
-    Expect {
-        lines,
-        page_path,
-        changed: false,
+impl Expect {
+    fn new(lines: &[&str], page_path: Option<&str>) -> Expect {
+        Expect {
+            lines: lines.iter().map(|line| (*line).to_string()).collect(),
+            page_path: page_path.map(str::to_string),
+            changed: false,
+        }
     }
 }
 
-const HOME_INITIAL: Expect = expect(
-    &[
-        "p6_home_title|Text|P6 COMPLEX HOME",
-        "p6_home_count|Text|P6-COUNT: 0",
-        "p6_item_0|Button|OPEN alpha",
-    ],
-    Some("pages/Index"),
-);
-const DETAIL: Expect = expect(
-    &[
-        "p6_detail_title|Text|P6 DETAIL",
-        "p6_detail_item|Text|P6-DETAIL-ITEM: alpha",
-        "p6_detail_field|Text|P6-DETAIL-FIELD: region=east",
-    ],
-    Some("pages/Detail"),
-);
-/// Back from Detail: the app returns to Index and the counter is untouched
-/// (this chain never taps `p6_home_tap`).
-const HOME_BACK: Expect = expect(
-    &[
-        "p6_home_title|Text|P6 COMPLEX HOME",
-        "p6_home_count|Text|P6-COUNT: 0",
-        "p6_home_settings|Button|SETTINGS",
-    ],
-    Some("pages/Index"),
-);
-const SETTINGS: Expect = expect(
-    &[
-        "p6_settings_title|Text|P6 SETTINGS",
-        "p6_settings_state|Text|P6-SETTINGS-STATE: off",
-    ],
-    Some("pages/Settings"),
-);
-const SETTINGS_TOGGLE: Expect = expect(
-    &["p6_settings_state|Text|P6-SETTINGS-STATE: on"],
-    Some("pages/Settings"),
-);
-const SETTINGS_SCROLLED: Expect = Expect {
-    lines: &[
-        "p6_settings_state|Text|P6-SETTINGS-STATE: on",
-        "p6_settings_tail|Text|P6-SETTINGS-TAIL",
-    ],
-    page_path: Some("pages/Settings"),
-    changed: true,
-};
-const NO_EXPECT: Expect = expect(&[], None);
-
+#[derive(Debug, Clone)]
 enum PlanStep {
-    Capture {
-        id: &'static str,
-        expect: &'static Expect,
-    },
-    Click(&'static str),
+    Capture { id: String, expect: Expect },
+    Click(String),
     /// A named key event (only `Back` today), sent with `uitest uiInput keyEvent`.
-    Key(&'static str),
+    Key(String),
     /// A vertical swipe inside a node, from 95% to 5% of its height.
     Swipe {
-        id: &'static str,
+        id: String,
         /// uitest uiInput swipe's velocity (200..=40000).
         velocity: u64,
     },
 }
 
-fn plan_for(steps: RecordSteps) -> &'static [PlanStep] {
-    const CHAIN: &[PlanStep] = &[
+impl PlanStep {
+    fn capture(id: &str) -> PlanStep {
         PlanStep::Capture {
-            id: "01-home-initial",
-            expect: &HOME_INITIAL,
-        },
-        PlanStep::Click("p6_item_0"),
+            id: id.to_string(),
+            expect: Expect::default(),
+        }
+    }
+
+    fn capture_with(id: &str, expect: Expect) -> PlanStep {
         PlanStep::Capture {
-            id: "02-detail",
-            expect: &DETAIL,
-        },
-        PlanStep::Key("Back"),
-        PlanStep::Capture {
-            id: "03-home-back",
-            expect: &HOME_BACK,
-        },
-        PlanStep::Click("p6_home_settings"),
-        PlanStep::Capture {
-            id: "04-settings",
-            expect: &SETTINGS,
-        },
-        PlanStep::Click("p6_settings_toggle"),
-        PlanStep::Capture {
-            id: "05-settings-toggle",
-            expect: &SETTINGS_TOGGLE,
-        },
-        PlanStep::Swipe {
-            id: "p6_settings_rows",
-            velocity: 20_000,
-        },
-        PlanStep::Capture {
-            id: "06-settings-scrolled",
-            expect: &SETTINGS_SCROLLED,
-        },
-    ];
-    const SHORT: &[PlanStep] = &[
-        PlanStep::Capture {
-            id: "01-home-initial",
-            expect: &HOME_INITIAL,
-        },
-        PlanStep::Click("p6_home_tap"),
-        PlanStep::Capture {
-            id: "02-home-tap",
-            expect: &NO_EXPECT,
-        },
-    ];
-    const NONE: &[PlanStep] = &[PlanStep::Capture {
-        id: "01-initial",
-        expect: &NO_EXPECT,
-    }];
+            id: id.to_string(),
+            expect,
+        }
+    }
+}
+
+/// The resolved step script: what to run plus the identity stored in the
+/// manifest (`recordScript.path/sha256`).
+#[derive(Debug)]
+struct Script {
+    plan: Vec<PlanStep>,
+    path: String,
+    sha256: String,
+}
+
+fn home_initial() -> Expect {
+    Expect::new(
+        &[
+            "p6_home_title|Text|P6 COMPLEX HOME",
+            "p6_home_count|Text|P6-COUNT: 0",
+            "p6_item_0|Button|OPEN alpha",
+        ],
+        Some("pages/Index"),
+    )
+}
+
+/// Back from Detail: the app returns to Index and the counter is untouched
+/// (this chain never taps `p6_home_tap`).
+fn home_back() -> Expect {
+    Expect::new(
+        &[
+            "p6_home_title|Text|P6 COMPLEX HOME",
+            "p6_home_count|Text|P6-COUNT: 0",
+            "p6_home_settings|Button|SETTINGS",
+        ],
+        Some("pages/Index"),
+    )
+}
+
+fn builtin_plan(steps: RecordSteps) -> Vec<PlanStep> {
     match steps {
-        RecordSteps::Default => CHAIN,
-        RecordSteps::Short => SHORT,
-        RecordSteps::None => NONE,
+        RecordSteps::Default => vec![
+            PlanStep::capture_with("01-home-initial", home_initial()),
+            PlanStep::Click("p6_item_0".into()),
+            PlanStep::capture_with(
+                "02-detail",
+                Expect::new(
+                    &[
+                        "p6_detail_title|Text|P6 DETAIL",
+                        "p6_detail_item|Text|P6-DETAIL-ITEM: alpha",
+                        "p6_detail_field|Text|P6-DETAIL-FIELD: region=east",
+                    ],
+                    Some("pages/Detail"),
+                ),
+            ),
+            PlanStep::Key("Back".into()),
+            PlanStep::capture_with("03-home-back", home_back()),
+            PlanStep::Click("p6_home_settings".into()),
+            PlanStep::capture_with(
+                "04-settings",
+                Expect::new(
+                    &[
+                        "p6_settings_title|Text|P6 SETTINGS",
+                        "p6_settings_state|Text|P6-SETTINGS-STATE: off",
+                    ],
+                    Some("pages/Settings"),
+                ),
+            ),
+            PlanStep::Click("p6_settings_toggle".into()),
+            PlanStep::capture_with(
+                "05-settings-toggle",
+                Expect::new(
+                    &["p6_settings_state|Text|P6-SETTINGS-STATE: on"],
+                    Some("pages/Settings"),
+                ),
+            ),
+            PlanStep::Swipe {
+                id: "p6_settings_rows".into(),
+                velocity: 20_000,
+            },
+            PlanStep::capture_with(
+                "06-settings-scrolled",
+                Expect {
+                    lines: vec![
+                        "p6_settings_state|Text|P6-SETTINGS-STATE: on".into(),
+                        "p6_settings_tail|Text|P6-SETTINGS-TAIL".into(),
+                    ],
+                    page_path: Some("pages/Settings".into()),
+                    changed: true,
+                },
+            ),
+        ],
+        RecordSteps::Short => vec![
+            PlanStep::capture_with("01-home-initial", home_initial()),
+            PlanStep::Click("p6_home_tap".into()),
+            PlanStep::capture("02-home-tap"),
+        ],
+        RecordSteps::None => vec![PlanStep::capture("01-initial")],
     }
 }
 
@@ -243,6 +286,408 @@ fn script_for(steps: RecordSteps) -> (&'static str, &'static str) {
     }
 }
 
+fn builtin_script(steps: RecordSteps) -> Script {
+    let (id, body) = script_for(steps);
+    Script {
+        plan: builtin_plan(steps),
+        path: id.to_string(),
+        sha256: sha256_hex(body.as_bytes()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// step-script file parsing (untrusted input)
+
+fn steps_invalid(line: Option<usize>, detail: impl Into<String>) -> O5Error {
+    let detail = detail.into();
+    match line {
+        Some(number) => invalid(RECORD_STEPS_INVALID, format!("line {number}: {detail}")),
+        None => invalid(RECORD_STEPS_INVALID, detail),
+    }
+}
+
+fn valid_step_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= STEP_TOKEN_MAX
+        && value
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+fn valid_page_path(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= PAGE_PATH_MAX
+        && !value.starts_with('/')
+        && !value.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-'))
+}
+
+fn valid_canon_line(value: &str) -> bool {
+    if value.is_empty() || value.len() > CANON_LINE_MAX {
+        return false;
+    }
+    if value
+        .chars()
+        .any(|c| (c as u32) < 0x20 || (c as u32) == 0x7f)
+    {
+        return false;
+    }
+    let mut fields = value.splitn(3, '|');
+    let (Some(id), Some(kind), Some(_text)) = (fields.next(), fields.next(), fields.next()) else {
+        return false;
+    };
+    if !valid_step_token(id) || id.len() > STEP_TOKEN_MAX {
+        return false;
+    }
+    !kind.is_empty()
+        && kind.len() <= 32
+        && kind
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Split `s` at the first whitespace run: `(first, rest-without-leading-ws)`.
+fn split_first(s: &str) -> Option<(&str, &str)> {
+    let at = s.find(char::is_whitespace)?;
+    let (first, rest) = s.split_at(at);
+    Some((first, rest.trim_start()))
+}
+
+/// Parse the text step format.  Actions and assertions are validated against
+/// the documented whitelists; every failure is `record-steps-invalid` naming
+/// the 1-based line.  Assertions may appear before or after their capture.
+fn parse_steps_text(text: &str) -> Result<Vec<PlanStep>, O5Error> {
+    enum Raw {
+        Capture(String),
+        Click(String),
+        Key(String),
+        Swipe(String, u64),
+    }
+    let mut actions: Vec<(usize, Raw)> = Vec::new();
+    let mut expects: Vec<(usize, String, String)> = Vec::new();
+    let mut pages: Vec<(usize, String, String)> = Vec::new();
+    // `lines()` ignores a trailing newline, so a file with exactly
+    // STEPS_MAX_LINES lines is accepted.
+    if text.lines().count() > STEPS_MAX_LINES {
+        return Err(steps_invalid(None, format!("more than {STEPS_MAX_LINES} lines")));
+    }
+    for (index, raw_line) in text.split('\n').enumerate() {
+        let number = index + 1;
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line
+            .chars()
+            .any(|c| ((c as u32) < 0x20 && c != '\t') || (c as u32) == 0x7f)
+        {
+            return Err(steps_invalid(Some(number), "control character"));
+        }
+        let (verb, rest) = match split_first(line) {
+            Some(parts) => parts,
+            None => return Err(steps_invalid(Some(number), "missing action argument")),
+        };
+        match verb {
+            "capture" => {
+                if !valid_step_token(rest) || rest.contains(char::is_whitespace) {
+                    return Err(steps_invalid(Some(number), "capture needs one valid step id"));
+                }
+                actions.push((number, Raw::Capture(rest.to_string())));
+            }
+            "click" => {
+                if !valid_step_token(rest) || rest.contains(char::is_whitespace) {
+                    return Err(steps_invalid(Some(number), "click needs one valid node id"));
+                }
+                actions.push((number, Raw::Click(rest.to_string())));
+            }
+            "key" => {
+                if !valid_step_token(rest) || rest.contains(char::is_whitespace) {
+                    return Err(steps_invalid(Some(number), "key needs one valid key name"));
+                }
+                actions.push((number, Raw::Key(rest.to_string())));
+            }
+            "swipe" => {
+                let (id, tail) = split_first(rest)
+                    .ok_or_else(|| steps_invalid(Some(number), "swipe needs <node-id> <velocity>"))?;
+                if !valid_step_token(id) || tail.contains(char::is_whitespace) {
+                    return Err(steps_invalid(
+                        Some(number),
+                        "swipe needs <node-id> <velocity>",
+                    ));
+                }
+                let velocity = tail.parse::<u64>().map_err(|_| {
+                    steps_invalid(Some(number), "swipe velocity is not a number")
+                })?;
+                if !(VELOCITY_MIN..=VELOCITY_MAX).contains(&velocity) {
+                    return Err(steps_invalid(
+                        Some(number),
+                        format!("swipe velocity {velocity} is outside {VELOCITY_MIN}..={VELOCITY_MAX}"),
+                    ));
+                }
+                actions.push((number, Raw::Swipe(id.to_string(), velocity)));
+            }
+            "expect" => {
+                let (id, canon) = split_first(rest).ok_or_else(|| {
+                    steps_invalid(Some(number), "expect needs <step-id> <canonical line>")
+                })?;
+                if !valid_step_token(id) {
+                    return Err(steps_invalid(Some(number), "expect has an invalid step id"));
+                }
+                if !valid_canon_line(canon) {
+                    return Err(steps_invalid(
+                        Some(number),
+                        "expect canonical line must be <id>|<type>|<text> within the limits",
+                    ));
+                }
+                expects.push((number, id.to_string(), canon.to_string()));
+            }
+            "page" => {
+                let (id, path) = split_first(rest)
+                    .ok_or_else(|| steps_invalid(Some(number), "page needs <step-id> <pagePath>"))?;
+                if !valid_step_token(id) {
+                    return Err(steps_invalid(Some(number), "page has an invalid step id"));
+                }
+                if !valid_page_path(path) || path.contains(char::is_whitespace) {
+                    return Err(steps_invalid(Some(number), "page has an invalid pagePath"));
+                }
+                pages.push((number, id.to_string(), path.to_string()));
+            }
+            other => {
+                return Err(steps_invalid(
+                    Some(number),
+                    format!("unknown action '{other}' (capture|click|key|swipe|expect|page)"),
+                ))
+            }
+        }
+    }
+    if actions.is_empty() {
+        return Err(steps_invalid(None, "script has no steps"));
+    }
+    if actions.len() > STEPS_MAX_ACTIONS {
+        return Err(steps_invalid(
+            None,
+            format!("{} steps exceeds the {STEPS_MAX_ACTIONS}-step limit", actions.len()),
+        ));
+    }
+    let mut captured: Vec<String> = Vec::new();
+    for (_, raw) in &actions {
+        if let Raw::Capture(id) = raw {
+            if captured.contains(id) {
+                return Err(steps_invalid(None, format!("duplicate step id '{id}'")));
+            }
+            captured.push(id.clone());
+        }
+    }
+    let mut attached: BTreeMap<String, Expect> = BTreeMap::new();
+    for (number, id, line) in expects {
+        if !captured.contains(&id) {
+            return Err(steps_invalid(
+                Some(number),
+                format!("expect names unknown step '{id}'"),
+            ));
+        }
+        attached.entry(id).or_default().lines.push(line);
+    }
+    for (number, id, path) in pages {
+        if !captured.contains(&id) {
+            return Err(steps_invalid(
+                Some(number),
+                format!("page names unknown step '{id}'"),
+            ));
+        }
+        let entry = attached.entry(id).or_default();
+        if entry.page_path.replace(path).is_some() {
+            return Err(steps_invalid(
+                Some(number),
+                "page is given twice for the same step",
+            ));
+        }
+    }
+    let mut plan = Vec::with_capacity(actions.len());
+    for (_, raw) in actions {
+        match raw {
+            Raw::Capture(id) => {
+                let expect = attached.remove(&id).unwrap_or_default();
+                plan.push(PlanStep::Capture { id, expect });
+            }
+            Raw::Click(id) => plan.push(PlanStep::Click(id)),
+            Raw::Key(key) => plan.push(PlanStep::Key(key)),
+            Raw::Swipe(id, velocity) => plan.push(PlanStep::Swipe { id, velocity }),
+        }
+    }
+    Ok(plan)
+}
+
+/// Resolve a step-script file: size/line limits, then realpath containment
+/// under the app tree (`tools/apps/`).  The parser only reads this one file;
+/// it never follows a path named inside it and has no include mechanism.
+fn load_steps_file(
+    file: &Path,
+    apps_root: &Path,
+    repo_root: Option<&Path>,
+) -> Result<Script, O5Error> {
+    let meta = fs::symlink_metadata(file).map_err(|err| {
+        steps_invalid(None, format!("{}: {err}", file.display()))
+    })?;
+    if !meta.is_file() {
+        return Err(steps_invalid(
+            None,
+            format!("{} is not a regular file", file.display()),
+        ));
+    }
+    if meta.len() > STEPS_MAX_BYTES {
+        return Err(steps_invalid(
+            None,
+            format!("{} is {} bytes (limit {STEPS_MAX_BYTES})", file.display(), meta.len()),
+        ));
+    }
+    let real = fs::canonicalize(file)
+        .map_err(|err| steps_invalid(None, format!("{}: {err}", file.display())))?;
+    if !real.starts_with(apps_root) {
+        return Err(steps_invalid(
+            None,
+            format!("{} resolves outside tools/apps", file.display()),
+        ));
+    }
+    let bytes = fs::read(&real)
+        .map_err(|err| steps_invalid(None, format!("{}: {err}", real.display())))?;
+    if bytes.len() as u64 > STEPS_MAX_BYTES {
+        return Err(steps_invalid(
+            None,
+            format!("{} grew past {STEPS_MAX_BYTES} bytes", real.display()),
+        ));
+    }
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| steps_invalid(None, "script is not UTF-8"))?;
+    let plan = parse_steps_text(text)?;
+    let identity = repo_root
+        .and_then(|root| real.strip_prefix(root).ok())
+        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+        .or_else(|| {
+            real.strip_prefix(apps_root)
+                .ok()
+                .map(|rel| format!("tools/apps/{}", rel.to_string_lossy().replace('\\', "/")))
+        })
+        .unwrap_or_else(|| {
+            file.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "o5-steps.txt".to_string())
+        });
+    Ok(Script {
+        plan,
+        path: identity,
+        sha256: sha256_hex(&bytes),
+    })
+}
+
+/// The structural app-selection predicate: `entry_hap`'s realpath must be
+/// inside `apps_root`.  A symlink that resolves outside is refused; a path
+/// that cannot be resolved is refused rather than guessed.
+fn resolve_inside_apps(apps_root: &Path, entry_hap: &Path) -> Result<PathBuf, O5Error> {
+    let real = fs::canonicalize(entry_hap).map_err(|err| {
+        invalid(
+            RECORD_APP_NOT_ALLOWED,
+            format!("entry HAP {} cannot be resolved: {err}", entry_hap.display()),
+        )
+    })?;
+    if !real.starts_with(apps_root) {
+        return Err(invalid(
+            RECORD_APP_NOT_ALLOWED,
+            format!("entry HAP {} is outside tools/apps", entry_hap.display()),
+        ));
+    }
+    Ok(real)
+}
+
+/// Structural app selection: the entry HAP's realpath must live under the
+/// repository `tools/apps/`, and its metadata must name the requested bundle.
+fn check_app_allowed(
+    entry_hap: &Path,
+    bundle: &str,
+) -> Result<(PathBuf, Option<PathBuf>), O5Error> {
+    let repo_root = hapsim_dscore::dev_repo_root();
+    let apps = repo_root
+        .as_ref()
+        .map(|root| root.join("tools").join("apps"))
+        .and_then(|apps| fs::canonicalize(&apps).ok())
+        .ok_or_else(|| {
+            invalid(
+                RECORD_APP_NOT_ALLOWED,
+                "cannot locate the repository tools/apps directory",
+            )
+        })?;
+    let real = resolve_inside_apps(&apps, entry_hap)?;
+    let preflight =
+        hapsim_hap::preflight_with(&real, hapsim_hap::PreflightMode::EmulatorPackage).map_err(
+            |err| {
+                invalid(
+                    RECORD_APP_NOT_ALLOWED,
+                    format!("entry HAP metadata is not acceptable: {err}"),
+                )
+            },
+        )?;
+    if preflight.bundle_name != bundle {
+        return Err(invalid(
+            RECORD_APP_NOT_ALLOWED,
+            format!(
+                "bundle '{bundle}' does not match the entry HAP app.bundleName '{}'",
+                preflight.bundle_name
+            ),
+        ));
+    }
+    let repo_root = repo_root.and_then(|root| fs::canonicalize(root).ok());
+    Ok((apps, repo_root))
+}
+
+/// Pick the plan: an explicit file, the complex built-ins, or (for any other
+/// app) the `o5-steps.txt` next to the entry HAP.  Nothing is ever fabricated.
+fn resolve_script(
+    request: &RecordRequest,
+    apps_root: &Path,
+    repo_root: Option<&Path>,
+) -> Result<Script, O5Error> {
+    if let Some(file) = &request.steps_file {
+        if request.steps.is_some() {
+            return Err(invalid(
+                "config",
+                "--steps-file and --steps are mutually exclusive",
+            ));
+        }
+        return load_steps_file(file, apps_root, repo_root);
+    }
+    if request.bundle == COMPLEX_BUNDLE {
+        return Ok(builtin_script(request.steps.unwrap_or(RecordSteps::Default)));
+    }
+    if request.steps.is_some() {
+        return Err(invalid(
+            "config",
+            format!(
+                "--steps built-ins belong to {COMPLEX_BUNDLE}; pass --steps-file or an o5-steps.txt"
+            ),
+        ));
+    }
+    let entry = &request.packages[request.entry];
+    let dir = entry.hap.parent().unwrap_or_else(|| Path::new("."));
+    let candidate = dir.join("o5-steps.txt");
+    if !candidate.exists() {
+        return Err(invalid(
+            "config",
+            format!(
+                "no step script for '{}': pass --steps-file FILE or add {}",
+                request.bundle,
+                candidate.display()
+            ),
+        ));
+    }
+    load_steps_file(&candidate, apps_root, repo_root)
+}
+
 struct Session {
     hdc: PathBuf,
     device: String,
@@ -250,6 +695,9 @@ struct Session {
     events: Vec<String>,
     work: PathBuf,
     out: PathBuf,
+    /// Whole-run cap (unattended only); checked at phase/step boundaries.
+    deadline: Option<Instant>,
+    max_runtime_ms: Option<u64>,
 }
 
 struct Captured {
@@ -265,7 +713,16 @@ struct Captured {
 
 pub fn record(request: &RecordRequest) -> RecordResult {
     let start = Instant::now();
-    match record_inner(request, start) {
+    if request.unattended {
+        record_unattended(request, start)
+    } else {
+        record_manual(request, start)
+    }
+}
+
+fn record_manual(request: &RecordRequest, start: Instant) -> RecordResult {
+    let mut progress = RecordProgress::default();
+    match record_inner(request, start, &mut progress) {
         Ok((steps, manifest_sha, document)) => {
             eprintln!(
                 "HAPSIM-RECORD-DONE steps={steps} frames={steps} out={} manifest_sha256={manifest_sha}",
@@ -273,33 +730,557 @@ pub fn record(request: &RecordRequest) -> RecordResult {
             );
             RecordResult { document, exit: 0 }
         }
-        Err(error) => {
+        Err(error) => record_failure(request, &error),
+    }
+}
+
+/// The failure event plus the one stdout document every failed record emits.
+fn record_failure(request: &RecordRequest, error: &O5Error) -> RecordResult {
+    eprintln!(
+        "HAPSIM-RECORD-FAIL reason={} detail={}",
+        error.reason,
+        hapsim_o5::sanitize_event_value(&error.detail)
+    );
+    let mut root = BTreeMap::new();
+    root.insert("schemaVersion".to_string(), Json::Num(1.0));
+    root.insert("kind".to_string(), Json::Str("hapsim-o5-record".to_string()));
+    root.insert("bundle".to_string(), Json::Str(request.bundle.clone()));
+    root.insert(
+        "out".to_string(),
+        Json::Str(request.out.display().to_string()),
+    );
+    root.insert("exitCode".to_string(), Json::Num(error.exit as f64));
+    root.insert(
+        "failureReason".to_string(),
+        Json::Str(error.reason.to_string()),
+    );
+    root.insert(
+        "failureDetail".to_string(),
+        Json::Str(error.detail.clone()),
+    );
+    RecordResult {
+        document: Json::Obj(root),
+        exit: error.exit,
+    }
+}
+
+/// Unattended ends either with a typed error or with an explicit environment
+/// skip (`HAPSIM-O5-SKIPPED`), which has its own exit-0 opt-in.
+enum UnattendedEnd {
+    Error(O5Error),
+    Skipped(&'static str),
+}
+
+fn allow_emu_skip() -> bool {
+    std::env::var("HAPSIM_ALLOW_EMU_SKIP").as_deref() == Ok("1")
+}
+
+/// A skip is a single stderr line and no OK/DONE event; the exit is 2 unless
+/// the shared `HAPSIM_ALLOW_EMU_SKIP=1` soft-gate switch is set.
+fn record_skipped(request: &RecordRequest, reason: &'static str) -> RecordResult {
+    eprintln!("HAPSIM-O5-SKIPPED reason={reason}");
+    let exit = if allow_emu_skip() { 0 } else { 2 };
+    let mut root = BTreeMap::new();
+    root.insert("schemaVersion".to_string(), Json::Num(1.0));
+    root.insert("kind".to_string(), Json::Str("hapsim-o5-record".to_string()));
+    root.insert("bundle".to_string(), Json::Str(request.bundle.clone()));
+    root.insert(
+        "out".to_string(),
+        Json::Str(request.out.display().to_string()),
+    );
+    root.insert("exitCode".to_string(), Json::Num(exit as f64));
+    root.insert("skipped".to_string(), Json::Bool(true));
+    root.insert("skipReason".to_string(), Json::Str(reason.to_string()));
+    RecordResult {
+        document: Json::Obj(root),
+        exit,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// unattended orchestration (P7-B ③)
+
+fn command_timeout(request: &RecordRequest) -> Duration {
+    Duration::from_millis(request.timeout_ms.unwrap_or(120_000).max(1))
+}
+
+fn start_script_path(request: &RecordRequest) -> Option<PathBuf> {
+    if let Some(path) = &request.emulator_start {
+        return Some(path.clone());
+    }
+    hapsim_dscore::dev_repo_root()
+        .map(|root| root.join("tools").join("emulator").join("start.sh"))
+}
+
+fn stop_script_path(request: &RecordRequest) -> Option<PathBuf> {
+    start_script_path(request).map(|start| start.with_file_name("stop.sh"))
+}
+
+fn executable(path: &Path) -> bool {
+    match fs::metadata(path) {
+        Ok(meta) => meta.is_file() && meta.permissions().mode() & 0o111 != 0,
+        Err(_) => false,
+    }
+}
+
+fn env_nonempty(name: &str) -> Option<OsString> {
+    match std::env::var_os(name) {
+        Some(value) if !value.is_empty() => Some(value),
+        _ => None,
+    }
+}
+
+fn o4_path(name: &str, default: PathBuf) -> PathBuf {
+    env_nonempty(name).map(PathBuf::from).unwrap_or(default)
+}
+
+fn o4_clt_root() -> PathBuf {
+    o4_path("O4_CLT_ROOT", PathBuf::from("/opt/command-line-tools"))
+}
+
+fn o4_instance_root() -> PathBuf {
+    let default = match std::env::var_os("HOME") {
+        Some(home) if !home.is_empty() => PathBuf::from(home)
+            .join(".Huawei")
+            .join("Emulator")
+            .join("deployed"),
+        _ => PathBuf::from(".Huawei/Emulator/deployed"),
+    };
+    o4_path("O4_DEPLOYED_ROOT", default)
+}
+
+fn o4_instance() -> String {
+    std::env::var("O4_INSTANCE")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "phone7".to_string())
+}
+
+/// Probe the unattended prerequisites in a fixed order.  Each answer is one
+/// of the documented `HAPSIM-O5-SKIPPED` reasons; `None` means "start it".
+fn probe_environment(
+    hdc: &Path,
+    start: &Path,
+    stop: &Path,
+) -> Option<&'static str> {
+    if env_nonempty("DISPLAY").is_none() && env_nonempty("WAYLAND_DISPLAY").is_none() {
+        return Some(O5_SKIP_MISSING_DISPLAY);
+    }
+    if fs::File::open("/dev/kvm").is_err() {
+        return Some(O5_SKIP_MISSING_KVM);
+    }
+    if !executable(start) || !executable(stop) {
+        return Some(O5_SKIP_MISSING_EMULATOR);
+    }
+    let emulator = o4_path(
+        "O4_EMULATOR",
+        o4_clt_root().join("bin").join("Emulator"),
+    );
+    if !executable(&emulator) || !executable(hdc) {
+        return Some(O5_SKIP_MISSING_TOOLS);
+    }
+    let instance = o4_instance_root().join(o4_instance());
+    if !instance.is_dir() {
+        return Some(O5_SKIP_MISSING_INSTANCE);
+    }
+    None
+}
+
+/// Tracks an emulator this run started.  Drop retries the stop on any early
+/// return; SIGKILL/power loss is deliberately out of scope (documented).
+struct EmulatorGuard {
+    stop: Option<PathBuf>,
+    timeout: Duration,
+}
+
+impl EmulatorGuard {
+    fn armed(stop: PathBuf, timeout: Duration) -> EmulatorGuard {
+        EmulatorGuard {
+            stop: Some(stop),
+            timeout,
+        }
+    }
+
+    fn disarmed() -> EmulatorGuard {
+        EmulatorGuard {
+            stop: None,
+            timeout: Duration::from_secs(1),
+        }
+    }
+
+    /// Stop now (once).  A failure is a warning event, never a recording
+    /// outcome change.
+    fn stop_now(&mut self) {
+        let Some(stop) = self.stop.take() else {
+            return;
+        };
+        let out = run_command(&stop, &[], self.timeout);
+        if out.spawn_error.is_none() && !out.timed_out && out.ok {
+            eprintln!("HAPSIM-O5-EMULATOR-STOP ok");
+        } else {
             eprintln!(
-                "HAPSIM-RECORD-FAIL reason={} detail={}",
-                error.reason,
-                hapsim_o5::sanitize_event_value(&error.detail)
+                "HAPSIM-RECORD-WARN reason=emulator-stop-failed detail={}",
+                hapsim_o5::sanitize_event_value(&format!(
+                    "stop.sh rc={}{}",
+                    out.exit_label(),
+                    if out.timed_out { " (timeout)" } else { "" }
+                ))
             );
-            let mut root = BTreeMap::new();
-            root.insert("schemaVersion".to_string(), Json::Num(1.0));
-            root.insert("kind".to_string(), Json::Str("hapsim-o5-record".to_string()));
-            root.insert("bundle".to_string(), Json::Str(request.bundle.clone()));
-            root.insert(
-                "out".to_string(),
-                Json::Str(request.out.display().to_string()),
-            );
-            root.insert("exitCode".to_string(), Json::Num(error.exit as f64));
-            root.insert(
-                "failureReason".to_string(),
-                Json::Str(error.reason.to_string()),
-            );
-            root.insert(
-                "failureDetail".to_string(),
-                Json::Str(error.detail.clone()),
-            );
-            RecordResult {
-                document: Json::Obj(root),
-                exit: error.exit,
+        }
+    }
+}
+
+impl Drop for EmulatorGuard {
+    fn drop(&mut self) {
+        self.stop_now();
+    }
+}
+
+fn ready_ms() -> Option<u64> {
+    std::env::var("HAPSIM_EMU_READY_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+}
+
+/// Start the emulator through `tools/emulator/start.sh`.  Exit 0 arms the
+/// stop; exit 4 (already running) is accepted but never takes over the stop.
+fn start_emulator(
+    request: &RecordRequest,
+    hdc: &Path,
+    start: &Path,
+    stop: &Path,
+    timeout: Duration,
+) -> Result<(String, EmulatorGuard), UnattendedEnd> {
+    let mut args: Vec<String> = Vec::new();
+    let boot_ms = ready_ms();
+    if let Some(ms) = boot_ms {
+        args.push("--boot-timeout".to_string());
+        args.push((ms.div_ceil(1000)).max(1).to_string());
+    }
+    if let Some(ms) = request.max_runtime_ms {
+        // A hard ceiling on the emulator process, with a minute of slack so
+        // the recorder's own cap fires first in the normal case.
+        args.push("--max-runtime".to_string());
+        args.push((ms / 1000 + 60).max(1).to_string());
+    }
+    let start_timeout = Duration::from_millis(boot_ms.unwrap_or(300_000) + 120_000);
+    let out = run_command(start, &args, start_timeout);
+    if let Some(err) = out.spawn_error {
+        return Err(UnattendedEnd::Error(O5Error::new(
+            EMULATOR_START_FAILED,
+            format!("cannot execute {}: {err}", start.display()),
+            2,
+        )));
+    }
+    if out.timed_out {
+        return Err(UnattendedEnd::Error(O5Error::new(
+            EMULATOR_START_FAILED,
+            "start.sh timed out",
+            2,
+        )));
+    }
+    let code = out.code;
+    match code {
+        Some(0) => {}
+        Some(4) => {
+            // Already running: proceed, but never stop someone else's device.
+            let device = wait_for_target(hdc, request, timeout, boot_ms.unwrap_or(15_000))
+                .map_err(UnattendedEnd::Error)?;
+            return Ok((device, EmulatorGuard::disarmed()));
+        }
+        other => {
+            return Err(UnattendedEnd::Error(O5Error::new(
+                EMULATOR_START_FAILED,
+                format!(
+                    "start.sh rc={}",
+                    other.map(|c| c.to_string()).unwrap_or_else(|| "?".into())
+                ),
+                2,
+            )))
+        }
+    }
+    // Arm the stop before waiting: if the target never appears, the guard's
+    // Drop still stops the emulator this run just started.
+    let guard = EmulatorGuard::armed(stop.to_path_buf(), timeout);
+    let device = wait_for_target(hdc, request, timeout, boot_ms.unwrap_or(15_000))
+        .map_err(UnattendedEnd::Error)?;
+    Ok((device, guard))
+}
+
+/// hdc resolution for unattended runs also honors the O4 environment the
+/// emulator scripts use (`O4_HDC`, then `$O4_CLT_ROOT/sdk/.../hdc`).
+fn resolve_unattended_hdc(
+    request: &RecordRequest,
+) -> Result<PathBuf, crate::emulator::Failure> {
+    if let Ok(hdc) = resolve_hdc(request.hdc.as_deref(), &request.emulator_dir) {
+        return Ok(hdc);
+    }
+    if request.hdc.is_some() {
+        // Re-run to surface the explicit-path error unchanged.
+        return resolve_hdc(request.hdc.as_deref(), &request.emulator_dir);
+    }
+    if let Some(value) = env_nonempty("O4_HDC") {
+        let path = PathBuf::from(value);
+        if executable(&path) {
+            return Ok(path);
+        }
+    }
+    let clt = o4_clt_root()
+        .join("sdk")
+        .join("default")
+        .join("openharmony")
+        .join("toolchains")
+        .join("hdc");
+    if executable(&clt) {
+        return Ok(clt);
+    }
+    resolve_hdc(None, &request.emulator_dir)
+}
+
+fn wait_for_target(
+    hdc: &Path,
+    request: &RecordRequest,
+    timeout: Duration,
+    wait_ms: u64,
+) -> Result<String, O5Error> {
+    let deadline = Instant::now() + Duration::from_millis(wait_ms.max(1));
+    loop {
+        match select_device(hdc, request.device_id.as_deref(), timeout) {
+            Ok(device) => return Ok(device),
+            Err(err) => {
+                if Instant::now() >= deadline {
+                    return Err(O5Error::new(
+                        EMULATOR_START_FAILED,
+                        format!("no usable hdc target after start.sh: {}", err.detail),
+                        2,
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(500));
             }
+        }
+    }
+}
+
+/// Reverse-order uninstall of exactly the packages this run installed, then
+/// one `bm dump -n <bundle>` absence probe.  Returns the evidence document
+/// even when something failed, so the caller can write it before failing.
+fn uninstall_and_probe(
+    request: &RecordRequest,
+    hdc: &Path,
+    device: &str,
+    installed: usize,
+    timeout: Duration,
+) -> (Json, Option<String>) {
+    let mut packages = Vec::new();
+    let mut detail: Option<String> = None;
+    for index in crate::emulator::rollback_order(installed) {
+        let package = &request.packages[index];
+        let status = uninstall(hdc, device, &request.bundle, package, timeout);
+        if status != StepStatus::Ok && detail.is_none() {
+            detail = Some(format!(
+                "bm uninstall module '{}' did not report success",
+                package.module
+            ));
+        }
+        let mut entry = BTreeMap::new();
+        entry.insert("module".to_string(), Json::Str(package.module.clone()));
+        entry.insert(
+            "uninstall".to_string(),
+            Json::Str(status.as_str().to_string()),
+        );
+        packages.push(Json::Obj(entry));
+    }
+    let probe = hdc_shell(
+        hdc,
+        device,
+        &format!("bm dump -n {}", request.bundle),
+        timeout,
+    );
+    let probe_summary = if probe.spawn_error.is_some() {
+        "spawn-error".to_string()
+    } else {
+        output_summary(&probe.text())
+    };
+    let present = probe.spawn_error.is_none() && probe.text().contains(&request.bundle);
+    let absent = probe.spawn_error.is_none() && !probe.timed_out && !present;
+    if probe.spawn_error.is_some() {
+        detail.get_or_insert_with(|| "cannot execute bm dump".to_string());
+    } else if probe.timed_out {
+        detail.get_or_insert_with(|| "bm dump timed out".to_string());
+    } else if present {
+        detail.get_or_insert_with(|| {
+            format!("bundle '{}' is still present after uninstall", request.bundle)
+        });
+    }
+    let ok = detail.is_none() && absent;
+    let mut root = BTreeMap::new();
+    root.insert("schemaVersion".to_string(), Json::Num(1.0));
+    root.insert(
+        "kind".to_string(),
+        Json::Str("hapsim-o5-uninstall".to_string()),
+    );
+    root.insert("bundle".to_string(), Json::Str(request.bundle.clone()));
+    root.insert("ok".to_string(), Json::Bool(ok));
+    root.insert("absent".to_string(), Json::Bool(absent));
+    root.insert("packages".to_string(), Json::Arr(packages));
+    root.insert(
+        "probeSummary".to_string(),
+        Json::Str(probe_summary),
+    );
+    (Json::Obj(root), if ok { None } else { detail })
+}
+
+/// A second replay after `uninstall.json` joins the evidence tree: it proves
+/// the unattended output still replays with its final SHA256SUMS.
+fn recheck_replay(request: &RecordRequest) -> Result<(), O5Error> {
+    let verify = std::env::temp_dir().join(format!(
+        "hapsim-o5-unattended-verify-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&verify);
+    let replay = hapsim_o5::replay::replay(&hapsim_o5::replay::ReplayRequest {
+        bundle: request.bundle.clone(),
+        manifest: request.out.join("manifest.json"),
+        out: Some(verify.clone()),
+        frame_format: hapsim_plan::FrameFormat::Png,
+        force: false,
+    });
+    let result = if replay.exit == 0 {
+        Ok(())
+    } else {
+        Err(O5Error::new(
+            RECORD_SELFCHECK_FAILED,
+            format!("post-uninstall replay failed (exit {})", replay.exit),
+            1,
+        ))
+    };
+    let _ = fs::remove_dir_all(&verify);
+    result
+}
+
+fn record_unattended(request: &RecordRequest, start: Instant) -> RecordResult {
+    match unattended_inner(request, start) {
+        Ok(result) => result,
+        Err(UnattendedEnd::Error(error)) => record_failure(request, &error),
+        Err(UnattendedEnd::Skipped(reason)) => record_skipped(request, reason),
+    }
+}
+
+fn unattended_inner(
+    request: &RecordRequest,
+    start: Instant,
+) -> Result<RecordResult, UnattendedEnd> {
+    let timeout = command_timeout(request);
+    let hdc = match resolve_unattended_hdc(request) {
+        Ok(hdc) => hdc,
+        Err(err) => {
+            // An explicit --hdc is a configuration mistake, not a skip.
+            if request.hdc.is_some() {
+                return Err(UnattendedEnd::Error(config_failure(err)));
+            }
+            return Err(UnattendedEnd::Skipped(O5_SKIP_MISSING_TOOLS));
+        }
+    };
+
+    let targets = run_command(
+        &hdc,
+        &["list".to_string(), "targets".to_string()],
+        timeout,
+    );
+    if let Some(err) = targets.spawn_error {
+        return Err(UnattendedEnd::Error(invalid(
+            "hdc-missing",
+            format!("cannot execute hdc: {err}"),
+        )));
+    }
+    let mut guard = EmulatorGuard::disarmed();
+    let target_list = parse_targets(&targets.text());
+    let device = match target_list.len() {
+        1 => target_list.into_iter().next().unwrap(),
+        0 => {
+            let Some(start_script) = start_script_path(request) else {
+                return Err(UnattendedEnd::Skipped(O5_SKIP_MISSING_EMULATOR));
+            };
+            let Some(stop_script) = stop_script_path(request) else {
+                return Err(UnattendedEnd::Skipped(O5_SKIP_MISSING_EMULATOR));
+            };
+            if let Some(reason) = probe_environment(&hdc, &start_script, &stop_script) {
+                return Err(UnattendedEnd::Skipped(reason));
+            }
+            let (device, started) =
+                start_emulator(request, &hdc, &start_script, &stop_script, timeout)?;
+            guard = started;
+            device
+        }
+        _ => match request.device_id.as_deref() {
+            Some(id) if target_list.iter().any(|t| t == id) => id.to_string(),
+            _ => {
+                return Err(UnattendedEnd::Error(invalid(
+                    "device-ambiguous",
+                    "hdc has multiple targets; pass --device-id",
+                )))
+            }
+        },
+    };
+
+    let mut progress = RecordProgress::default();
+    let recorded = record_inner(request, start, &mut progress);
+
+    // Cleanup runs for success and failure alike.  Only packages this run
+    // installed are touched; a pre-existing emulator is never stopped.
+    let mut uninstall_json = None;
+    let mut uninstall_failed = None;
+    if progress.installed > 0 {
+        let (json, failure) =
+            uninstall_and_probe(request, &hdc, &device, progress.installed, timeout);
+        eprintln!(
+            "HAPSIM-O5-UNINSTALL {} packages={} absent={}",
+            if failure.is_none() { "ok" } else { "failed" },
+            progress.installed,
+            json.get("absent").and_then(Json::as_bool).unwrap_or(false)
+        );
+        uninstall_json = Some(json);
+        uninstall_failed = failure;
+    }
+    guard.stop_now();
+
+    match recorded {
+        Ok((steps, manifest_sha, document)) => {
+            if let Some(failure) = uninstall_failed {
+                return Err(UnattendedEnd::Error(O5Error::new(
+                    UNINSTALL_FAILED,
+                    format!(
+                        "{failure}; recording exists at {} (recorded, cleanup failed)",
+                        request.out.display()
+                    ),
+                    1,
+                )));
+            }
+            // Evidence was recorded: persist the uninstall proof and refresh
+            // SHA256SUMS before the final replay.
+            if let Some(json) = uninstall_json {
+                let bytes = to_bytes(&json);
+                write_0600(&request.out.join("emulator/uninstall.json"), &bytes)
+                    .map_err(UnattendedEnd::Error)?;
+                let sums = sums_for_tree(&request.out).map_err(UnattendedEnd::Error)?;
+                rewrite_0600(&request.out.join("SHA256SUMS"), sums.as_bytes())
+                    .map_err(UnattendedEnd::Error)?;
+            }
+            recheck_replay(request).map_err(UnattendedEnd::Error)?;
+            eprintln!(
+                "HAPSIM-RECORD-DONE steps={steps} frames={steps} out={} manifest_sha256={manifest_sha}",
+                hapsim_o5::sanitize_event_value(&request.out.display().to_string())
+            );
+            Ok(RecordResult { document, exit: 0 })
+        }
+        Err(error) => {
+            if let Some(failure) = uninstall_failed {
+                eprintln!(
+                    "HAPSIM-RECORD-WARN reason=uninstall-failed detail={}",
+                    hapsim_o5::sanitize_event_value(&failure)
+                );
+            }
+            Err(UnattendedEnd::Error(error))
         }
     }
 }
@@ -328,18 +1309,17 @@ fn device_failure(failure: crate::emulator::Failure) -> O5Error {
 fn record_inner(
     request: &RecordRequest,
     start: Instant,
+    progress: &mut RecordProgress,
 ) -> Result<(usize, String, Json), O5Error> {
-    if request.bundle != ALLOWED_BUNDLE {
-        return Err(invalid(
-            RECORD_APP_NOT_ALLOWED,
-            format!(
-                "bundle '{}' is not in the O5 recording whitelist (only {ALLOWED_BUNDLE})",
-                request.bundle
-            ),
-        ));
-    }
-    let plan = plan_for(request.steps);
-    let (script_id, script_body) = script_for(request.steps);
+    // Structural app selection happens before anything is created: the entry
+    // HAP's realpath must be inside the repository tools/apps tree and its
+    // metadata must name the requested bundle.
+    let entry_hap = request.packages[request.entry].hap.clone();
+    let (apps_root, repo_root) = check_app_allowed(&entry_hap, &request.bundle)?;
+    let script = resolve_script(request, &apps_root, repo_root.as_deref())?;
+    let plan = script.plan;
+    let script_id = script.path;
+    let script_sha256 = script.sha256;
 
     // A new output directory, atomically created.  A partial run removes
     // exactly this directory; nothing else is ever deleted.
@@ -396,13 +1376,21 @@ fn record_inner(
 
     let work = make_work_dir()?;
     let mut session = Session {
-        hdc: resolve_hdc(request.hdc.as_deref(), &request.emulator_dir)
-            .map_err(config_failure)?,
+        hdc: if request.unattended {
+            resolve_unattended_hdc(request)
+        } else {
+            resolve_hdc(request.hdc.as_deref(), &request.emulator_dir)
+        }
+        .map_err(config_failure)?,
         device: String::new(),
         timeout: Duration::from_millis(request.timeout_ms.unwrap_or(120_000).max(1)),
         events: Vec::new(),
         work,
         out: request.out.clone(),
+        deadline: request
+            .max_runtime_ms
+            .map(|ms| start + Duration::from_millis(ms.max(1))),
+        max_runtime_ms: request.max_runtime_ms,
     };
     let device = select_device(&session.hdc, request.device_id.as_deref(), session.timeout)
         .map_err(config_failure)?;
@@ -422,9 +1410,10 @@ fn record_inner(
         ),
     );
 
-    for package in &request.packages {
+    for (index, package) in request.packages.iter().enumerate() {
+        check_runtime(&session)?;
         match install(&session.hdc, &session.device, &package.hap, session.timeout) {
-            InstallOutcome::Ok => {}
+            InstallOutcome::Ok => progress.installed = index + 1,
             InstallOutcome::Spawn => {
                 return Err(invalid("hdc-missing", "cannot execute hdc"));
             }
@@ -444,6 +1433,7 @@ fn record_inner(
             }
         }
     }
+    check_runtime(&session)?;
     launch(
         &session.hdc,
         &session.device,
@@ -474,15 +1464,16 @@ fn record_inner(
     let mut event_seq = 0u32;
 
     for plan_step in plan {
+        check_runtime(&session)?;
         match plan_step {
             PlanStep::Capture { id, expect } => {
                 step_seq += 1;
                 let captured =
-                    capture_step(&mut session, request, step_seq, id, &mut device_size)?;
+                    capture_step(&mut session, request, step_seq, &id, &mut device_size)?;
                 let previous_canon = last_captured.as_ref().map(|(_, sha)| sha.as_str());
                 check_expectations(
-                    id,
-                    expect,
+                    &id,
+                    &expect,
                     &captured.tree,
                     &captured.canon,
                     previous_canon,
@@ -500,7 +1491,7 @@ fn record_inner(
                 ));
                 step_timings.push(step_info(
                     step_seq,
-                    id,
+                    &id,
                     captured.capture_ms,
                     captured.tree_polls,
                     String::from_utf8_lossy(&captured.log_bytes).lines().count(),
@@ -514,7 +1505,8 @@ fn record_inner(
                 let (raw, tree, _canon, _polls) =
                     dump_stable_tree(&mut session, request)?;
                 let _ = raw;
-                let (x, y) = node_center(&tree, node_id, "click")?;
+                let (x, y) = node_center(&tree, &node_id, "click")?;
+                check_screen(device_size, x, y, &node_id)?;
                 let out = hdc_shell(
                     &session.hdc,
                     &session.device,
@@ -549,7 +1541,7 @@ fn record_inner(
                     &mut session,
                     format!(
                         "HAPSIM-RECORD-INPUT seq={event_seq} kind=click id={} x={x} y={y} duration_ms=0",
-                        hapsim_o5::sanitize_event_value(node_id)
+                        hapsim_o5::sanitize_event_value(&node_id)
                     ),
                 );
                 sleep_ms(input_settle_ms(request, CLICK_SETTLE_MS));
@@ -595,7 +1587,7 @@ fn record_inner(
                     &mut session,
                     format!(
                         "HAPSIM-RECORD-INPUT seq={event_seq} kind=key id={} duration_ms=0",
-                        hapsim_o5::sanitize_event_value(key)
+                        hapsim_o5::sanitize_event_value(&key)
                     ),
                 );
                 sleep_ms(input_settle_ms(request, CLICK_SETTLE_MS));
@@ -607,7 +1599,7 @@ fn record_inner(
                 let (raw, tree, _canon, _polls) =
                     dump_stable_tree(&mut session, request)?;
                 let _ = raw;
-                let (x0, y0, x1, y1) = node_bounds(&tree, id, "swipe")?;
+                let (x0, y0, x1, y1) = node_bounds(&tree, &id, "swipe")?;
                 // Vertical swipe inside the node, bottom-to-top: from 95% to
                 // 5% of its height, at the horizontal centre.  A high
                 // uitest velocity (20000) flings the list into its scroll
@@ -618,6 +1610,8 @@ fn record_inner(
                 let cx = (x0 + x1) / 2;
                 let from_y = y0 + (y1 - y0) * 19 / 20;
                 let to_y = y0 + (y1 - y0) / 20;
+                check_screen(device_size, cx, from_y, &id)?;
+                check_screen(device_size, cx, to_y, &id)?;
                 let out = hdc_shell(
                     &session.hdc,
                     &session.device,
@@ -643,7 +1637,7 @@ fn record_inner(
                     x2: Some(cx),
                     y2: Some(to_y),
                     duration_ms: 0,
-                    velocity: Some(*velocity),
+                    velocity: Some(velocity),
                     step_id: current_id,
                     canon_sha256: canon_sha,
                 });
@@ -655,7 +1649,7 @@ fn record_inner(
                     &mut session,
                     format!(
                         "HAPSIM-RECORD-INPUT seq={event_seq} kind=swipe id={} x={cx} y={from_y} x2={cx} y2={to_y} velocity={velocity}",
-                        hapsim_o5::sanitize_event_value(id)
+                        hapsim_o5::sanitize_event_value(&id)
                     ),
                 );
                 sleep_ms(input_settle_ms(request, SWIPE_SETTLE_MS));
@@ -689,8 +1683,8 @@ fn record_inner(
         hap_sha256: hap_sha256.clone(),
         hap_size: hap_bytes.len() as u64,
         environment,
-        record_script_path: script_id.into(),
-        record_script_sha256: sha256_hex(script_body.as_bytes()),
+        record_script_path: script_id,
+        record_script_sha256: script_sha256,
         device_size: [width as i64, height as i64],
         mask_rects,
         final_canon_sha256,
@@ -780,6 +1774,43 @@ fn event(session: &mut Session, line: String) {
     session.events.push(line);
 }
 
+/// Whole-run cap check at phase/step boundaries.  Per-device-command bounds
+/// stay on `session.timeout`; this is deliberately coarse-grained (an hdc
+/// call already in flight is bounded by its own timeout).
+fn check_runtime(session: &Session) -> Result<(), O5Error> {
+    if session.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        let ms = session.max_runtime_ms.unwrap_or(0);
+        return Err(O5Error::new(
+            RECORD_TIMEOUT,
+            format!("whole run exceeded --max-runtime {ms} ms"),
+            1,
+        ));
+    }
+    Ok(())
+}
+
+/// A step's resolved point must be on screen before it is sent.  Bounds are
+/// only known from the step's own UITree, so this check is at execution time
+/// and the action is never sent when it fails.
+fn check_screen(
+    size: Option<(u32, u32)>,
+    x: i64,
+    y: i64,
+    node: &str,
+) -> Result<(), O5Error> {
+    if let Some((width, height)) = size {
+        if x < 0 || y < 0 || x >= width as i64 || y >= height as i64 {
+            return Err(invalid(
+                RECORD_STEPS_INVALID,
+                format!(
+                    "node '{node}' maps to ({x},{y}) outside the {width}x{height} screen"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn sleep_ms(ms: u64) {
     let deadline = Instant::now() + Duration::from_millis(ms);
     while Instant::now() < deadline {
@@ -852,12 +1883,12 @@ fn check_expectations(
     previous_canon_sha: Option<&str>,
 ) -> Result<(), O5Error> {
     let mut problems = Vec::new();
-    for line in expect.lines {
-        if !canon.lines().any(|have| have == *line) {
+    for line in &expect.lines {
+        if !canon.lines().any(|have| have == line) {
             problems.push(format!("canonical line missing: {line}"));
         }
     }
-    if let Some(want) = expect.page_path {
+    if let Some(want) = &expect.page_path {
         match page_path(tree) {
             Some(have) if have == want => {}
             Some(have) => problems.push(format!("pagePath {have:?} != {want:?}")),
@@ -911,6 +1942,23 @@ impl Drop for OutCleanup {
             let _ = fs::remove_dir_all(&self.path);
         }
     }
+}
+
+/// Replace an existing file in place (unattended appends `uninstall.json`
+/// after recording, so SHA256SUMS is rewritten).  Same 0600/no-follow rules.
+fn rewrite_0600(path: &Path, bytes: &[u8]) -> Result<(), O5Error> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .create(false)
+        .mode(0o600)
+        .custom_flags(O_NOFOLLOW)
+        .open(path)
+        .map_err(|err| invalid("config", format!("{}: {err}", path.display())))?;
+    file.write_all(bytes)
+        .map_err(|err| invalid("config", format!("{}: {err}", path.display())))?;
+    let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+    Ok(())
 }
 
 fn write_0600(path: &Path, bytes: &[u8]) -> Result<(), O5Error> {
@@ -1662,5 +2710,195 @@ mod tests {
         ];
         let out = downscale(&px, 2, 2, 1, 1);
         assert_eq!(out, vec![1, 2, 3, 4]);
+    }
+
+    fn test_dir(tag: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "hapsim-o5-steps-{}-{tag}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn steps_parser_accepts_the_documented_sample() {
+        let plan = parse_steps_text(
+            "capture 01-home-initial\n\
+             click p6_item_0\n\
+             key Back\n\
+             swipe p6_settings_rows 20000\n\
+             expect 01-home-initial p6_home_count|Text|P6-COUNT: 0\n\
+             page 01-home-initial pages/Index\n",
+        )
+        .unwrap();
+        assert_eq!(plan.len(), 4);
+        match &plan[0] {
+            PlanStep::Capture { id, expect } => {
+                assert_eq!(id, "01-home-initial");
+                assert_eq!(expect.lines, ["p6_home_count|Text|P6-COUNT: 0"]);
+                assert_eq!(expect.page_path.as_deref(), Some("pages/Index"));
+            }
+            other => panic!("unexpected first step: {other:?}"),
+        }
+        match &plan[3] {
+            PlanStep::Swipe { id, velocity } => {
+                assert_eq!(id, "p6_settings_rows");
+                assert_eq!(*velocity, 20_000);
+            }
+            other => panic!("unexpected last step: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn steps_parser_rejects_an_unknown_action_with_its_line() {
+        let error = parse_steps_text("capture a\nbogus x\n").unwrap_err();
+        assert_eq!(error.reason, RECORD_STEPS_INVALID);
+        assert!(error.detail.contains("line 2"), "{}", error.detail);
+    }
+
+    #[test]
+    fn steps_parser_rejects_out_of_range_velocity_and_bad_canonical_lines() {
+        let error = parse_steps_text("capture a\nswipe n 199\n").unwrap_err();
+        assert_eq!(error.reason, RECORD_STEPS_INVALID);
+        assert!(error.detail.contains("line 2"));
+        let error = parse_steps_text("capture a\nexpect a not-a-canonical-line\n").unwrap_err();
+        assert_eq!(error.reason, RECORD_STEPS_INVALID);
+        assert!(error.detail.contains("line 2"));
+    }
+
+    #[test]
+    fn steps_parser_rejects_unknown_assertion_targets_and_duplicate_ids() {
+        let error = parse_steps_text("capture a\nexpect missing x|Text|y\n").unwrap_err();
+        assert_eq!(error.reason, RECORD_STEPS_INVALID);
+        assert!(error.detail.contains("unknown step"));
+        let error = parse_steps_text("capture a\ncapture a\n").unwrap_err();
+        assert_eq!(error.reason, RECORD_STEPS_INVALID);
+        assert!(error.detail.contains("duplicate step id"));
+    }
+
+    #[test]
+    fn steps_parser_rejects_too_many_lines() {
+        // Exactly STEPS_MAX_LINES is accepted (blank lines still count).
+        let at_limit = format!("{}capture a\n", "\n".repeat(STEPS_MAX_LINES - 1));
+        assert_eq!(parse_steps_text(&at_limit).unwrap().len(), 1);
+        let text = format!("{}capture a\n", "\n".repeat(STEPS_MAX_LINES));
+        let error = parse_steps_text(&text).unwrap_err();
+        assert_eq!(error.reason, RECORD_STEPS_INVALID);
+    }
+
+    #[test]
+    fn steps_file_must_stay_inside_the_app_tree() {
+        let root = test_dir("contain");
+        let apps = root.join("apps");
+        let outside = root.join("outside");
+        fs::create_dir_all(&apps).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let inside_file = apps.join("o5-steps.txt");
+        let outside_file = outside.join("o5-steps.txt");
+        fs::write(&inside_file, "capture 01\n").unwrap();
+        fs::write(&outside_file, "capture 02\n").unwrap();
+        let script = load_steps_file(&inside_file, &apps, None).unwrap();
+        assert_eq!(script.plan.len(), 1);
+        let error = load_steps_file(&outside_file, &apps, None).unwrap_err();
+        assert_eq!(error.reason, RECORD_STEPS_INVALID);
+        // A symlink whose target escapes is refused after realpath.
+        let escape = apps.join("escape.txt");
+        std::os::unix::fs::symlink(&outside_file, &escape).unwrap();
+        let error = load_steps_file(&escape, &apps, None).unwrap_err();
+        assert_eq!(error.reason, RECORD_STEPS_INVALID);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn steps_file_over_one_mib_is_refused_before_parsing() {
+        let root = test_dir("oversize");
+        let file = root.join("o5-steps.txt");
+        fs::write(&file, vec![b'a'; STEPS_MAX_BYTES as usize + 1]).unwrap();
+        let error = load_steps_file(&file, &root, None).unwrap_err();
+        assert_eq!(error.reason, RECORD_STEPS_INVALID);
+        assert!(error.detail.contains("limit"), "{}", error.detail);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn app_selection_follows_realpath_and_refuses_escape() {
+        let root = test_dir("appsel");
+        let apps = root.join("apps");
+        let outside = root.join("outside");
+        fs::create_dir_all(&apps).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let inside = apps.join("app.hap");
+        let escaped = outside.join("app.hap");
+        fs::write(&inside, b"x").unwrap();
+        fs::write(&escaped, b"x").unwrap();
+        assert_eq!(resolve_inside_apps(&apps, &inside).unwrap(), inside);
+        let link = apps.join("link.hap");
+        std::os::unix::fs::symlink(&escaped, &link).unwrap();
+        let error = resolve_inside_apps(&apps, &link).unwrap_err();
+        assert_eq!(error.reason, RECORD_APP_NOT_ALLOWED);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn step_coordinates_outside_the_screen_are_refused() {
+        let error = check_screen(Some((320, 240)), 320, 10, "n").unwrap_err();
+        assert_eq!(error.reason, RECORD_STEPS_INVALID);
+        let error = check_screen(Some((320, 240)), 10, -1, "n").unwrap_err();
+        assert_eq!(error.reason, RECORD_STEPS_INVALID);
+        check_screen(Some((320, 240)), 319, 239, "n").unwrap();
+    }
+
+    fn dummy_request(bundle: &str, hap: PathBuf) -> RecordRequest {
+        RecordRequest {
+            packages: vec![EmulatorPackage {
+                hap,
+                role: crate::emulator::PackageRole::Entry,
+                module: "entry".to_string(),
+            }],
+            entry: 0,
+            bundle: bundle.to_string(),
+            module: "entry".to_string(),
+            ability: "EntryAbility".to_string(),
+            device_id: None,
+            emulator_dir: PathBuf::new(),
+            hdc: None,
+            hilog_tag: "HAPSIM_P6".to_string(),
+            out: PathBuf::new(),
+            profile: "phone".to_string(),
+            timeout_ms: None,
+            steps: None,
+            steps_file: None,
+            unattended: false,
+            emulator_start: None,
+            max_runtime_ms: None,
+        }
+    }
+
+    #[test]
+    fn non_complex_app_discovers_o5_steps_next_to_the_hap() {
+        let root = test_dir("discover");
+        let apps = root.join("apps");
+        let app = apps.join("demo");
+        fs::create_dir_all(&app).unwrap();
+        let hap = app.join("entry.hap");
+        fs::write(&hap, b"x").unwrap();
+        let steps = app.join("o5-steps.txt");
+        fs::write(&steps, "capture 01\n").unwrap();
+        let mut request = dummy_request("com.example.demo", hap.clone());
+        let script = resolve_script(&request, &apps, None).unwrap();
+        assert_eq!(script.plan.len(), 1);
+        assert_eq!(script.path, "tools/apps/demo/o5-steps.txt");
+        fs::remove_file(&steps).unwrap();
+        let error = resolve_script(&request, &apps, None).unwrap_err();
+        assert_eq!(error.reason, "config");
+        assert!(error.detail.contains("o5-steps.txt"));
+        // A built-in name is only meaningful for the complex app.
+        fs::write(&steps, "capture 01\n").unwrap();
+        request.steps = Some(RecordSteps::Short);
+        let error = resolve_script(&request, &apps, None).unwrap_err();
+        assert_eq!(error.reason, "config");
+        let _ = fs::remove_dir_all(&root);
     }
 }
