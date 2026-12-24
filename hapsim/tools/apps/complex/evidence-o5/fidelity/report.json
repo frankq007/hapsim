@@ -1,0 +1,45 @@
+{
+  "aceDir": "/tmp/o5b/final/ace",
+  "aceLabel": "phone7 real ACE, record --steps none --ability FidelityAbility (frame not committed; see evidence-o5/README.md)",
+  "d1Dir": "/tmp/o5b/final/d1",
+  "d1Label": "host D1 engine, evidence-o5/d1_frame.sh --size 418x920 (frame not committed)",
+  "frames": [
+    {
+      "ace": {
+        "h": 920,
+        "name": "0001-fidelity.png",
+        "sha256": "defc2392d8b0c3833f88db889f54f0d81a753b42946a37c45fba53993736cffd",
+        "w": 418
+      },
+      "common": {
+        "diffPixels": 22099,
+        "h": 920,
+        "rate": 0.05746567505720824,
+        "significantPixels": 21967,
+        "significantRate": 0.05712242562929062,
+        "w": 418
+      },
+      "d1": {
+        "h": 920,
+        "name": "0001-fidelity.png",
+        "sha256": "d325efab6ec2ca533e461fc447e14b1cc0f087a1a5c8bf699a33eb8d3c97ad10",
+        "w": 418
+      },
+      "diffImage": "diff/0001-0001-fidelity.png",
+      "significant": true,
+      "whole": {
+        "diffPixels": 22099,
+        "h": 920,
+        "onlyAcePixels": 0,
+        "onlyD1Pixels": 0,
+        "rate": 0.05746567505720824,
+        "w": 418
+      }
+    }
+  ],
+  "kind": "hapsim-o5-frame-compare",
+  "note": "same page (tools/apps/complex pages/Fidelity + fidelity/page.js), same 418x920 normalized app window",
+  "pixelThreshold": 8,
+  "rateThresholdPercent": 1.0,
+  "schemaVersion": 1
+}

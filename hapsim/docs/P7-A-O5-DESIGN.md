@@ -246,10 +246,15 @@ complex 的完整设备帧（约 1256×2760）超出该像素上限，因此**�
 ```text
 hapsim record --via-emulator --out <dir> [--bundle <name>] [--hap <file>]...
              [--hdc <path>] [--device-id <id>] [--hilog-tag <tag>]
-             [--profile <file>] [--steps <script|none>] [--json]
+             [--profile <file>] [--steps default|short|none] [--ability <name>]
+             [--json]
 hapsim replay --bundle <name> --manifest <file> [--out <dir>]
              [--frame-format rgba|pam|png] [--force] [--json]
 ```
+
+> P7-B（2026-12-24）把默认脚本升级为六步链，并保留 P7-A 两帧脚本为
+> `--steps short`；`--ability` 只用于 P7-B 保真度对照。契约细节见
+> [P7-B-NOTES.md](P7-B-NOTES.md)。
 
 - `record` 只在 `--via-emulator` 下存在（录制必须先有真设备）；同一
   device 串行，沿用固定 guest 临时路径与现有安全不变式。

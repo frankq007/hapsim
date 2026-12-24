@@ -1,37 +1,66 @@
-# O5 two-run record + host replay evidence (2026-12-24)
-# host: Linux 6.6.87.2-microsoft-standard-WSL2, emulator phone7
-# run-local HAP (re-signed for guest UDID, not committed): sha256 09c4a58433662e9ee8cca17256d1d3f9b5d73716fea9cb2dbe854e165d62afce
-# each row: sha256(run3|out3)  sha256(run4|out4)  path  cmp_rc
+# O5 two-run record + host replay (2026-12-24T22:25:00Z)
+# host: Linux 6.6.87.2-microsoft-standard-WSL2, HAP sha256 0facaad4932c033b5b4aa6492435b489c5b101db93cb88e07d70ec392fd718f0
+# steps: default (P7-B six-step chain: home -> detail -> back -> settings -> toggle -> scroll)
 
-## byte-identical across the two recordings (run3 vs run4)
-c72dc49331a64a0d6c15a0857ffdb100456c8cc953cdb6e270bdebd90168d34f  c72dc49331a64a0d6c15a0857ffdb100456c8cc953cdb6e270bdebd90168d34f  manifest.json  cmp_rc=0
-926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  frames/0001-01-home-initial.png  cmp_rc=0
-4461b916c3cf784e8a000406ee26aa6b3bed306aad30e1cfbebc6549874cfcc9  4461b916c3cf784e8a000406ee26aa6b3bed306aad30e1cfbebc6549874cfcc9  frames/0002-02-home-tap.png  cmp_rc=0
-4ab707af7a55ac9eee66eeec59794bbc30dc9f8167afbd670bef64ceac2845ea  4ab707af7a55ac9eee66eeec59794bbc30dc9f8167afbd670bef64ceac2845ea  uitree/0001-01-home-initial.canon.txt  cmp_rc=0
-3a23e29d0b3c6c5192e1340b2f188e8cf46da0ef89ea4115c95f871f7338efbc  3a23e29d0b3c6c5192e1340b2f188e8cf46da0ef89ea4115c95f871f7338efbc  uitree/0002-02-home-tap.canon.txt  cmp_rc=0
-1752c16fed89ce8353a3f622604615c7664a12515ccd5286f4fcc60b76ceb209  1752c16fed89ce8353a3f622604615c7664a12515ccd5286f4fcc60b76ceb209  input/events.json  cmp_rc=0
+## byte-identical across the two recordings (sha256 side A / side B, cmp rc)
+2cd92e6f01054ef473d83042dd89280b904aaa1d20887503b5a180c64be8bf45  manifest.json  sha_b=2cd92e6f01054ef473d83042dd89280b904aaa1d20887503b5a180c64be8bf45  cmp_rc=0
+926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  frames/0001-01-home-initial.png  sha_b=926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  cmp_rc=0
+495644e431845ea94914ab91170859f9bfa53af29c1d53faff399ea8b424809f  frames/0002-02-detail.png  sha_b=495644e431845ea94914ab91170859f9bfa53af29c1d53faff399ea8b424809f  cmp_rc=0
+926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  frames/0003-03-home-back.png  sha_b=926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  cmp_rc=0
+5603df25fd028f61dc5e1990136776ed8b0c060fc95417275c2f3d61f25bee4d  frames/0004-04-settings.png  sha_b=5603df25fd028f61dc5e1990136776ed8b0c060fc95417275c2f3d61f25bee4d  cmp_rc=0
+e67c2284f7579b45f40675e3830e3c80aec04db454c465bac67a4a4f4fa0e734  frames/0005-05-settings-toggle.png  sha_b=e67c2284f7579b45f40675e3830e3c80aec04db454c465bac67a4a4f4fa0e734  cmp_rc=0
+e5b35640aaecdf0f0bf6e0443da996871acd3b0f1ee064419d0e49da1f6d9b08  frames/0006-06-settings-scrolled.png  sha_b=e5b35640aaecdf0f0bf6e0443da996871acd3b0f1ee064419d0e49da1f6d9b08  cmp_rc=0
+4ab707af7a55ac9eee66eeec59794bbc30dc9f8167afbd670bef64ceac2845ea  uitree/0001-01-home-initial.canon.txt  sha_b=4ab707af7a55ac9eee66eeec59794bbc30dc9f8167afbd670bef64ceac2845ea  cmp_rc=0
+f48dcbdbfa6853ab612b5d45ce92ffcb8a1efa385663e7423d4cd406182813a1  uitree/0002-02-detail.canon.txt  sha_b=f48dcbdbfa6853ab612b5d45ce92ffcb8a1efa385663e7423d4cd406182813a1  cmp_rc=0
+4ab707af7a55ac9eee66eeec59794bbc30dc9f8167afbd670bef64ceac2845ea  uitree/0003-03-home-back.canon.txt  sha_b=4ab707af7a55ac9eee66eeec59794bbc30dc9f8167afbd670bef64ceac2845ea  cmp_rc=0
+e78b0e86f1c34f50b7fe607788b8d283a7bc0969457039a853494ea5bcc2736f  uitree/0004-04-settings.canon.txt  sha_b=e78b0e86f1c34f50b7fe607788b8d283a7bc0969457039a853494ea5bcc2736f  cmp_rc=0
+f2dcc83e5c5d1c2eb88273038c5f9fb94c0ada12bfb2ec539d8d16226cc3501f  uitree/0005-05-settings-toggle.canon.txt  sha_b=f2dcc83e5c5d1c2eb88273038c5f9fb94c0ada12bfb2ec539d8d16226cc3501f  cmp_rc=0
+56eaf10d9323d8aeec6ed443d93baa9595690a7c1b160f13f443d7006cc18e49  uitree/0006-06-settings-scrolled.canon.txt  sha_b=56eaf10d9323d8aeec6ed443d93baa9595690a7c1b160f13f443d7006cc18e49  cmp_rc=0
+47183edfa60e439c9ff1080fe8253004bcc51cf2f4486e5e8847a167b7bf4c33  input/events.json  sha_b=47183edfa60e439c9ff1080fe8253004bcc51cf2f4486e5e8847a167b7bf4c33  cmp_rc=0
 
-## canonical final state (P6-COUNT 0 -> 1)
-/tmp/o5/run3/uitree/0002-02-home-tap.canon.txt:p6_home_count|Text|P6-COUNT: 1
-/tmp/o5/run3/uitree/0002-02-home-tap.canon.txt:p6_home_tap|Button|TAP (1)
-/tmp/o5/run3/uitree/0001-01-home-initial.canon.txt:p6_home_count|Text|P6-COUNT: 0
-/tmp/o5/run3/uitree/0001-01-home-initial.canon.txt:p6_home_tap|Button|TAP (0)
+## canonical chain (run3)
+01-home-initial       p6_home_title|Text|P6 COMPLEX HOME ; p6_home_count|Text|P6-COUNT: 0
+02-detail             p6_detail_title|Text|P6 DETAIL ; p6_detail_item|Text|P6-DETAIL-ITEM: alpha
+03-home-back          p6_home_count|Text|P6-COUNT: 0 (unchanged) ; pagePath pages/Index
+04-settings           p6_settings_state|Text|P6-SETTINGS-STATE: off
+05-settings-toggle    p6_settings_state|Text|P6-SETTINGS-STATE: on
+06-settings-scrolled  p6_settings_state|Text|P6-SETTINGS-STATE: on ; p6_settings_tail|Text|P6-SETTINGS-TAIL
 
-## host replay (emulator stopped): out3 replays run3, out4 replays run4
-2bb10b57729fc3b76fdf88e1bebb665e2cd5f6d74ffd3b300ba57c8f8d5d02d6  2bb10b57729fc3b76fdf88e1bebb665e2cd5f6d74ffd3b300ba57c8f8d5d02d6  replay.json  cmp_rc=0
-3e4775e74522ea214bfcdeb947f81b09e0ee1563706d4b98aa9cfb7cecc1f71b  3e4775e74522ea214bfcdeb947f81b09e0ee1563706d4b98aa9cfb7cecc1f71b  SHA256SUMS  cmp_rc=0
-926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  frames/0001-01-home-initial.png  cmp_rc=0
-4461b916c3cf784e8a000406ee26aa6b3bed306aad30e1cfbebc6549874cfcc9  4461b916c3cf784e8a000406ee26aa6b3bed306aad30e1cfbebc6549874cfcc9  frames/0002-02-home-tap.png  cmp_rc=0
-4ab707af7a55ac9eee66eeec59794bbc30dc9f8167afbd670bef64ceac2845ea  4ab707af7a55ac9eee66eeec59794bbc30dc9f8167afbd670bef64ceac2845ea  uitree/0001-01-home-initial.canon.txt  cmp_rc=0
-3a23e29d0b3c6c5192e1340b2f188e8cf46da0ef89ea4115c95f871f7338efbc  3a23e29d0b3c6c5192e1340b2f188e8cf46da0ef89ea4115c95f871f7338efbc  uitree/0002-02-home-tap.canon.txt  cmp_rc=0
+## host replay (emulator stopped); out3 replays run3, out4 replays run4
+534f6f2000324d49f4ce1ff50782871ee560ca0ffaafe393e6121ed2ad76ec73  replay.json  sha_b=534f6f2000324d49f4ce1ff50782871ee560ca0ffaafe393e6121ed2ad76ec73  cmp_rc=0
+ab23802d1ff49c588b0907d07ac75b99b762e0d3bfd68954b3d5f6b1b2186965  SHA256SUMS  sha_b=ab23802d1ff49c588b0907d07ac75b99b762e0d3bfd68954b3d5f6b1b2186965  cmp_rc=0
+926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  frames/0001-01-home-initial.png  sha_b=926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  cmp_rc=0
+495644e431845ea94914ab91170859f9bfa53af29c1d53faff399ea8b424809f  frames/0002-02-detail.png  sha_b=495644e431845ea94914ab91170859f9bfa53af29c1d53faff399ea8b424809f  cmp_rc=0
+926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  frames/0003-03-home-back.png  sha_b=926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  cmp_rc=0
+5603df25fd028f61dc5e1990136776ed8b0c060fc95417275c2f3d61f25bee4d  frames/0004-04-settings.png  sha_b=5603df25fd028f61dc5e1990136776ed8b0c060fc95417275c2f3d61f25bee4d  cmp_rc=0
+e67c2284f7579b45f40675e3830e3c80aec04db454c465bac67a4a4f4fa0e734  frames/0005-05-settings-toggle.png  sha_b=e67c2284f7579b45f40675e3830e3c80aec04db454c465bac67a4a4f4fa0e734  cmp_rc=0
+e5b35640aaecdf0f0bf6e0443da996871acd3b0f1ee064419d0e49da1f6d9b08  frames/0006-06-settings-scrolled.png  sha_b=e5b35640aaecdf0f0bf6e0443da996871acd3b0f1ee064419d0e49da1f6d9b08  cmp_rc=0
+4ab707af7a55ac9eee66eeec59794bbc30dc9f8167afbd670bef64ceac2845ea  uitree/0001-01-home-initial.canon.txt  sha_b=4ab707af7a55ac9eee66eeec59794bbc30dc9f8167afbd670bef64ceac2845ea  cmp_rc=0
+f48dcbdbfa6853ab612b5d45ce92ffcb8a1efa385663e7423d4cd406182813a1  uitree/0002-02-detail.canon.txt  sha_b=f48dcbdbfa6853ab612b5d45ce92ffcb8a1efa385663e7423d4cd406182813a1  cmp_rc=0
+4ab707af7a55ac9eee66eeec59794bbc30dc9f8167afbd670bef64ceac2845ea  uitree/0003-03-home-back.canon.txt  sha_b=4ab707af7a55ac9eee66eeec59794bbc30dc9f8167afbd670bef64ceac2845ea  cmp_rc=0
+e78b0e86f1c34f50b7fe607788b8d283a7bc0969457039a853494ea5bcc2736f  uitree/0004-04-settings.canon.txt  sha_b=e78b0e86f1c34f50b7fe607788b8d283a7bc0969457039a853494ea5bcc2736f  cmp_rc=0
+f2dcc83e5c5d1c2eb88273038c5f9fb94c0ada12bfb2ec539d8d16226cc3501f  uitree/0005-05-settings-toggle.canon.txt  sha_b=f2dcc83e5c5d1c2eb88273038c5f9fb94c0ada12bfb2ec539d8d16226cc3501f  cmp_rc=0
+56eaf10d9323d8aeec6ed443d93baa9595690a7c1b160f13f443d7006cc18e49  uitree/0006-06-settings-scrolled.canon.txt  sha_b=56eaf10d9323d8aeec6ed443d93baa9595690a7c1b160f13f443d7006cc18e49  cmp_rc=0
 
 ## replay PNG == recording PNG (out3 vs run3)
-926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  frames/0001-01-home-initial.png  cmp_rc=0
-4461b916c3cf784e8a000406ee26aa6b3bed306aad30e1cfbebc6549874cfcc9  4461b916c3cf784e8a000406ee26aa6b3bed306aad30e1cfbebc6549874cfcc9  frames/0002-02-home-tap.png  cmp_rc=0
+926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  frames/0001-01-home-initial.png  sha_b=926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  cmp_rc=0
+495644e431845ea94914ab91170859f9bfa53af29c1d53faff399ea8b424809f  frames/0002-02-detail.png  sha_b=495644e431845ea94914ab91170859f9bfa53af29c1d53faff399ea8b424809f  cmp_rc=0
+926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  frames/0003-03-home-back.png  sha_b=926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c  cmp_rc=0
+5603df25fd028f61dc5e1990136776ed8b0c060fc95417275c2f3d61f25bee4d  frames/0004-04-settings.png  sha_b=5603df25fd028f61dc5e1990136776ed8b0c060fc95417275c2f3d61f25bee4d  cmp_rc=0
+e67c2284f7579b45f40675e3830e3c80aec04db454c465bac67a4a4f4fa0e734  frames/0005-05-settings-toggle.png  sha_b=e67c2284f7579b45f40675e3830e3c80aec04db454c465bac67a4a4f4fa0e734  cmp_rc=0
+e5b35640aaecdf0f0bf6e0443da996871acd3b0f1ee064419d0e49da1f6d9b08  frames/0006-06-settings-scrolled.png  sha_b=e5b35640aaecdf0f0bf6e0443da996871acd3b0f1ee064419d0e49da1f6d9b08  cmp_rc=0
 
 ## exempt assets (may differ; both sides listed)
-3e15e01a0d9b9a6100de13fb595f0a971fd7d3aa00898d67870564c02e37b263  bcd39400c19c70bc45af1a41f2c3c2d9f7e1d2b071075445e28475cac2cd879a  uitree/0001-01-home-initial.json  cmp_rc=1
-655426bae0f72f23dc58a357ed805d157e271016f0e887c2ce8020bf87ec3d0b  7a94ffc4442edd8810891b54d26b5eabdbafe5097773aa3067676c8d80ce7bd6  uitree/0002-02-home-tap.json  cmp_rc=1
-8f73626f89bb4833beaeb4b6ded77e166bc4f8d727a845735f7babd7fb044984  85d92fa7a09cdfa614aa634237c9c58b540794a58e8e2bb647647ba735b63be0  logs/0001-01-home-initial.hilog.txt  cmp_rc=1
-118ec76bbe71393d56a6b3e130cc97cf2113b65a6a564c30db1f80e8ccad5a17  88a35bc58384dbdf991e8542f0a7587049fed20942ac3ab4d3bf42d765af28d5  logs/0002-02-home-tap.hilog.txt  cmp_rc=1
-6073c3ebcd4eb7fd4442cec35525d229b74006b2ced0a2934d1dd99bdebd9a16  76faf574cdd2422b4844b6a7a4a85c4654427e6eb1eaef3f6ce3dec6cdc3ef9c  record-info.json  cmp_rc=1
+50d9fe4520a22eb3eb8c7859d5a59cf5ec185e83671b71addde9ae32d12d9c93  logs/0001-01-home-initial.hilog.txt  sha_b=b93aaa3f0c3f35a3bf62da974cb66035d681430015379332727c2f21ca504967  cmp_rc=1
+01552c322496547ce2abe83f07c55931976d4c4b89c31e5aeadc8c6da99607e9  logs/0002-02-detail.hilog.txt  sha_b=8d3115f83c688cd5893dc9da3f91d29980dbd6027de9504a3be815fde549bf33  cmp_rc=1
+01552c322496547ce2abe83f07c55931976d4c4b89c31e5aeadc8c6da99607e9  logs/0003-03-home-back.hilog.txt  sha_b=8d3115f83c688cd5893dc9da3f91d29980dbd6027de9504a3be815fde549bf33  cmp_rc=1
+bb95d873b2185749d1f03b00730bb1a967eb6b7cb565a2cd9fc9cf12cb962b8c  logs/0004-04-settings.hilog.txt  sha_b=029bb7902c34eb5d028ed6fbda22d5b81c06e0ab05d39884f873ab6dcfcdac2e  cmp_rc=1
+a4caa86ef08ed665fd90cb3cbfbd7638e69b616a783d476e55ea33f8f2835318  logs/0005-05-settings-toggle.hilog.txt  sha_b=ce2e6b9d777a37ae89cb3df597ec9447c60e6c7c9a4a6a235e30854a80254b83  cmp_rc=1
+a4caa86ef08ed665fd90cb3cbfbd7638e69b616a783d476e55ea33f8f2835318  logs/0006-06-settings-scrolled.hilog.txt  sha_b=ce2e6b9d777a37ae89cb3df597ec9447c60e6c7c9a4a6a235e30854a80254b83  cmp_rc=1
+94ce72295551bb4275dc2f3ca2afcb97d0694037429ad998216a830c34611e0f  record-info.json  sha_b=f8bb530be0a6690c5196f1d2af6d41596cde99dae0f42d5babeceb60df9733a3  cmp_rc=1
+05039da131a3869ccef1415755e4029c33eb4ee7105d7ce518ebdd2adb1c3577  uitree/0001-01-home-initial.json  sha_b=941b4c719af5d0afb44e0c2444b136ca1bf4d059386dbabc317dea598003e833  cmp_rc=1
+ad45a158ebc594d46e66f20b27a4f2541ced7ec25a0755ffa80d1a309504b0ee  uitree/0002-02-detail.json  sha_b=85a4e3eaa2557444b8d6daf9018d1651e6bb104bfce2fcc8c8433ebc1bf5a150  cmp_rc=1
+05039da131a3869ccef1415755e4029c33eb4ee7105d7ce518ebdd2adb1c3577  uitree/0003-03-home-back.json  sha_b=941b4c719af5d0afb44e0c2444b136ca1bf4d059386dbabc317dea598003e833  cmp_rc=1
+4a84e590e33a0492328c87058e528c384b4f88530c12016944a51f18c06f5d5c  uitree/0004-04-settings.json  sha_b=f6020f02083c6f94b1b64f7404f54a4f4c342d9e01fec1996c350e817fd67604  cmp_rc=1
+e7689064db74cb90503e9e43157e08f68afb414ee59d42c3676be9fa2ac8757f  uitree/0005-05-settings-toggle.json  sha_b=5db356c381013b06ae6e9e9c14a60c77925722fbb251da7d395239dd61634ab9  cmp_rc=1
+57c7827edb05c1bf4c44652fdd7a2e416ed0e79964045eaa675fdc98adae059e  uitree/0006-06-settings-scrolled.json  sha_b=5bfc782ea7fc459f8194f83b1bd9fb6ba9154381f796387a62e9c1a64c299a5a  cmp_rc=1

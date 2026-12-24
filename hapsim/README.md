@@ -117,7 +117,7 @@ tools/                                  tools/
 | [schemas/ui-tree.schema.json](schemas/ui-tree.schema.json) | ArkUI 树（dump-views）schema 的**设计参考**（`dump-views` 尚未实现） |
 | [schemas/bundle.schema.json](schemas/bundle.schema.json) | 实例包数据库 schema 的**设计参考**（安装/包数据库尚未实现） |
 
-## 状态（P1–P7-A；本表随当前 HEAD 核对，最近一次 2026-12-24）
+## 状态（P1–P7-B；本表随当前 HEAD 核对，最近一次 2026-12-24）
 
 “已实现”指代码存在且能执行；“自检通过”指 `native/engine/selftest.sh`、
 `arkts/bootstrap/selftest.js`、`tests/integration/p1.sh`、
@@ -127,9 +127,11 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 267 个：242 单元 + 25 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 268 个：243 单元 + 25 CLI 黑盒契约）+ `p1.sh` |
 | `run --via-emulator`（默认关闭）：既有 HAP 预检 → hdc 设备选择 → 安装（可重复 `--hap`，按给定顺序装 entry+HSP，失败反序回滚）→ 启动 → 截图/UITree/hilog → 单个 JSON 文档 + `HAPSIM-EMU-*` 事件；**不启动 engine**，关闭时既有输出逐字节不变 | 已实现 | `cargo test`（emulator 单测）+ `p5d3e.sh`（fake hdc 硬门禁，含 golden 回归与 P6-2C 多包矩阵）+ `p5d3e-real.sh`（真模拟器软门禁，缺前置时 skip 不是 pass） |
 | `record --via-emulator` / `replay`（P7-A）：在真实模拟器上按固定脚本录制归一化帧/UITree/输入/日志与确定性 manifest；`replay` 在主机上不启模拟器、不依赖 p06/sysroot/engine，逐帧校验 sha/尺寸/D1 PNG 剖面、canonical UITree 与终态，并以 **D1 同格式同命名**（RGBA8/PAM/PNG、`frames/<seq4>-<step>.<ext>`）重建。**“真”发生在录制时**：replay 只证明 fixture 完整性与材料化确定性，不重跑 ACE，`appStarted=false` | 已实现（replay 硬门禁；record 需真模拟器，软验证） | `cargo test`（`hapsim-o5` 单测）+ `p7a-replay.sh`（入库 fixture 正例 + 敌意矩阵，≤5s）+ 真模拟器两遍录制（`tools/apps/complex/evidence-o5/`） |
+| `record --steps default/short/none` / `--ability`（P7-B ①）：默认脚本升级为六步链（首页 → 详情 → Back → 设置 → Toggle → 一次滚动），步骤断言失败 `record-expect-failed`；`short` 保留 P7-A 两帧脚本；`--ability` 仅用于保真度对照的 FidelityAbility | 已实现（需真模拟器，软验证） | `cargo test` + 真模拟器两遍录制/回放逐字节一致（`tools/apps/complex/evidence-o5/comparison.txt`） |
+| 真 ACE vs D1 保真度对照（P7-B ②）：`tools/o5/compare_frames.py` 逐帧比较尺寸/sha/像素差异（公共区域与整图两种口径），输出 `report.json`/`report.md`/差异图；**不进门禁、不接 run-all**；complex 既有页面不可被 D1 facade 渲染，差距表见 `evidence-o5/fidelity/capability-gap.md` | 已实现（工具 + 一次完整证据） | `python3 -I tools/o5/compare_frames.py`；`evidence-o5/repro.sh --fidelity` |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
 | OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并按 `main_module`/`main_function` 调用 `Bootstrap.main(args)` | 已实现（依赖本地镜像 sysroot）；入口缺失 `bootstrap-entry-missing`，`main` 未捕获异常 `bootstrap-failed`，缺 `HasPendingException` 降级 `bootstrap-unverified` | `selftest.sh`（fake VM：入口名/argv 逐元素、entry-missing、throw、成功事件）+ `p3.sh` |
@@ -1308,7 +1310,8 @@ HAPSIM-REPLAY-FAIL reason=<token> detail=<sanitized>
 `hdc-missing`/`emulator-not-running`/`device-ambiguous`/`install-failed`/
 `launch-failed`/`collect-failed`/`evidence-dir-invalid`/`config`，另有
 `record-out-exists`、`record-unstable`、`record-selfcheck-failed`（录制后
-回放自检失败）、`record-frame-too-large`、`record-app-not-allowed`；replay
+回放自检失败）、`record-expect-failed`（P7-B 步骤断言不符）、
+`record-frame-too-large`、`record-app-not-allowed`；replay
 有 `manifest-missing`/`manifest-invalid`、
 `bundle-mismatch`、`asset-missing`/`asset-extra`/`asset-unsafe-path`、
 `asset-sha-mismatch`/`sha256sums-invalid`/`sha256sums-too-large`/

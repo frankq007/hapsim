@@ -4276,7 +4276,8 @@ fixture 完整性与材料化的确定性，不是 hapsim 在进程内重跑 ACE
 ```text
 hapsim record --via-emulator --out <new-dir> [--bundle <name>] [--hap <file>]...
              [--hdc <path>] [--device-id <id>] [--hilog-tag <tag>]
-             [--profile <file>] [--steps <script|none>] [--json]
+             [--profile <file>] [--steps default|short|none] [--ability <name>]
+             [--json]
 hapsim replay --bundle <name> --manifest <file> [--out <dir>]
              [--frame-format rgba|pam|png] [--force] [--json]
 ```
@@ -4312,6 +4313,8 @@ hapsim replay --bundle <name> --manifest <file> [--out <dir>]
 HAPSIM-RECORD-START bundle= out= hap_sha256= device_sha256=
 HAPSIM-RECORD-STEP seq=1 id=01-home-initial frame=1 w=320 h=240 sha256=<hex> ui_sha256=<hex>
 HAPSIM-RECORD-INPUT seq=2 kind=click id=p6_home_tap x=628 y=885 duration_ms=0
+HAPSIM-RECORD-INPUT seq=3 kind=key id=Back duration_ms=0
+HAPSIM-RECORD-INPUT seq=4 kind=swipe id=p6_settings_rows x=628 y=2328 x2=628 y2=854 velocity=20000
 HAPSIM-RECORD-LOG seq=1 lines=42 truncated=0
 HAPSIM-RECORD-DONE steps=2 frames=2 out= manifest_sha256=<hex>
 HAPSIM-RECORD-FAIL reason=<token> detail=<sanitized>
@@ -4338,6 +4341,7 @@ HAPSIM-REPLAY-FAIL reason=<token> detail=<sanitized>
 | record | `record-out-exists` | 2 | 输出目录已存在（不覆盖） |
 | record | `record-unstable` | 1 | 稳定窗口内 UITree 不收敛 |
 | record | `record-selfcheck-failed` | 1 | 录制后主机回放自检失败（record 不跑第二遍；两遍录制一致性由仓库外 `repro.sh` 人工比较） |
+| record | `record-expect-failed` | 1 | **P7-B**：采集成功，但某个步骤的 canonical 行/`pagePath`/“与上一步不同”断言不符 |
 | record | `record-frame-too-large` | 2 | 帧无法压进 D1 上限 |
 | record | `record-app-not-allowed` | 2 | 不在允许录制的 app 白名单 |
 | replay | `manifest-missing` / `manifest-invalid` | 2 | 缺失 / JSON、schema 或上限失败 |

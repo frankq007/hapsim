@@ -1,0 +1,9 @@
+# P7-B fidelity comparison: artifact SHA-256 (2026-12-24)
+# Large artifacts are not committed; regenerate with the commands in
+# evidence-o5/README.md §4.  Paths are the ones the run used.
+defc2392d8b0c3833f88db889f54f0d81a753b42946a37c45fba53993736cffd  ace/frames/0001-01-initial.png  (phone7 real ACE, record --steps none --ability FidelityAbility; two recordings byte-identical)
+d325efab6ec2ca533e461fc447e14b1cc0f087a1a5c8bf699a33eb8d3c97ad10  d1/frame.png  (host D1 engine, evidence-o5/d1_frame.sh --size 418x920; two runs byte-identical)
+4edb1bcf437aabf24a7eef00c0f261e043f6a0d79e45e7cf65904b18d102104c  diff/0001-0001-fidelity.png  (diff image: red=exact difference, orange=one side only, grey=equal, yellow=sub-threshold)
+98327fbe154659eafe2c034a087545eca8f507d8d6022f3f71545c85ad64bbb1  ace/manifest.json  (same bytes in both recordings)
+620943ef7c200f9bdbebf0c23b2328931a83914bedc09a54e414286e5757968f  report.json  (committed)
+d06ce377ad7c6b068535b730d231f97a4a070217c0724d315207906902ac9849  report.md  (committed)
