@@ -347,6 +347,23 @@ Step 2，入口见 Step 6）：
 - **不覆盖及原因**：真实解压炸弹（几十 MB 全零压缩块）会耗尽测试机资源，
   只测“声明解压尺寸超上限”的头部谎言且不解压；签名验证语义不在 P4-A
   （预检不校验签名），设备侧行为不在进程内可测。
+- **`extract_to` 纵深与层叠点清单（P6-D follow-up）**：`HapPackage::open`
+  先 `read_and_verify` + `preflight_bytes`，CLI 安装路径永远到不了
+  `extract_to` 的重检查（`hapsim tests/hap/symlink.hap` 在预检即
+  `hap-zip-unsafe`）。新增的原生单测直接构造 `HapPackage { path, data }`，
+  是这些纵深分支的唯一看守。每项的内层检查、外层看守与用例：
+
+| 层叠点 | 内层（函数/行） | 外层看守 | 现有用例 / 结论 |
+|---|---|---|---|
+| 结构上限（EOCD/条目数/4 MiB 遍历/ZIP64/多盘） | `read_and_verify` lib.rs:136 | 无更外层（CLI 入口） | p4 `big-cd-lie`/`under-cdsize`/`too-many-entries`；`eocd.rs` 单测 |
+| `take(declared+1)` 尺寸重查 | `read_text` lib.rs:555 | `check_declared_metadata_size` lib.rs:114（1 MiB） | 单测 `oversize_metadata_entry_is_too_large_before_inflating`；p4 `huge-entry`/`zip-bomb`；p6d `lie_usize_*` |
+| 64 MiB 总量（声明） | `preflight_bytes` lib.rs:242 | 无 | p4 `total-too-large`；p6d `total_sum_lie` |
+| 64 MiB 总量（实际写出） | `extract_to` lib.rs:442 | 预检声明总量（同上） | 纵深，CLI 不可达；构造需真写 64 MiB，未加用例（记录） |
+| `enclosed_name()` 逃逸重查 | preflight lib.rs:224 / `extract_to` lib.rs:399 | `validate_name` lib.rs:613 先拒 `..`/绝对/盘符/反斜杠/NUL/空 | p4 `zip-slip`/`absolute`/`empty-name`（detail 断言）；extract_to 侧与 `validate_name` 判据重叠，当前无输入能单独命中（记录） |
+| 名称/符号链接重检查 | `extract_to` lib.rs:388/389 | preflight lib.rs:223/231 | 新增单测 `package_extraction_rechecks_unsafe_names_without_preflight`、`package_extraction_rechecks_symlink_entries`；P4-B `symlink` 安装用例（零残留） |
+| 复制长度 `copied != declared` | `extract_to` lib.rs:431 | `read_text` / 预检 size | 新增单测 `package_extraction_rejects_an_over_declared_size`；失败会留 0 字节目标文件（记录，不改语义） |
+| 0700/0600 与 umask | `create_private_parents` / `OpenOptions::mode` lib.rs:411、469 | 无（显式 mode + `set_permissions`） | 单测 `package_extracts_every_file_with_private_modes`；p4 P4-B 权限断言 |
+| 二次 `ZipArchive::new`（TOCTOU） | `extract_to` lib.rs:379 | 同一 `self.data` 内存字节，`open()` 只读盘一次 | 无 TOCTOU；代码审查 |
 
 **P6-E：engine conf/参数解析的确定性变异模糊（`tests/integration/p6e-fuzz.sh`
 + `p6e_fuzz.py`，owner 2026-12-24）**。把“手改 conf / 畸形参数”历史注入面

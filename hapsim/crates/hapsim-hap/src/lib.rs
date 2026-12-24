@@ -1025,6 +1025,38 @@ mod tests {
             .unwrap()
     }
 
+    /// Fresh unique temp directory for a test that needs a destination tree.
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "hapsim-hap-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Mark the (single) central-directory record as a Unix symlink:
+    /// S_IFLNK in the high 16 bits of the external attributes.  `ZipWriter`
+    /// cannot express this (`unix_permissions` masks to `0o777`), so the depth
+    /// tests patch the bytes.
+    fn mark_symlink(mut bytes: Vec<u8>) -> Vec<u8> {
+        let central = central_signature_offset(&bytes);
+        bytes[central + 38..central + 42]
+            .copy_from_slice(&(0o120777u32 << 16).to_le_bytes());
+        bytes
+    }
+
+    /// Rewrite the (single) central record's declared uncompressed size.
+    fn patch_declared_uncompressed(mut bytes: Vec<u8>, declared: u32) -> Vec<u8> {
+        let central = central_signature_offset(&bytes);
+        bytes[central + 24..central + 28].copy_from_slice(&declared.to_le_bytes());
+        bytes
+    }
+
     fn raw_eocd(entries: u16, cd_size: u32, cd_offset: u32) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&eocd::SIG_EOCD.to_le_bytes());
@@ -1522,5 +1554,73 @@ mod tests {
             let err = HapPackage::open(path).unwrap_err();
             assert_eq!(err.code(), reason::HAP_ZIP_UNSAFE);
         });
+    }
+
+    // The next tests build `HapPackage` directly: `open()` always preflights
+    // first (lib.rs:223/:231), so these exercise the `extract_to` re-checks
+    // (lib.rs:388/:389) that the CLI install path can never reach.  They are
+    // the depth layer's only guard.
+
+    #[test]
+    fn package_extraction_rechecks_symlink_entries() {
+        let bytes = mark_symlink(zip_bytes(&[("link", b"/etc/passwd", false)]));
+        let dir = temp_dir("extract-depth-symlink");
+        let dest = dir.join("tree");
+        std::fs::create_dir(&dest).unwrap();
+        let package = HapPackage {
+            path: dir.join("fixture.hap"),
+            data: bytes,
+        };
+        let err = package.extract_to(&dest).unwrap_err();
+        assert_eq!(err.code(), reason::HAP_ZIP_UNSAFE);
+        assert!(err.to_string().contains("symbolic link"), "{err}");
+        // Refused before opening any output file.
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn package_extraction_rechecks_unsafe_names_without_preflight() {
+        // Unsafe entry first.  With validate_name removed the curated name
+        // still fails the crate's enclosed_name fallback, but only with the
+        // generic "escapes the archive root" detail; pinning our specific
+        // "'.' or '..'" message is what guards the extract_to validate_name
+        // call itself.
+        let bytes = zip_bytes(&[("../escape.txt", b"x", false)]);
+        let dir = temp_dir("extract-depth-name");
+        let dest = dir.join("tree");
+        std::fs::create_dir(&dest).unwrap();
+        let package = HapPackage {
+            path: dir.join("fixture.hap"),
+            data: bytes,
+        };
+        let err = package.extract_to(&dest).unwrap_err();
+        assert_eq!(err.code(), reason::HAP_ZIP_UNSAFE);
+        assert!(err.to_string().contains("'.' or '..' component"), "{err}");
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn package_extraction_rejects_an_over_declared_size() {
+        // Stored payload is 4 bytes but the central record claims 5.  The
+        // `take(declared + 1)` copy stops at the real EOF and the
+        // `copied != declared` check fires.  Current behaviour leaves the
+        // zero-length target file behind after the refusal; that residue is
+        // recorded in DESIGN (P6-D layered-check table) and is not asserted
+        // here, so fixing it later does not require touching this test.
+        let bytes =
+            patch_declared_uncompressed(zip_bytes(&[("data.txt", b"abcd", false)]), 5);
+        let dir = temp_dir("extract-depth-size");
+        let dest = dir.join("tree");
+        std::fs::create_dir(&dest).unwrap();
+        let package = HapPackage {
+            path: dir.join("fixture.hap"),
+            data: bytes,
+        };
+        let err = package.extract_to(&dest).unwrap_err();
+        assert_eq!(err.code(), reason::HAP_ZIP_INVALID);
+        assert!(err.to_string().contains("produced 4 bytes but declares 5"), "{err}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

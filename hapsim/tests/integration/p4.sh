@@ -1876,6 +1876,46 @@ for p4b_case in 'missing:install-version-missing' 'invalid:install-version-inval
     [ ! -e "$p4b_droot" ] || fail "P4-B $p4b_name: created the data root before refusing"
 done
 
+echo "== P4-B a symlink entry is refused at preflight with no install residue"
+# Depth-layer note: `open()` preflights first, so the CLI install path can
+# never reach `extract_to`'s own symlink re-check (lib.rs:389).  This case
+# pins the observable contract: refusal at preflight (hap-zip-unsafe) and an
+# empty data root / no bundle or temp directory.  The `extract_to` re-check
+# itself is pinned by the crate unit test
+# `package_extraction_rechecks_symlink_entries`.
+p4b_symlink_data=$p4b/symlink-data
+p4b_symlink_bundle=$p4b_symlink_data/data/bundles/com.example.app
+rm -f "$p4b_marker"
+set +e
+"$cli" run com.example.app --hap "$hap_dir/symlink.hap" --headless \
+    --data-root "$p4b_symlink_data" --host "$p4b_host" --sysroot "$p4b_sysroot" \
+    --engine "$p4b_host/bin/hapsim_engine" \
+    >"$tmp/p4b-symlink.out" 2>"$tmp/p4b-symlink.err"
+p4b_symlink_code=$?
+"$cli" run com.example.app --hap "$hap_dir/symlink.hap" --headless \
+    --data-root "$p4b_symlink_data" --host "$p4b_host" --sysroot "$p4b_sysroot" \
+    --engine "$p4b_host/bin/hapsim_engine" --json \
+    >"$tmp/p4b-symlink.json" 2>"$tmp/p4b-symlink-json.err"
+p4b_symlink_json_code=$?
+set -e
+[ "$p4b_symlink_code" -eq 2 ] \
+    || { cat "$tmp/p4b-symlink.err"; fail "P4-B symlink: expected exit 2, got $p4b_symlink_code"; }
+grep -q 'reason=hap-zip-unsafe' "$tmp/p4b-symlink.err" \
+    || { cat "$tmp/p4b-symlink.err"; fail "P4-B symlink: reason is not hap-zip-unsafe"; }
+[ "$p4b_symlink_json_code" -eq 2 ] \
+    || fail "P4-B symlink --json: expected exit 2, got $p4b_symlink_json_code"
+grep -q '"code": "hap-zip-unsafe"' "$tmp/p4b-symlink.json" \
+    || { cat "$tmp/p4b-symlink.json"; fail "P4-B symlink --json: code is not hap-zip-unsafe"; }
+[ ! -e "$p4b_symlink_bundle" ] \
+    || fail "P4-B symlink: created the bundle directory despite the refusal"
+if [ -d "$p4b_symlink_data" ]; then
+    p4b_symlink_residue=$(find "$p4b_symlink_data" \
+        \( -name '.tmp-*' -o -name '.old-*' \) -print)
+    [ -z "$p4b_symlink_residue" ] \
+        || fail "P4-B symlink: temporary/old directories remain: $p4b_symlink_residue"
+fi
+[ ! -e "$p4b_marker" ] || fail "P4-B symlink: the engine ran for a refused HAP"
+
 echo "== P4-B install failure keeps the previous version"
 if [ "$(id -u)" -eq 0 ]; then
     echo "HAPSIM-P4B-ATOMIC-SKIPPED reason=root" >&2

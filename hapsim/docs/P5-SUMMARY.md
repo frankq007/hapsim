@@ -119,18 +119,20 @@ shim 的诚实边界：它只拦截不实现，ABI 只是“调用不崩”的�
 
 ### 测试计数（README 为单一来源）
 
-- workspace `cargo test`：**227 = 205 单元 + 22 CLI 黑盒契约**
+- workspace `cargo test`：**231 = 208 单元 + 23 CLI 黑盒契约**
   （[README.md](../README.md)「状态」表）。P6-2C 新增 6 个单元：预检模式
   1、多包编排/角色/回滚 3、CLI 重复 `--hap` 与角色错误 2；P6-2B follow-up
   新增 1 个（`module.dependencies[].moduleName` 白名单）。
-  复核 `cargo test --workspace` 为 228，与 README 一致（`P6-2A` 时为 216，
+  复核 `cargo test --workspace` 为 231，与 README 一致（`P6-2A` 时为 216，
   `P6-2B` 时为 220，`P6-2C` 时为 226；`P6-E` 新增 1 个 CLI 非 UTF-8 argv
-  回归用例，227 → 228）。
+  回归用例，227 → 228；P6-D follow-up 新增 3 个 `hapsim-hap` 纵深单元，
+  228 → 231）。
 - native shim 宿主语义：**198 checks**（`native/shims/tests/run.sh`，
   [README.md](../README.md)「P5-A/P5-B/P5-C native shim」）。
 - P6-D 变异模糊门禁：`tests/integration/p6d-fuzz.sh` 是 shell 包装 + Python
-  标准库变异器（106 例，fuzz 体 ≤60s，实测 ~0.3s），**不新增 cargo 测试
-  目标**，因此上面的 227 计数不变；同一提交两次运行的用例输出逐字节一致。
+  标准库变异器（106 例，fuzz 体 ≤60s，实测 ~0.3s），**门禁本身不新增
+  cargo 测试目标**；P6-D follow-up 的 3 个 `extract_to` 纵深单测使计数
+  228 → 231。同一提交两次运行的用例输出逐字节一致。
 - P6-E 变异模糊门禁：`tests/integration/p6e-fuzz.sh` 是 shell 包装 + Python
   标准库变异器（140 例，预算 ≤60s，实测 ~0.2s），引擎侧不新增 cargo 测试；
   它给 `run_contract.rs` 增加了 1 个非 UTF-8 argv 回归用例（228 = 205 + 23）。
