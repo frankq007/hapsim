@@ -1047,7 +1047,7 @@ hapsim/
     └── fixtures/                      最小 HAP
 ```
 
-**P1–P3 已落地（2026-12-21；docs at batch J commit，code/self-check at 5daf094 + 106d2a9 (batch K)）**：
+**P1–P3 已落地（2026-12-21；2026-12-24 复核）**：
 `crates/hapsim-{dscore,profile,plan,launch,run,cli}` 六个 crate、
 `native/engine/`（conf 解析、实例/param、host/OHOS 双构建）、
 `arkts/bootstrap/`（53 个注册项：2 个手写 SA + 51 个空壳）、
@@ -2467,6 +2467,11 @@ P1–P3 已实现）：
 | `jsvm-create` | 3 | `CreateJSVM` 返回空 |
 | `bootstrap-failed` | 1 | `main(args)` 调用期未捕获异常且导出仍可解析（P4 起；模块顶层 throw 归 `bootstrap-entry-missing`，见下行） |
 | `bootstrap-entry-missing` | 2 | **P4 起**：`main_module`/`main_function` 指向的模块或导出不存在，或导出不是函数；`bootstrapOnly=false`。P1–P3 与 P4 走同一入口；正常 P3 conf 有有效入口，因此正常验收不会产生该 token（entry-missing 由 fake VM 验收）。**真镜像限制**：`GetExportObjectFromOhmUrl` 对缺失具名导出会回退到默认/首个导出（实测 `main_function=main` 缺失时执行了 `other` 并报 `reason=ok`），所以该 token 只能由 fake VM 验收，`p3.sh` 只验证正常入口。**模块求值失败**（顶层 throw：Execute false + pending + 导出不可解析）与缺 record 在现有符号上不可区分，按先解析入口的优先级同样归此 token（exit 2、`bootstrapOnly=false`）；只有导出仍可解析而 Execute 返回失败才是 `bootstrap-failed` |
+| `etsstdlib-unloadable` | 2 | **P5-D**：`--with-etsstdlib` 打开时，镜像 `/system/etc/etsstdlib.abc` 是 ArkTS static 1.2（`0x07000100`），1.1 运行时拒绝。engine 先读 panda 头再失败关闭，不把 1.2 文件交给 libpandafile（后者会 abort）；默认关闭的路径不产生该 token（§18.1 第 22 项） |
+| `arkui-page-missing` | 2 | **P5-D0**：`--with-arkui` 的页面 abc 不存在/不可读（`arkui_page_abc`）；页面不执行，无 `PAGE-OK` |
+| `arkui-page-invalid` | 2 | **P5-D0**：页面配置或 manifest 不可用：entry 预检的 `reason=page-invalid` 带 `detail=manifest-missing`（路径为空/不可读）或 `manifest-parse`（无可解析行）；两者 exit 2、绝不执行 |
+| `arkui-page-entry-missing` | 2 | **P5-D0**：页面 entry 不在构建期 `LOCAL_EXPORT` manifest 里，或 manifest 与 abc 字符串表交叉核对不一致；manifest 是唯一导出真相源，不按字符串表猜测 |
+| `arkui-page-failed` | 2 | **P5-D0**：页面执行期失败（例如 facade 缺页需要的全局导致 `ReferenceError`）或 D1 sink 调用失败；`appStarted=false`，失败不打印成功事件 |
 | `runtime-stub` | 2 | host 构建无运行时 |
 | `internal-error` | 2 | OOM、getcwd、mkdir/chmod/unlink/lstat/opendir/rmdir/truncate/write、意外 flock 等内部失败 |
 | `frame-size-invalid` | 2 | **P5-D1**：`--frame-size`/conf `frame_size` 非法（非 `WxH`、任一边不在 `1..=4096`、`W*H > 2,097,152`）。CLI 与 launcher 各校验一次；launcher 输出 `HAPSIM-FRAME-FAIL reason=frame-size-invalid size=<raw> appStarted=false`，页面不执行（sink 侧的纵深防御分支带 `detail=size-out-of-range`） |
@@ -2693,17 +2698,18 @@ bootstrapOnly=true`；config-only/dry-run 的 JSON 文档报告
 发 `HAPSIM-ENGINE-START-FAILED ... reason=<token>` 并写 fd 3 状态行；
 CLI 在 spawn 之前就失败的情况（未知选项、profile 解析、engine 文件
 不存在、显式 `--instance` 指向存活实例等）只返回 `--json` 的
-`error.code`（`usage|io|profile|config|unsupported`），没有 engine 事件，
-也没有 fd 3 状态。
+`error.code`（`usage|io|profile|profiles-missing|profiles-unreadable|config|unsupported|data-root-not-dedicated|fresh-partial`
+或某个 `hap-*`/`install-*` token），没有 engine 事件，也没有 fd 3 状态。
 
 **`--json` 契约**：成功时 stdout 恰好一个 JSON 文档，顶层
 `schemaVersion=1`。错误时也是恰好一个文档：
 `{"schemaVersion":1,"error":{"code":"<code>","message":"..."}}`，
 `code` 取
 `usage|io|profile|profiles-missing|profiles-unreadable|config|unsupported|data-root-not-dedicated|fresh-partial`
-或任一 `hap-*` token 之一（全部 exit 2）。`data-root-not-dedicated`、
-`hap-*` 与 `fresh-partial` 另带 `reason`（`hap-*` 的 `code` 与 `reason`
-相同），`hap-*` 还带 `path`，`fresh-partial` 还带
+或任一 `hap-*`/`install-*` token 之一（全部 exit 2）。`data-root-not-dedicated`、
+`hap-*`/`install-*` 与 `fresh-partial` 另带 `reason`（`hap-*`/`install-*`
+的 `code` 与 `reason` 相同），`hap-*`/`install-*` 还带 `path`，
+`fresh-partial` 还带
 `deleted[]`/`remaining[]`。
 `--names --json` 输出 `{schemaVersion,names:[...]}`；`run --json` 的
 run 文档在计划字段之外含 `mode`、`exitCode`、`instanceRunning`、

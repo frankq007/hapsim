@@ -503,7 +503,7 @@ SDK 自带的 libc++ 命名空间是 `std::__n1`，与镜像不兼容，所以
 再分发许可；在此之前，DIST 只记录 manifest 的版本与 SHA-256，由安装步骤
 从用户本地镜像提取。这一点优先于“可分发”的目标表述。
 
-**P3 现状（2026-12-21；docs at batch J commit，code/self-check at 5daf094 + 106d2a9 (batch K)）**：`native/engine` 的 OHOS 构建
+**P3 现状（2026-12-21；2026-12-24 复核）**：`native/engine` 的 OHOS 构建
 执行 `arkts/bootstrap` 编译出的 `hapsim-bootstrap.abc`，注册并查询 53 个注册
 项。ArkTS 侧只有 `Bootstrap`/`SamgrHost`/`FakeSAs`。其中 2 个是手写 SA
 （`ability_manager`=180、`bundle_manager`=401，描述符

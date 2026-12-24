@@ -25,7 +25,7 @@ facade”的进程内演示链。**进程内仍然没有真实 Ability/ACE**，�
 |---|---|---|
 | HAP 解包/校验（P4-A） | ZIP central directory + DEFLATE，校验 `module.json`/`config.json` 元数据；只预检，不安装、不写 data root、不 exec | [README.md](../README.md)「HAP 预检（P4-A）」、DESIGN §5 Step 1 |
 | 安装布局（P4-B） | 原子安装到 `<data-root>/data/bundles/<bundle>/<version>/`（`bundle.json` + `base.hap` + 解压树） | [README.md](../README.md)「HAP 安装与 bootstrap 入口（P4-B）」 |
-| bootstrap / ArkTS 执行（P3/P4） | engine 加载镜像 `libark_jsruntime.so`，按 `main_module`/`main_function` 调用 `Bootstrap.main(args)`；53 个注册项（2 个手写 SA + 51 个空壳） | [README.md](../README.md)「P1–P3 快速验证」、DESIGN §5 Step 6–7 |
+| bootstrap / ArkTS 执行（P3/P4） | engine 加载镜像 `libark_jsruntime.so`，按 `main_module`/`main_function` 调用 `Bootstrap.main(args)`；53 个注册项（2 个手写 SA + 51 个空壳） | [README.md](../README.md)「快速验证（P1–P6）」、DESIGN §5 Step 6–7 |
 | 页面执行与节点树（P5-D0） | `--with-arkui` 执行合成的 hello 页 abc，输出 `HAPSIM-VIEW-TREE n=2 types=Column>Text` | [README.md](../README.md)「P5-D0 页面执行开关」 |
 | CPU 真像素帧（P5-D1） | `--frame-out` 用自写最小光栅写 RGBA8/PAM/PNG，帧号与 SHA-256 可复核 | [README.md](../README.md)「P5-D1 软件帧 sink」 |
 | 本地假窗口 facade（P5-D2） | `--with-wm` 经同 SONAME `libwm.z.so` 走 `Window::Create`→`Show`→`Destroy`，`Show` 回调同一个 D1 sink | [README.md](../README.md)「P5-D2 本地窗口 facade」、DESIGN §18.3 |
@@ -35,7 +35,7 @@ AppRunner、没有真实 ACE/RenderService，所谓“成功”只是 bootstrap�
 facade）执行完成，不是应用被系统启动。`started` 事件的最终语义仍按方案 A
 落地（`HAPSIM-BOOTSTRAP-OK` + `reason=ok` 即成功事件），B/C 方案属 owner
 未决项（[DESIGN.md](../DESIGN.md) §18.1 第 20 项、§18.2 第 5 项；
-[README.md](../README.md) 开篇与「P1–P3 快速验证」）。
+[README.md](../README.md) 开篇与「快速验证（P1–P6）」）。
 
 ### 路径 B：真环境（`hapsim run --via-emulator`）
 
@@ -60,9 +60,9 @@ exit 2，只有 `HAPSIM_ALLOW_EMU_SKIP=1` 才 exit 0；**skip 不是 pass，两�
 | 阶段 | 交付 | 验证 | 出处 |
 |---|---|---|---|
 | P1 | `launcher.conf`、实例目录、`flock`、`control.sock` bind、param 灌入、engine stub 的 `runtime=stub appStarted=false` exit 2 | `native/engine/selftest.sh` + `p1.sh` + `cargo test` | README「状态」表、DESIGN §5 Step 3–4 |
-| P2 | `profiles` / `instances` / `path` / `completion` / `--fresh` / `--engine` / `run --headless` | `p1.sh` | README「P1–P3 快速验证」、DESIGN §12 P2 |
-| P3 | `arkts/bootstrap` 的 SamgrHost + 53 个注册项；engine 在镜像 ArkVM 上执行 `Bootstrap.main(args)` | `p3.sh` + `arkts/bootstrap/selftest.js` | README「P1–P3 快速验证」、DESIGN §7.4–7.5 |
-| P4-A | HAP 元数据预检：ZIP64/多盘/加密/未知压缩/路径逃逸/符号链接/zip-bomb fail-closed，`hap_meta` 校验接线 | `cargo test`（`hapsim-hap`）+ `p4.sh`（32 fixture） | README「HAP 预检（P4-A）」、DESIGN §18.1 第 18 项 |
+| P2 | `profiles` / `instances` / `path` / `completion` / `--fresh` / `--engine` / `run --headless` | `p1.sh` | README「快速验证（P1–P6）」、DESIGN §12 P2 |
+| P3 | `arkts/bootstrap` 的 SamgrHost + 53 个注册项；engine 在镜像 ArkVM 上执行 `Bootstrap.main(args)` | `p3.sh` + `arkts/bootstrap/selftest.js` | README「快速验证（P1–P6）」、DESIGN §7.4–7.5 |
+| P4-A | HAP 元数据预检：ZIP64/多盘/加密/未知压缩/路径逃逸/符号链接/zip-bomb fail-closed，`hap_meta` 校验接线 | `cargo test`（`hapsim-hap`）+ `p4.sh`（`tests/hap/` 41 个提交 fixture，另运行时生成变体） | README「HAP 预检（P4-A）」、DESIGN §18.1 第 18 项 |
 | P4-B | 原子安装 + run 接线 + `Bootstrap.main(args)` 入口与 argv 契约 | `cargo test`（`hapsim-install`）+ `p4.sh` + `selftest.sh` fake ArkVM | README「HAP 安装与 bootstrap 入口（P4-B）」、DESIGN §18.1 第 19–20 项 |
 | P6-D | HAP 预检的确定性变异模糊：固定种子+固定算子生成 106 例，真实 CLI 断言 exit 0/2、无 panic、stderr 单行、`hap-*` typed code、限额不可绕过、合法注释注入不回显 | `tests/integration/p6d-fuzz.sh`（`run-all.sh` P4 之后，≤60s） | README「tests/integration/p6d-fuzz.sh」、DESIGN §5 Step 1 P6-D |
 | P6-E | engine conf/arg 解析的确定性变异模糊：固定种子（`[0,1,2,7,13]`）+固定算子生成 140 例基线，宿主 engine + 真实 CLI 断言 exit 0/2、无 panic、失败类型化（`config-error`/`usage-error`/宿主 `runtime-stub`）、param 层序与 `persist.para` 只读、`HAPSIM-*` 物理行不可注入（conf/argv 的换行/CR 不伪造新事件行）、非 UTF-8 argv 不再 panic | `tests/integration/p6e-fuzz.sh`（`run-all.sh` P6-D 之后，≤60s，跑两遍比对） | README「tests/integration/p6e-fuzz.sh」、DESIGN §7.13 P6-E |
@@ -196,7 +196,7 @@ tests/integration/p5d2.sh     # 本地窗口 facade
 tests/integration/p5d3e.sh    # --via-emulator 硬门禁（fake hdc）
 ```
 
-一条命令全跑与软门语义见 [README.md](../README.md)「P1–P3 快速验证」与
+一条命令全跑与软门语义见 [README.md](../README.md)「快速验证（P1–P6）」与
 `tests/integration/run-all.sh`：缺镜像 sysroot 时 P3 段打印
 `HAPSIM-P1-P3-SKIPPED` 并以 exit 2 结束，只有显式 `HAPSIM_ALLOW_P3_SKIP=1`
 才 exit 0；P5 软门缺前置时打印 `HAPSIM-P5-SKIPPED reason=…`，只有

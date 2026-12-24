@@ -1,0 +1,31 @@
+# docs/ 索引
+
+本目录放**事实汇总、评估与验证证据**；规范契约以
+[DESIGN.md](../DESIGN.md) 为准，使用与能力边界以
+[README.md](../README.md) 为准。本页只索引现有文件，不新增结论。
+
+“最后更新”按 `git log -1 --format='%ad %h' --date=short -- <file>` 记录
+（本批 P6-I 之前的状态）；P6-I 只改文案/索引，不改变各文档的结论。
+
+| 文件 | 用途 | 当前状态 | 最后更新依据 |
+|---|---|---|---|
+| [README.md](README.md) | 本索引：各文档用途、状态与更新依据 | 2026-12-24 新建（P6-I） | 本批提交（P6-I） |
+| [RUNTIME-FROM-IMAGE.md](RUNTIME-FROM-IMAGE.md) | 用 HarmonyOS 模拟器镜像的 so 作运行时：镜像事实、库搜索顺序、提取工具、P0/P0.5/P0.6/P4 的 ABI 与验证 | 参考/证据文档，P0–P0.6 与 P4 入口已验证；不是门禁，契约以 DESIGN 为准 | 2026-12-23 `87d81c9`；P6-I 仅清理历史批次引用 |
+| [P5-SUMMARY.md](P5-SUMMARY.md) | P1–P5-D4 事实汇总：两条执行路径、组件能力、关键裁决与不做项、数字/复现、已知限制 | 当前有效；计数与 README 对齐（`cargo test` 241 = 216 + 25；shim 198 checks + 消毒 9 checks） | 2026-12-24 `bcf2239`；P6-I 更新 README 章节引用与 p4 fixture 计数 |
+| [O4-EMULATOR.md](O4-EMULATOR.md) | P5-D4-O4：在真实模拟器上跑真实 HAP 的验证结果、脚本、证据、角色分工与接口草案 | 已验证证据（依赖真模拟器/hdc/签名 HAP）；软门禁 `p5d3e-real.sh` 的契约见 DESIGN §19 | 2026-12-24 `e531bb9` |
+| [P6-MULTI-MODULE.md](P6-MULTI-MODULE.md) | P6-2B 多模块/HSP 现状评估与 fail-closed 修复；P6-2C 窄口径 HSP 的 CLI/JSON/回滚契约与限制 | 当前有效：单 HAP 路径拒绝 HSP 依赖/shared 模块；`--via-emulator` 多包已实现；更宽 HSP 支持未实现 | 2026-12-24 `e531bb9` |
+| [P6-DIFFERENTIAL.md](P6-DIFFERENTIAL.md) | P6-G：静态预检 vs 模拟器 `hdc install` 的一轮差分证据（23 个样本、sha256/来源、逐条结论、bundleName 语法修复、复现命令、未覆盖项） | 一次性证据（HEAD `4f6845b` 时采集），**不接门禁**；结论用于 bundleName 规则，未在本批复跑 | 2026-12-24 `a0ff1c5` |
+
+## 维护工具
+
+- [tools/docs-token-check.py](../tools/docs-token-check.py)：从代码抽取
+  reason 常量、`HAPSIM-*` 事件 token 与 `hap-*`/`install-*` 错误码，和
+  DESIGN 表逐项比对。**不进 `run-all.sh`**（P6-I 约定）。用法：
+
+  ```bash
+  python3 tools/docs-token-check.py
+  ```
+
+  退出码 0 表示没有“文档有码无”、没有代码存在但 DESIGN 未提及的 reason
+  token，也没有 reason→exit 映射不一致；`CODE-ONLY event tokens` 只作
+  信息列出（可能是有意省略的内部/自检前缀）。
