@@ -4330,10 +4330,31 @@ manifest → 自检回放 → 反序卸载本次命令成功安装的前缀 → 
   （发生在拉起前/时；真 `stop.sh` 无实例时 exit 0，是无害 no-op）都 →
   `emulator-start-failed` exit 2（detail 带 `rc=N`、`timed out` 或 `rc=?`），
   并先尽力 stop（`start.sh` 自己在 exit 5/7 前也调 `stop.sh`；Rust 侧再停一次
-  幂等）。stop 失败只发 `HAPSIM-RECORD-WARN`，不改结果。停止链路：模拟器是
-  `start.sh` 里 `nohup timeout -k 10 … &` 的孙进程、不是 recorder 的直接子进程，
-  `stop.sh` 按 `emulator/Emulator -start <instance>` pgrep 定位它；pgrep 匹配不到
-  `O4_EMULATOR` 的实际路径时回退到 start.sh 写下的 pidfile。**两条路径都只对
+  幂等）。停止结果分三态并**一律打一行事件**（PM D8）：
+  `HAPSIM-O5-EMULATOR-STOP ok detail=stopped|not-running`，或
+  `HAPSIM-O5-EMULATOR-STOP failed state=<rc|signalled|timed-out|spawn-error> rc=<N|-> detail=<...>`
+  （detail 为 `stop.sh_rc=N`、`stop.sh_signalled`、`timed_out`、
+  `cannot_execute_…`，经与 engine 相同的消毒谓词，单 token）。失败时另发既有
+  `HAPSIM-RECORD-WARN reason=emulator-stop-failed detail=<same>`，但 WARN
+  不是唯一痕迹。**录制成功路径**上的停止失败/被打断：先落盘证据
+  （`emulator/uninstall.json` 含 `stop` 对象并刷新 `SHA256SUMS`），再以新
+  reason `emulator-stop-failed` exit 1 结束（与 `uninstall-failed` 同族；
+  两者同时出现时先报 `uninstall-failed`）。**录制失败路径**（已有非 0 主
+  reason）上的停止失败仍只 WARN/事件，不覆盖主错误码（既有 F3 裁决）。
+  `not-running` 保持成功但 detail 明示。
+- **停止超时独立于 `--timeout`（PM D7）**：`--timeout` 只有一条含义——每条
+  hdc 设备命令上限（含就绪轮询里每次探测的那一条调用）；它**不约束
+  停止链**。停止预算 `stop_budget()` 读取与 `stop.sh` 同源的
+  `O4_STOP_TIMEOUT`（秒，默认 60；即 `Emulator -stop` 的等待上限），再加
+  30 s margin（覆盖 TERM 5 s + KILL 1 s）。`EmulatorGuard` 与 `stop_now`
+  全部使用该预算，因此 `--timeout 2` 不会在 2 s 掐死一个 8 s 的正常停止。
+  停止链路：模拟器是 `start.sh` 里 `nohup timeout -k 10 … &` 的孙进程、
+  不是 recorder 的直接子进程，`stop.sh` 按 `emulator/Emulator -start
+  <instance>` pgrep 定位它。默认 `$O4_CLT_ROOT/bin/Emulator` 是 272 B 的 bash
+  wrapper，`exec` 到 `emulator/Emulator`（同一 pid，argv[0] 变为实际路径），
+  所以**默认安装下 pgrep 可命中**；只有自定义 `--emulator-start`/`O4_EMULATOR`
+  的路径不含 `emulator/Emulator`（或运行时隐藏 cmdline）时才回退到 start.sh
+  写下的 pidfile。**两条路径都只对
   argv 匹配的实例生效**：pidfile 必须自报 instance 与 O4_WORK，且
   `/proc/<pid>/cmdline` 的 token 中同时出现 `-start <instance>` 与
   `-instancePath <O4_WORK>/deployed`（`-start` 与实例名是两个独立 argv 元素，
@@ -4347,6 +4368,11 @@ manifest → 自检回放 → 反序卸载本次命令成功安装的前缀 → 
   的 armed guard 事后让 `stop.sh` 找到孙进程的唯一线索。
   `tests/integration/p7b-stop-identity.sh`（宿主-only，无模拟器/KVM/网络）用
   本脚本自起的替身看守上述正反格。启动前已存在的实例不动。
+- **ETXTBSY 有界重试（PM D9）**：`spawn` 只对 `Text file busy` 症状重试，
+  最多 40 次、间隔 5 ms（等待合计 ≤200 ms，另加命令自身耗时）；耗尽后原样
+  返回最后一次 `spawn_error`（不吞错、不改 rc）。start/stop 脚本与
+  probe/hdc 链（`hdc list targets`、`bm uninstall`、`bm dump` 等）共用同一
+  helper。机制与实测复现率见 `docs/P7-B-NOTES.md`。
 - **卸载与证明**：只卸载本次命令成功执行 `install` 的前缀，按反序逐包
   `bm uninstall -n <bundle> -m <module>`。`hdc install -r` 无法区分本次新装
   与设备上原有的同 bundle 安装，因此**要求干净基线**（见
@@ -4357,17 +4383,23 @@ manifest → 自检回放 → 反序卸载本次命令成功安装的前缀 → 
   240 字符的 `probeSummary` 只作证据）才算 `absent=true`。
   rc≠0、信号终止、超时、空输出、设备离线类文案（如 `[Fail]ExecuteCommand
   need connect-key?…`，rc 同样为 0）都证明不了卸载，一律 `uninstall-failed`
-  exit 1——不把「输出不含 bundle 名」当作已卸载。结果写入
+  exit 1——不把「输出不含 bundle 名」当作已卸载。逐包失败 detail 区分
+  「命令没跑起来」（spawn，`could not start`）与「输出不符」
+  （`did not report success`），不共用一个句子。结果写入
   `emulator/uninstall.json`（每包 `uninstall=ok|failed`、`ok`、`absent`、
-  `probeRc`（被信号杀时为 `null`）、`probeVerdict`、`probeSummary`），并刷新
-  `SHA256SUMS`。
+  `probeRc`（被信号杀时为 `null`）、`probeVerdict`、`probeSummary`，成功
+  路径另有 `stop` 对象 `{state, rc, detail}`），并刷新 `SHA256SUMS`。
+  `HAPSIM-O5-UNINSTALL` 事件行带 `probeRc=<N|null>`，与 json 一致。
   卸载/复查失败同样先落盘该证据（录制成功、输出目录仍在时）再以
   `uninstall-failed` exit 1 报告；录制已写出时保留输出并报告路径，明确
   “录制已出、清理失败”。
-- **超时**：`--timeout` 仍只约束每条设备命令；`--max-runtime SEC`（默认
-  900）是整轮上限，超出为 `record-timeout` exit 1（record/replay 仍不使用
-  124 或 3）。检查发生在阶段/步骤边界；信号/提前返回是 Drop 级清理，
-  SIGKILL/断电不做崩溃级保证。
+- **超时**：`--timeout` 只有一条含义——每条设备（hdc）命令的上限，含就绪
+  轮询里每次探测那一条 hdc 调用；**不约束停止链**（见上，独立
+  `stop_budget()`）。各预算来源：`start.sh` 单次尝试 = `ready_ms + 120 s`
+  （`HAPSIM_EMU_READY_MS`，默认 300 s）；就绪窗口 = `ready_ms`（默认
+  15 s）；停止 = `O4_STOP_TIMEOUT + 30 s`（默认 60 + 30 s）。`--max-runtime SEC`（默认 900）是整轮上限，超出为
+  `record-timeout` exit 1（record/replay 仍不使用 124 或 3）。检查发生在
+  阶段/步骤边界；信号/提前返回是 Drop 级清理，SIGKILL/断电不做崩溃级保证。
 - **schema 一致**：无人值守复用同一个 `record_inner`，manifest、
   `record-info.json`、`input/events.json` 与手动 record 逐字段一致；
   `uninstall.json` 只是额外证据。录制后跑一次主机回放自检；卸载成功路径在
@@ -4438,8 +4470,9 @@ HAPSIM-RECORD-INPUT seq=2 kind=click id=p6_home_tap x=628 y=885 duration_ms=0
 HAPSIM-RECORD-INPUT seq=3 kind=key id=Back duration_ms=0
 HAPSIM-RECORD-INPUT seq=4 kind=swipe id=p6_settings_rows x=628 y=2328 x2=628 y2=854 velocity=20000
 HAPSIM-RECORD-LOG seq=1 lines=42 truncated=0
-HAPSIM-O5-UNINSTALL ok|failed packages=<n> absent=<true|false>
+HAPSIM-O5-UNINSTALL ok|failed packages=<n> absent=<true|false> probeRc=<N|null>
 HAPSIM-O5-EMULATOR-STOP ok detail=<stopped|not-running>
+HAPSIM-O5-EMULATOR-STOP failed state=<rc|signalled|timed-out|spawn-error> rc=<N|-> detail=<sanitized>
 HAPSIM-RECORD-DONE steps=2 frames=2 out= manifest_sha256=<hex>
 HAPSIM-RECORD-FAIL reason=<token> detail=<sanitized>
 HAPSIM-REPLAY-START bundle= manifest= manifest_sha256=<hex>
@@ -4477,6 +4510,7 @@ UITree 的 bounds 现算（跨趟可能差 1 px，例如同一 swipe 在
 | record | `record-timeout` | 1 | **P7-B ③**：无人值守整轮 `--max-runtime` 用尽 |
 | record | `uninstall-failed` | 1 | **P7-B ③**：反序卸载或 `bm dump -n` 复查失败（录制已写出时保留并报告路径） |
 | record | `emulator-start-failed` | 2 | **P7-B ③**：`start.sh` spawn 成功后非 0 退出、超时或被信号终止（4=已运行按成功处理但不接管停止；其余先 best-effort stop） |
+| record | `emulator-stop-failed` | 1 | **P7-B ③**：录制成功、但本次启动的 `stop.sh` 失败/被中断；先落盘 `emulator/uninstall.json`（含 `stop` 对象）并刷新 `SHA256SUMS`，再报告；录制失败路径不覆盖主 reason |
 | record | `missing-display` / `missing-kvm` / `missing-tools` / `missing-instance` / `missing-emulator` | 2,0 | **P7-B ③**：`HAPSIM-O5-SKIPPED reason=...` 的五个值（stderr 单行；stdout 仍输出 `skipped=true` 的 `hapsim-o5-record` JSON）；默认 exit 2，仅 `HAPSIM_ALLOW_EMU_SKIP=1` 时 exit 0。probe 链五支由注入路径参数化单测覆盖；`missing-tools`/`missing-emulator` 的另外两个产地（hdc 解析失败 / start 脚本路径无法解析；stop 派生自 start）由 `unattended_inner` 实际调用的映射函数单测覆盖（断言返回的 `Skipped` 值）；`--hdc` 或 `HAPSIM_HDC` 设了却不可用是 `hdc-missing` exit 2，不是 skip，也不受 `HAPSIM_ALLOW_EMU_SKIP` 影响；2,0 由 `tests/integration/p7b-unattended.sh` 看守 |
 | replay | `manifest-missing` / `manifest-invalid` | 2 | 缺失 / JSON、schema 或上限失败 |
 | replay | `bundle-mismatch` | 2 | `--bundle` 与 manifest 不符 |

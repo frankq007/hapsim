@@ -84,6 +84,7 @@ record-steps-invalid	o5-record	2	DESIGN 19 P7-B 3: step script malformed/outside
 record-timeout	o5-record	1	DESIGN 19 P7-B 3: unattended --max-runtime elapsed
 uninstall-failed	o5-record	1	DESIGN 19 P7-B 3: unattended uninstall or bm dump absence probe failed
 emulator-start-failed	o5-record	2	DESIGN 19 P7-B 3: start.sh exited non-zero (4 already-running excluded)
+emulator-stop-failed	o5-record	1	DESIGN 19 P7-B 3: recorded successfully but stop.sh failed/was interrupted (evidence including the stop object is persisted first; the recording-failure path keeps its own reason)
 missing-display	o5-record-skip	2,0	DESIGN 19 P7-B 3: HAPSIM-O5-SKIPPED value; 2 default, 0 with HAPSIM_ALLOW_EMU_SKIP=1
 missing-kvm	o5-record-skip	2,0	DESIGN 19 P7-B 3: HAPSIM-O5-SKIPPED value; 2 default, 0 with HAPSIM_ALLOW_EMU_SKIP=1
 missing-tools	o5-record-skip	2,0	DESIGN 19 P7-B 3: HAPSIM-O5-SKIPPED value; 2 default, 0 with HAPSIM_ALLOW_EMU_SKIP=1. Value from the probe chain (emulator/hdc not executable) and from unattended_inner when no hdc source exists without an explicit --hdc; both producers are unit-tested (the probe chain by injected paths, the second at the mapping layer). A set-but-unusable --hdc/HAPSIM_HDC is hdc-missing exit 2, never this skip

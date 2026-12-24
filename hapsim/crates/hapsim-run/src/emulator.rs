@@ -28,7 +28,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -827,7 +827,7 @@ fn rollback(
     let mut parts = Vec::new();
     for index in rollback_order(installed) {
         let package = &packages[index];
-        let status = uninstall(hdc, device, bundle, package, timeout);
+        let status = uninstall(hdc, device, bundle, package, timeout).status;
         reports[index].uninstall = Some(status);
         if total > 1 {
             eprintln!(
@@ -849,6 +849,32 @@ fn rollback(
     parts.join(", ")
 }
 
+/// Result of one module uninstall: the recorded status plus a detail that
+/// distinguishes "the command could not be started" from "it ran but did not
+/// report success".  Callers that only need the status read [`Self::status`];
+/// the cleanup evidence keeps the detail so a spawn failure is never reported
+/// with the same sentence as an output mismatch.
+pub(crate) struct UninstallResult {
+    pub(crate) status: StepStatus,
+    pub(crate) failure: Option<String>,
+}
+
+impl UninstallResult {
+    fn ok() -> UninstallResult {
+        UninstallResult {
+            status: StepStatus::Ok,
+            failure: None,
+        }
+    }
+
+    fn failed(failure: String) -> UninstallResult {
+        UninstallResult {
+            status: StepStatus::Failed,
+            failure: Some(failure),
+        }
+    }
+}
+
 /// Remove one package installed by this run.  Both roles use the
 /// module-scoped form (`bm uninstall -n <bundle> -m <module>`): the image
 /// removes exactly that module (P6-2B verified it for the HSP; the P6-2C
@@ -863,22 +889,29 @@ pub(crate) fn uninstall(
     bundle: &str,
     package: &EmulatorPackage,
     timeout: Duration,
-) -> StepStatus {
+) -> UninstallResult {
     let out = hdc_shell(
         hdc,
         device,
         &bm_uninstall_command(bundle, &package.module),
         timeout,
     );
-    if out.spawn_error.is_some() {
-        return StepStatus::Failed;
+    if let Some(err) = out.spawn_error {
+        return UninstallResult::failed(format!(
+            "bm uninstall module '{}' could not start: {err}",
+            package.module
+        ));
     }
     let text = out.text().to_lowercase();
     if !out.timed_out && out.ok && text.contains("uninstall bundle successfully") {
-        StepStatus::Ok
-    } else {
-        StepStatus::Failed
+        return UninstallResult::ok();
     }
+    UninstallResult::failed(format!(
+        "bm uninstall module '{}' did not report success (rc={}{})",
+        package.module,
+        out.exit_label(),
+        if out.timed_out { " (timeout)" } else { "" }
+    ))
 }
 
 fn bm_uninstall_command(bundle: &str, module: &str) -> String {
@@ -1416,9 +1449,29 @@ impl CmdOutput {
 /// exits.  A custom `--emulator-start` may background the emulator without
 /// redirecting its stdout, so a pipe write end can stay open long after the
 /// script (and even after a timeout kill) is gone; waiting for EOF there would
-/// block indefinitely.  Returning the bytes seen so far is correct: the
-/// recorder never needs the tail of a timed-out start log, and the outcome
-/// (timeout, rc, stop) must not depend on a leaked writer.
+/// block indefinitely.
+///
+/// The bound is only safe because every text consumer fails closed when the
+/// tail is missing (audited call sites):
+/// * `hdc list targets` (`select_device`, `unattended_inner`): a target in the
+///   lost tail is simply absent from the parse, so the result is zero or
+///   multiple targets -> error, never a guessed device;
+/// * `install`, `bm uninstall`, `aa start`, `snapshot_display`,
+///   `uitest dumpLayout`: success requires a positive marker, so a truncated
+///   read is a failure (`install-failed` / uninstall failure / `launch-failed`
+///   / `collect-failed`), never success;
+/// * the readiness probe (`uitest dumpLayout; cat`): missing JSON means "not
+///   ready", and the wait fails at its deadline;
+/// * the `bm dump` absence probe: the registered not-found text is required,
+///   so a truncated read is `unproven` (`uninstall-failed`);
+/// * `stop_detail`: only the two success subclasses come from text.  A lost
+///   "is not running" tail can mislabel `not-running` as `stopped`; both are
+///   successful stops and a failed stop is judged by rc/timed_out, never by
+///   text, so no failure can be reported as success.  This residual boundary
+///   is recorded in docs/P7-B-NOTES.md.
+///
+/// The recorder never needs the tail of a timed-out start log: its outcome
+/// (timeout, rc, stop) comes from the process status, not the text.
 const READER_GRACE: Duration = Duration::from_millis(500);
 
 /// Read a pipe into a shared buffer so the parent can take a partial snapshot
@@ -1464,14 +1517,49 @@ fn finish_reader(
     bytes
 }
 
+/// `ETXTBSY` (errno 26, "Text file busy") can surface on `spawn` when another
+/// thread of this process forks while a just-written fake script's write
+/// descriptor is briefly inherited, or when a harness rewrites a script
+/// concurrently.  Retry only that symptom, for both the start/stop scripts and
+/// the hdc/probe chain (one shared helper): at most 40 attempts, 5 ms apart
+/// (≤200 ms of waiting total, plus the command's own runtime).  Every other
+/// error, and the last attempt's error when the budget is exhausted, is
+/// returned unchanged: never swallowed, and the exit code/shape of a command
+/// that did run is untouched.
+const TEXT_BUSY_RETRIES: usize = 40;
+const TEXT_BUSY_SLEEP: Duration = Duration::from_millis(5);
+
+fn is_text_busy(err: &io::Error) -> bool {
+    err.raw_os_error() == Some(26) || err.to_string().contains("Text file busy")
+}
+
+fn retry_text_busy<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut attempts = 0usize;
+    loop {
+        match attempt() {
+            Ok(value) => return Ok(value),
+            Err(err) if is_text_busy(&err) && attempts + 1 < TEXT_BUSY_RETRIES => {
+                attempts += 1;
+                std::thread::sleep(TEXT_BUSY_SLEEP);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+fn spawn_retrying_text_busy(program: &Path, args: &[String]) -> io::Result<Child> {
+    retry_text_busy(|| {
+        Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+    })
+}
+
 pub(crate) fn run_command(program: &Path, args: &[String], timeout: Duration) -> CmdOutput {
-    let mut child = match Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
+    let mut child = match spawn_retrying_text_busy(program, args) {
         Ok(child) => child,
         Err(err) => {
             return CmdOutput {
@@ -1682,36 +1770,14 @@ mod tests {
         path
     }
 
-    /// `Command::spawn` can report ETXTBSY when another test thread forks
-    /// while `command_script` still holds the script's write descriptor: that
-    /// child inherits the descriptor, so the exec sees a busy text file even
-    /// though this thread has since closed its copy.  Retry only that symptom,
-    /// briefly; any other spawn failure, and every successful spawn
-    /// (including a timeout), is returned unchanged.  `run_command` keeps its
-    /// semantics — this is a test-side fixture concern.
-    fn run_command_retrying_text_busy(
-        program: &Path,
-        args: &[String],
-        timeout: Duration,
-    ) -> CmdOutput {
-        for _ in 0..40 {
-            let out = run_command(program, args, timeout);
-            let text_busy = out
-                .spawn_error
-                .as_ref()
-                .is_some_and(|err| err.to_string().contains("Text file busy"));
-            if !text_busy {
-                return out;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        run_command(program, args, timeout)
-    }
+    // The ETXTBSY retry used to live here as a test-only wrapper; it is now
+    // the shared `spawn_retrying_text_busy` used by `run_command` itself, so
+    // these tests exercise the same path production does.
 
     #[test]
     fn a_timed_out_command_keeps_its_shape() {
         let script = command_script("timeout-shape", "#!/bin/sh\nsleep 30\n");
-        let out = run_command_retrying_text_busy(&script, &[], Duration::from_millis(200));
+        let out = run_command(&script, &[], Duration::from_millis(200));
         assert!(
             out.spawn_error.is_none(),
             "spawn failed instead of timing out: {:?}",
@@ -1732,7 +1798,7 @@ mod tests {
         // so an unbounded join shows up as a slow red, not a pass at 5 s.
         let script = command_script("timeout-grandchild", "#!/bin/sh\nsleep 10 &\nsleep 30\n");
         let started = Instant::now();
-        let out = run_command_retrying_text_busy(&script, &[], Duration::from_millis(200));
+        let out = run_command(&script, &[], Duration::from_millis(200));
         let elapsed = started.elapsed();
         assert!(
             out.spawn_error.is_none(),
@@ -1745,6 +1811,102 @@ mod tests {
             elapsed < Duration::from_secs(3),
             "run_command blocked on a leaked pipe writer for {elapsed:?}"
         );
+        let _ = fs::remove_dir_all(script.parent().unwrap());
+    }
+
+    #[test]
+    fn a_late_grandchild_line_survives_the_bounded_reader_grace() {
+        // The direct child exits at once, but its background child keeps the
+        // pipe for ~150 ms and then writes one complete line.  The grace must
+        // keep draining until that line arrives, while still returning inside
+        // the 500 ms bound (a `READER_GRACE=1ms` mutant loses the line).
+        let script = command_script(
+            "late-line",
+            "#!/bin/sh\n( sleep 0.15; echo late-line ) &\nexit 0\n",
+        );
+        let started = Instant::now();
+        let out = run_command(&script, &[], Duration::from_millis(100));
+        let elapsed = started.elapsed();
+        assert!(
+            out.spawn_error.is_none(),
+            "spawn failed: {:?}",
+            out.spawn_error
+        );
+        assert!(out.ok);
+        assert!(
+            elapsed < READER_GRACE,
+            "finish_reader held the caller for {elapsed:?}, past the grace"
+        );
+        assert!(
+            out.text().contains("late-line"),
+            "the late complete line was lost: {:?}",
+            out.text()
+        );
+        let _ = fs::remove_dir_all(script.parent().unwrap());
+    }
+
+    /// The retry helper names the exact bound and returns the last error
+    /// unchanged when every attempt reports ETXTBSY.
+    #[test]
+    fn text_busy_retry_is_bounded_and_returns_the_last_error() {
+        let mut attempts = 0usize;
+        let started = Instant::now();
+        let err = retry_text_busy(|| {
+            attempts += 1;
+            Err::<(), _>(io::Error::from_raw_os_error(26))
+        })
+        .expect_err("an always-busy attempt must fail");
+        assert_eq!(attempts, TEXT_BUSY_RETRIES, "retry count drifted");
+        assert_eq!(err.raw_os_error(), Some(26), "the original error was replaced");
+        assert!(err.to_string().contains("Text file busy"), "{err}");
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "40 x 5 ms must stay far below a second, was {:?}",
+            started.elapsed()
+        );
+        // A non-ETXTBSY error is returned on the first attempt, not retried.
+        let mut attempts = 0usize;
+        let err = retry_text_busy(|| {
+            attempts += 1;
+            Err::<(), _>(io::Error::from_raw_os_error(13))
+        })
+        .expect_err("EACCES must fail");
+        assert_eq!(attempts, 1);
+        assert_eq!(err.raw_os_error(), Some(13));
+    }
+
+    #[test]
+    fn uninstall_distinguishes_a_spawn_failure_from_an_output_mismatch() {
+        let package = EmulatorPackage {
+            hap: PathBuf::from("/x/app.hap"),
+            role: PackageRole::Entry,
+            module: "entry".to_string(),
+        };
+        // Nothing was spawned: the detail names the execution failure.
+        let missing = uninstall(
+            Path::new("/nonexistent/hdc"),
+            "127.0.0.1:5555",
+            "com.example.app",
+            &package,
+            Duration::from_millis(100),
+        );
+        assert_eq!(missing.status, StepStatus::Failed);
+        let detail = missing.failure.expect("a spawn failure keeps its detail");
+        assert!(detail.contains("could not start"), "{detail}");
+        assert!(!detail.contains("did not report success"), "{detail}");
+        // It ran but printed no success marker: a different sentence.
+        let script = command_script("uninstall-no-marker", "#!/bin/sh\necho nope\nexit 0\n");
+        let bad = uninstall(
+            &script,
+            "127.0.0.1:5555",
+            "com.example.app",
+            &package,
+            Duration::from_millis(200),
+        );
+        assert_eq!(bad.status, StepStatus::Failed);
+        let detail = bad.failure.expect("an output mismatch keeps its detail");
+        assert!(detail.contains("did not report success"), "{detail}");
+        assert!(!detail.contains("could not start"), "{detail}");
         let _ = fs::remove_dir_all(script.parent().unwrap());
     }
 

@@ -100,11 +100,12 @@ o4_prepare_instance() {
 }
 
 # start.sh records the background job it launched here (the `nohup timeout -k
-# 10 ... Emulator -start ...` wrapper, whose child is the real emulator).
-# The file is keyed by O4_WORK/O4_INSTANCE (its path) and repeats both in its
-# body, so a pidfile copied from another work tree is not trusted: the argv
-# criterion below alone would widen identity to "same instance name anywhere on
-# the host".
+# 10 ... Emulator -start ...` wrapper; with the default 272 B
+# bin/Emulator wrapper the same pid execs emulator/Emulator, so argv[0] ends up
+# naming the real binary).  The file is keyed by O4_WORK/O4_INSTANCE (its path)
+# and repeats both in its body, so a pidfile copied from another work tree is
+# not trusted: the argv criterion below alone would widen identity to "same
+# instance name anywhere on the host".
 o4_pidfile() { printf '%s/deployed/%s/emulator.pid' "$O4_WORK" "$O4_INSTANCE"; }
 
 # Read /proc/<pid>/cmdline as one space-separated string.  Failure to read
@@ -187,15 +188,17 @@ o4_pidfile_pid() {
 
 # Print the running emulator PID for this instance, if any.
 #
-# pgrep matches the shipped path component `emulator/Emulator`; when
-# O4_EMULATOR points somewhere else (the default is $O4_CLT_ROOT/bin/Emulator)
-# or the runtime hides cmdlines, it sees nothing.  The pidfile start.sh writes
-# is the fallback, so stop.sh still reaches the instance the recorder started
-# even though the emulator is a grandchild of the start script rather than a
-# direct child the recorder could kill.  The fallback is identity-checked:
-# an unrelated live pid, a dead pid, a pidfile from another work tree, or an
-# unreadable /proc/cmdline is "not running" (and the stale file is removed),
-# never "this instance".
+# pgrep matches the shipped path component `emulator/Emulator`.  The default
+# `$O4_CLT_ROOT/bin/Emulator` is a 272 B bash wrapper that execs
+# `emulator/Emulator` (same pid, argv[0] becomes the real path), so a default
+# install is visible to pgrep.  The pidfile start.sh writes is the fallback for
+# a custom `--emulator-start`/`O4_EMULATOR` whose path does not contain
+# `emulator/Emulator` (or a runtime that hides cmdlines); it is also what lets
+# stop.sh reach the instance the recorder started even though the emulator is
+# a grandchild of the start script rather than a direct child the recorder
+# could kill.  The fallback is identity-checked: an unrelated live pid, a dead
+# pid, a pidfile from another work tree, or an unreadable /proc/cmdline is
+# "not running" (and the stale file is removed), never "this instance".
 o4_running_pid() {
   local pid file
   pid="$(pgrep -f "emulator/Emulator -start $O4_INSTANCE( |$)" 2>/dev/null | head -n1 || true)"

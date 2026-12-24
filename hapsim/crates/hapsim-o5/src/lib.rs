@@ -90,6 +90,10 @@ pub const RECORD_TIMEOUT: &str = "record-timeout";
 /// P7-B ③: unattended cleanup failed: an uninstall did not report success, the
 /// bundle was still on the device, or the absence probe could not run.
 pub const UNINSTALL_FAILED: &str = "uninstall-failed";
+/// P7-B ③: a successful recording wants to stop the emulator this run started,
+/// but `stop.sh` failed or was interrupted.  The evidence (including the stop
+/// result) is persisted before this is reported; exit 1 like uninstall-failed.
+pub const EMULATOR_STOP_FAILED: &str = "emulator-stop-failed";
 /// P7-B ③: `tools/emulator/start.sh` exited non-zero (other than 4, already
 /// running, which is accepted without taking over the stop).
 pub const EMULATOR_START_FAILED: &str = "emulator-start-failed";

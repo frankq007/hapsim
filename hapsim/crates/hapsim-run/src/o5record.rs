@@ -30,8 +30,8 @@ use hapsim_o5::manifest::{
 };
 use hapsim_o5::png::{decode_guest_png, encode_d1_png, Frame};
 use hapsim_o5::{
-    O5Error, EMULATOR_START_FAILED, O5_SKIP_MISSING_DISPLAY, O5_SKIP_MISSING_EMULATOR,
-    O5_SKIP_MISSING_INSTANCE, O5_SKIP_MISSING_KVM, O5_SKIP_MISSING_TOOLS,
+    O5Error, EMULATOR_START_FAILED, EMULATOR_STOP_FAILED, O5_SKIP_MISSING_DISPLAY,
+    O5_SKIP_MISSING_EMULATOR, O5_SKIP_MISSING_INSTANCE, O5_SKIP_MISSING_KVM, O5_SKIP_MISSING_TOOLS,
     RECORD_APP_NOT_ALLOWED, RECORD_EXPECT_FAILED, RECORD_OUT_EXISTS, RECORD_SELFCHECK_FAILED,
     RECORD_STEPS_INVALID, RECORD_TIMEOUT, RECORD_UNSTABLE, UNINSTALL_FAILED,
 };
@@ -40,7 +40,7 @@ use hapsim_profile::json::{self, Json};
 use crate::emulator::{
     executable_path, hdc_recv, hdc_shell, install, launch, output_summary, parse_targets,
     path_lookup, resolve_hdc, run_command, select_device, settle, uninstall, wait_for_app,
-    EmulatorPackage, Failure, InstallOutcome, StepStatus, HDC_MISSING,
+    EmulatorPackage, Failure, InstallOutcome, HDC_MISSING,
 };
 
 /// The app whose fixed built-in step scripts remain available without a file.
@@ -949,30 +949,201 @@ fn probe_environment_from_env(
     })
 }
 
+/// Emit one O5 event line to stderr.  Unit tests install a thread-local sink so
+/// they can assert exactly which lines a path produced; capturing the real
+/// process stderr is unsafe under libtest (parallel tests share it).  In
+/// production this is a plain `eprintln!`.
+fn emit_event(line: String) {
+    #[cfg(test)]
+    {
+        let mut captured = false;
+        TEST_EVENTS.with(|cell| {
+            if let Some(lines) = cell.borrow_mut().as_mut() {
+                lines.push(line.clone());
+                captured = true;
+            }
+        });
+        if captured {
+            return;
+        }
+    }
+    eprintln!("{line}");
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_EVENTS: std::cell::RefCell<Option<Vec<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Independent budget for the whole stop chain.  `--timeout` bounds each hdc
+/// device command — including every individual probe inside the readiness
+/// poll — and nothing else; it must never constrain `stop.sh`.  The other
+/// budgets have their own sources: a `start.sh` attempt gets
+/// `ready_ms + 120 s` ([`default_start_timeout`]), the readiness window is
+/// `ready_ms` (default 15 s), and the stop script itself waits
+/// `O4_STOP_TIMEOUT` seconds (default 60) for a clean `Emulator -stop`, then
+/// spends up to 5 s on SIGTERM and 1 s on SIGKILL.  The stop budget is that
+/// same wait (same environment source) plus a 30 s margin.
+const STOP_TIMEOUT_DEFAULT_SECS: u64 = 60;
+const STOP_TIMEOUT_MARGIN_SECS: u64 = 30;
+
+fn stop_budget() -> Duration {
+    let secs = std::env::var("O4_STOP_TIMEOUT")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .unwrap_or(STOP_TIMEOUT_DEFAULT_SECS);
+    Duration::from_secs(secs.saturating_add(STOP_TIMEOUT_MARGIN_SECS))
+}
+
+/// The three-way stop outcome: `Stopped` (stop.sh rc=0, it found work),
+/// `NotRunning` (stop.sh rc=0, it found no instance) and the failure
+/// subclasses below.  Keeping them typed is what lets a successful recording
+/// fail on a real stop failure while never mistaking "already gone" for one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopState {
+    Stopped,
+    NotRunning,
+    /// Ran and exited non-zero.
+    Rc,
+    /// Ran and was killed by a signal (no exit code).
+    Signalled,
+    /// Our own budget expired and the command was killed.
+    TimedOut,
+    /// Never spawned.
+    SpawnError,
+}
+
+impl StopState {
+    fn token(self) -> &'static str {
+        match self {
+            StopState::Stopped => "stopped",
+            StopState::NotRunning => "not-running",
+            StopState::Rc => "rc",
+            StopState::Signalled => "signalled",
+            StopState::TimedOut => "timed-out",
+            StopState::SpawnError => "spawn-error",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StopReport {
+    state: StopState,
+    /// `None` for a signal, a timeout or a spawn failure; otherwise the code.
+    rc: Option<i32>,
+    /// Sanitized: the event line must stay one token after `detail=`.
+    detail: String,
+}
+
+impl StopReport {
+    fn from_output(stop: &Path, out: &crate::emulator::CmdOutput) -> StopReport {
+        let (state, rc, detail) = if let Some(err) = &out.spawn_error {
+            (
+                StopState::SpawnError,
+                None,
+                format!("cannot execute {}: {err}", stop.display()),
+            )
+        } else if out.timed_out {
+            (StopState::TimedOut, out.code, "timed out".to_string())
+        } else {
+            match out.code {
+                Some(code) if out.ok && code == 0 => {
+                    let detail = stop_detail(&out.text());
+                    let state = if detail == "not-running" {
+                        StopState::NotRunning
+                    } else {
+                        StopState::Stopped
+                    };
+                    (state, Some(0), detail.to_string())
+                }
+                Some(code) => (StopState::Rc, Some(code), format!("stop.sh rc={code}")),
+                None => (
+                    StopState::Signalled,
+                    None,
+                    "stop.sh_signalled".to_string(),
+                ),
+            }
+        };
+        // Every detail is printed after `detail=` and stored in JSON, so it is
+        // sanitized exactly once here — no branch may skip it.  The failure
+        // shapes are `stop.sh_rc_5`, `stop.sh_signalled`, `timed_out` and
+        // `cannot_execute_...`: `stop.sh_signalled` is already a literal token
+        // (not an artifact of the sanitizer), and `Rc`'s schematic `N` becomes
+        // the exit code, so `detail=` is always one token (DESIGN §19 / NOTES).
+        StopReport {
+            state,
+            rc,
+            detail: hapsim_o5::sanitize_event_value(&detail),
+        }
+    }
+
+    /// Both success states are exit-0 with no live instance left.  A failure
+    /// state is "we cannot prove the instance this run started is gone".
+    fn ok(&self) -> bool {
+        matches!(self.state, StopState::Stopped | StopState::NotRunning)
+    }
+
+    /// Every stop attempt prints exactly one of these (PM D8): success keeps
+    /// the historical `ok detail=` shape; failure carries a machine-readable
+    /// `state=` and `rc=` so a silent WARN is never the only trace.
+    fn event_line(&self) -> String {
+        if self.ok() {
+            format!("HAPSIM-O5-EMULATOR-STOP ok detail={}", self.detail)
+        } else {
+            format!(
+                "HAPSIM-O5-EMULATOR-STOP failed state={} rc={} detail={}",
+                self.state.token(),
+                self.rc.map_or_else(|| "-".to_string(), |code| code.to_string()),
+                self.detail
+            )
+        }
+    }
+
+    fn warn_line(&self) -> Option<String> {
+        (!self.ok()).then(|| {
+            format!(
+                "HAPSIM-RECORD-WARN reason=emulator-stop-failed detail={}",
+                self.detail
+            )
+        })
+    }
+
+    /// The `stop` object persisted in `emulator/uninstall.json` on the success
+    /// path (state/rc/detail, alongside the probe fields).
+    fn json(&self) -> Json {
+        let mut map = BTreeMap::new();
+        map.insert("state".to_string(), Json::Str(self.state.token().to_string()));
+        map.insert(
+            "rc".to_string(),
+            self.rc.map_or(Json::Null, |code| Json::Num(code as f64)),
+        );
+        map.insert("detail".to_string(), Json::Str(self.detail.clone()));
+        Json::Obj(map)
+    }
+}
+
 /// Tracks an emulator this run started.  Drop retries the stop on any early
 /// return; SIGKILL/power loss is deliberately out of scope (documented).
 struct EmulatorGuard {
     stop: Option<PathBuf>,
-    timeout: Duration,
 }
 
 impl EmulatorGuard {
-    fn armed(stop: PathBuf, timeout: Duration) -> EmulatorGuard {
-        EmulatorGuard {
-            stop: Some(stop),
-            timeout,
-        }
+    fn armed(stop: PathBuf) -> EmulatorGuard {
+        EmulatorGuard { stop: Some(stop) }
     }
 
     fn disarmed() -> EmulatorGuard {
-        EmulatorGuard {
-            stop: None,
-            timeout: Duration::from_secs(1),
-        }
+        EmulatorGuard { stop: None }
     }
 
-    /// Stop now (once).  A failure is a warning event, never a recording
-    /// outcome change.
+    /// Stop now (once) and report what happened.  The event line is printed
+    /// here, so every caller — including Drop — leaves the same trace; the
+    /// caller decides whether a failure changes the exit (success path: new
+    /// `emulator-stop-failed` reason; failure path: WARN only, never override
+    /// the primary error).
     ///
     /// The emulator itself is the start script's `nohup timeout -k 10 … &`
     /// grandchild, not this process's direct child, so the stop is delegated:
@@ -984,40 +1155,34 @@ impl EmulatorGuard {
     /// `-instancePath <work>/deployed`), so an unrelated or stale pid is never
     /// signalled; a matching pid is stopped via `Emulator -stop`, escalating
     /// to SIGTERM/SIGKILL.
-    fn stop_now(&mut self) {
-        let Some(stop) = self.stop.take() else {
-            return;
-        };
-        let out = run_command(&stop, &[], self.timeout);
-        if out.spawn_error.is_none() && !out.timed_out && out.ok {
-            // Real stop.sh exits 0 with "instance <name> is not running" when
-            // the process is already gone: a successful stop, but not proof
-            // that anything running was stopped.
-            eprintln!(
-                "HAPSIM-O5-EMULATOR-STOP ok detail={}",
-                stop_detail(&out.text())
-            );
-        } else {
-            eprintln!(
-                "HAPSIM-RECORD-WARN reason=emulator-stop-failed detail={}",
-                hapsim_o5::sanitize_event_value(&format!(
-                    "stop.sh rc={}{}",
-                    out.exit_label(),
-                    if out.timed_out { " (timeout)" } else { "" }
-                ))
-            );
+    fn stop_now(&mut self) -> Option<StopReport> {
+        let stop = self.stop.take()?;
+        let out = run_command(&stop, &[], stop_budget());
+        let report = StopReport::from_output(&stop, &out);
+        emit_event(report.event_line());
+        if let Some(warn) = report.warn_line() {
+            emit_event(warn);
         }
+        Some(report)
     }
 }
 
 impl Drop for EmulatorGuard {
     fn drop(&mut self) {
-        self.stop_now();
+        let _ = self.stop_now();
     }
 }
 
 /// `stopped` when stop.sh reports work, `not-running` when it found no live
 /// instance (exit 0 alone cannot tell those apart).
+///
+/// Known boundary (docs/P7-B-NOTES.md): this predicate is derived from text,
+/// and the stdout/stderr reader is bounded by `READER_GRACE` (500 ms).  If a
+/// custom stop script emits more than the reader captured before its tail, the
+/// "is not running" marker can be missed and `not-running` labelled
+/// `stopped`.  Both are successful stops; a failed stop is judged by
+/// rc/timed_out/spawn, never by this text, so no failure can be reported as a
+/// success.  The shipped stop.sh prints one short line, far below the bound.
 fn stop_detail(output: &str) -> &'static str {
     if output.contains("is not running") {
         "not-running"
@@ -1052,6 +1217,7 @@ fn start_emulator(
     stop: &Path,
     timeout: Duration,
     start_timeout: Duration,
+    wait_ms: u64,
 ) -> Result<(String, EmulatorGuard), UnattendedEnd> {
     let mut args: Vec<String> = Vec::new();
     let boot_ms = ready_ms();
@@ -1077,17 +1243,18 @@ fn start_emulator(
     let code = out.code;
     if !out.timed_out && code == Some(4) {
         // Already running: proceed, but never stop someone else's device.
-        let device = wait_for_target(hdc, request, timeout, boot_ms.unwrap_or(15_000))
+        let device = wait_for_target(hdc, request, timeout, wait_ms)
             .map_err(UnattendedEnd::Error)?;
         return Ok((device, EmulatorGuard::disarmed()));
     }
     if out.timed_out || code != Some(0) {
         // A no-instance stop.sh exits 0, stop_now is idempotent, and a stop
-        // failure only prints HAPSIM-RECORD-WARN, so stopping an instance
-        // that was never launched (exit 2/3) is a harmless no-op.  The one
-        // confirmed not-ours case is exit 4, handled above.
-        let mut guard = EmulatorGuard::armed(stop.to_path_buf(), timeout);
-        guard.stop_now();
+        // failure only prints the STOP event plus HAPSIM-RECORD-WARN, so
+        // stopping an instance that was never launched (exit 2/3) is a
+        // harmless no-op.  The one confirmed not-ours case is exit 4, handled
+        // above.
+        let mut guard = EmulatorGuard::armed(stop.to_path_buf());
+        let _ = guard.stop_now();
         let detail = if out.timed_out {
             "start.sh timed out".to_string()
         } else {
@@ -1104,8 +1271,8 @@ fn start_emulator(
     }
     // Arm the stop before waiting: if the target never appears, the guard's
     // Drop still stops the emulator this run just started.
-    let guard = EmulatorGuard::armed(stop.to_path_buf(), timeout);
-    let device = wait_for_target(hdc, request, timeout, boot_ms.unwrap_or(15_000))
+    let guard = EmulatorGuard::armed(stop.to_path_buf());
+    let device = wait_for_target(hdc, request, timeout, wait_ms)
         .map_err(UnattendedEnd::Error)?;
     Ok((device, guard))
 }
@@ -1279,18 +1446,19 @@ fn uninstall_and_probe(
     let mut detail: Option<String> = None;
     for index in crate::emulator::rollback_order(installed) {
         let package = &request.packages[index];
-        let status = uninstall(hdc, device, &request.bundle, package, timeout);
-        if status != StepStatus::Ok && detail.is_none() {
-            detail = Some(format!(
-                "bm uninstall module '{}' did not report success",
-                package.module
-            ));
+        let result = uninstall(hdc, device, &request.bundle, package, timeout);
+        // The detail distinguishes "could not start" from "no success marker"
+        // (emulator::uninstall owns that split); the first failure is kept.
+        if let Some(failure) = result.failure {
+            if detail.is_none() {
+                detail = Some(failure);
+            }
         }
         let mut entry = BTreeMap::new();
         entry.insert("module".to_string(), Json::Str(package.module.clone()));
         entry.insert(
             "uninstall".to_string(),
-            Json::Str(status.as_str().to_string()),
+            Json::Str(result.status.as_str().to_string()),
         );
         packages.push(Json::Obj(entry));
     }
@@ -1426,6 +1594,7 @@ fn unattended_inner(
     start: Instant,
 ) -> Result<RecordResult, UnattendedEnd> {
     let timeout = command_timeout(request);
+    let wait_ms = ready_ms().unwrap_or(15_000);
     let hdc = unattended_hdc_end(unattended_hdc_choice(request))?;
 
     let targets = run_command(
@@ -1457,6 +1626,7 @@ fn unattended_inner(
                 &stop_script,
                 timeout,
                 default_start_timeout(),
+                wait_ms,
             )?;
             guard = started;
             device
@@ -1485,40 +1655,91 @@ fn unattended_inner(
     if progress.installed > 0 {
         let (json, failure) =
             uninstall_and_probe(request, &hdc, &device, progress.installed, timeout);
-        eprintln!(
-            "HAPSIM-O5-UNINSTALL {} packages={} absent={}",
+        // The probe rc is part of the evidence; print it next to the verdict so
+        // a spawn failure/signal (`null`) is distinguishable without opening
+        // uninstall.json.
+        let probe_rc = match json.get("probeRc") {
+            Some(Json::Num(code)) => format!("{}", *code as i64),
+            _ => "null".to_string(),
+        };
+        emit_event(format!(
+            "HAPSIM-O5-UNINSTALL {} packages={} absent={} probeRc={probe_rc}",
             if failure.is_none() { "ok" } else { "failed" },
             progress.installed,
             json.get("absent").and_then(Json::as_bool).unwrap_or(false)
-        );
+        ));
         uninstall_json = Some(json);
         uninstall_failed = failure;
     }
-    guard.stop_now();
+    // The stop result is part of the success evidence (PM D8): stop.sh may be
+    // a real failure even though the recording succeeded.  The event line and
+    // the WARN are printed here; the success/failure judgement happens in
+    // `finish_recording` after the uninstall proof is on disk.
+    let stop_report = guard.stop_now();
 
-    // A failed recording deletes its own output tree (OutCleanup), so there
-    // is nowhere to keep cleanup evidence; the uninstall itself still ran and
-    // printed its event above.
+    finish_recording(
+        request,
+        recorded,
+        uninstall_json,
+        uninstall_failed,
+        stop_report,
+        recheck_replay,
+    )
+}
+
+/// The post-recording outcome, in product order (PM D8/F2):
+/// failure branch WARN -> success: persist cleanup evidence -> judge uninstall
+/// -> judge stop -> second replay -> DONE.  `recheck` is injected so a test can
+/// pin the call-point order without a real replay.
+///
+/// A failed recording has already deleted its own output tree (OutCleanup), so
+/// there is nowhere to persist cleanup evidence; the uninstall and STOP events
+/// are its trace and the primary error is returned unchanged.
+fn finish_recording(
+    request: &RecordRequest,
+    recorded: Result<(usize, String, Json), O5Error>,
+    uninstall_json: Option<Json>,
+    uninstall_failed: Option<String>,
+    stop_report: Option<StopReport>,
+    recheck: impl FnOnce(&RecordRequest) -> Result<(), O5Error>,
+) -> Result<RecordResult, UnattendedEnd> {
     let (steps, manifest_sha, document) = match recorded {
         Ok(recorded) => recorded,
         Err(error) => {
             if let Some(failure) = uninstall_failed {
-                eprintln!(
+                emit_event(format!(
                     "HAPSIM-RECORD-WARN reason=uninstall-failed detail={}",
                     hapsim_o5::sanitize_event_value(&failure)
-                );
+                ));
             }
             return Err(UnattendedEnd::Error(error));
         }
     };
-    // Evidence was recorded: persist the uninstall proof — success or failure
-    // alike — and refresh SHA256SUMS before judging the cleanup outcome.
-    persist_cleanup(request, uninstall_json.as_ref(), uninstall_failed)?;
-    recheck_replay(request).map_err(UnattendedEnd::Error)?;
-    eprintln!(
+    // Evidence was recorded: persist the uninstall proof and the stop result —
+    // success or failure alike — and refresh SHA256SUMS before judging either
+    // cleanup outcome.  This is what makes a failed cleanup leave evidence.
+    persist_cleanup(
+        request,
+        uninstall_json.as_ref(),
+        uninstall_failed,
+        stop_report.as_ref(),
+    )?;
+    if let Some(report) = stop_report.as_ref().filter(|report| !report.ok()) {
+        return Err(UnattendedEnd::Error(O5Error::new(
+            EMULATOR_STOP_FAILED,
+            format!(
+                "{}; recording exists at {} (recorded, stop failed)",
+                report.detail,
+                request.out.display()
+            ),
+            1,
+        )));
+    }
+    recheck(request).map_err(UnattendedEnd::Error)?;
+    emit_event(format!(
         "HAPSIM-RECORD-DONE steps={steps} frames={steps} out={} manifest_sha256={manifest_sha}",
         hapsim_o5::sanitize_event_value(&request.out.display().to_string())
-    );
+    ));
     Ok(RecordResult { document, exit: 0 })
 }
 
@@ -1531,9 +1752,10 @@ fn persist_cleanup(
     request: &RecordRequest,
     uninstall_json: Option<&Json>,
     uninstall_failed: Option<String>,
+    stop_report: Option<&StopReport>,
 ) -> Result<(), UnattendedEnd> {
     if let Some(json) = uninstall_json {
-        persist_uninstall(request, json).map_err(UnattendedEnd::Error)?;
+        persist_uninstall(request, json, stop_report).map_err(UnattendedEnd::Error)?;
     }
     match uninstall_failed {
         Some(failure) => Err(UnattendedEnd::Error(O5Error::new(
@@ -1550,9 +1772,25 @@ fn persist_cleanup(
 
 /// Write `emulator/uninstall.json` and refresh `SHA256SUMS` over the recorded
 /// tree.  Shared by the successful and the failed cleanup path so the failure
-/// evidence is never dropped.
-fn persist_uninstall(request: &RecordRequest, json: &Json) -> Result<(), O5Error> {
-    let bytes = to_bytes(json);
+/// evidence is never dropped.  The `stop` object (state/rc/detail) joins the
+/// probe fields, so a stop failure on an otherwise successful recording is on
+/// disk before `emulator-stop-failed` is reported.
+fn persist_uninstall(
+    request: &RecordRequest,
+    json: &Json,
+    stop_report: Option<&StopReport>,
+) -> Result<(), O5Error> {
+    let document = match json {
+        Json::Obj(map) => {
+            let mut map = map.clone();
+            if let Some(report) = stop_report {
+                map.insert("stop".to_string(), report.json());
+            }
+            Json::Obj(map)
+        }
+        other => other.clone(),
+    };
+    let bytes = to_bytes(&document);
     write_0600(&request.out.join("emulator/uninstall.json"), &bytes)?;
     let sums = sums_for_tree(&request.out)?;
     rewrite_0600(&request.out.join("SHA256SUMS"), sums.as_bytes())
@@ -2917,6 +3155,14 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), O
 mod tests {
     use super::*;
 
+    /// Run `f` while collecting every `emit_event` line on this thread.
+    fn capture_events<T>(f: impl FnOnce() -> T) -> (T, String) {
+        TEST_EVENTS.with(|cell| *cell.borrow_mut() = Some(Vec::new()));
+        let value = f();
+        let text = TEST_EVENTS.with(|cell| cell.borrow_mut().take().unwrap_or_default().join("\n"));
+        (value, text)
+    }
+
     #[test]
     fn log_truncation_is_visible_and_bounded() {
         let (bytes, truncated) = truncate_log(b"a\nb\nc\n".to_vec());
@@ -3511,6 +3757,41 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// D9: the first failure detail says whether the uninstall command could
+    /// not start or merely printed no success marker; the two are different
+    /// sentences, not one shared "did not report success".
+    #[test]
+    fn uninstall_probe_distinguishes_spawn_failure_from_output_mismatch() {
+        let spawn_root = test_dir("probe-spawn-distinct");
+        let request = dummy_request("com.hapsim.p6complex", spawn_root.join("entry.hap"));
+        let (_, failure) = uninstall_and_probe(
+            &request,
+            &spawn_root.join("no-such-hdc"),
+            "127.0.0.1:5555",
+            1,
+            Duration::from_millis(100),
+        );
+        let failure = failure.expect("a missing hdc cannot prove absence");
+        assert!(failure.contains("could not start"), "{failure}");
+        assert!(!failure.contains("did not report success"), "{failure}");
+
+        let out_root = test_dir("probe-output-distinct");
+        let hdc = fake_executable(
+            &out_root,
+            "hdc",
+            "#!/bin/sh\ncase \"$*\" in\n  *\"bm uninstall\"*) echo nope; exit 0 ;;\n  \
+             *\"bm dump\"*) printf '%s\\n' 'error: failed to get information and the parameters may be wrong.'; exit 0 ;;\n  \
+             *) exit 1 ;;\nesac\n",
+        );
+        let request = dummy_request("com.hapsim.p6complex", out_root.join("entry.hap"));
+        let (_, failure) =
+            uninstall_and_probe(&request, &hdc, "127.0.0.1:5555", 1, Duration::from_secs(5));
+        let failure = failure.expect("an uninstall without its marker must fail");
+        assert!(failure.contains("did not report success"), "{failure}");
+        assert!(!failure.contains("could not start"), "{failure}");
+        let _ = fs::remove_dir_all(&spawn_root);
+        let _ = fs::remove_dir_all(&out_root);
+    }
     #[test]
     fn failed_uninstall_still_persists_its_evidence() {
         let (probe_root, json, failure) = probe_with("persist-failed", "exit 1");
@@ -3522,7 +3803,7 @@ mod tests {
         fs::write(out.join("SHA256SUMS"), "").unwrap();
         let mut request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
         request.out = out.clone();
-        persist_uninstall(&request, &json).unwrap();
+        persist_uninstall(&request, &json, None).unwrap();
         let written = fs::read_to_string(out.join("emulator/uninstall.json")).unwrap();
         let parsed = json::parse(&written).unwrap();
         assert_eq!(parsed.get("ok").and_then(Json::as_bool), Some(false));
@@ -3557,7 +3838,7 @@ mod tests {
         fs::write(out.join("SHA256SUMS"), "").unwrap();
         let mut request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
         request.out = out.clone();
-        match persist_cleanup(&request, Some(&json), Some(failure)) {
+        match persist_cleanup(&request, Some(&json), Some(failure), None) {
             Err(UnattendedEnd::Error(err)) => {
                 assert_eq!(err.reason, UNINSTALL_FAILED);
                 assert_eq!(err.exit, 1);
@@ -3582,6 +3863,164 @@ mod tests {
         let _ = fs::remove_dir_all(&probe_root);
     }
 
+    /// A recorded tree with the two files `persist_uninstall` needs.
+    fn cleanup_request(tag: &str) -> (PathBuf, RecordRequest) {
+        let root = test_dir(tag);
+        let out = root.join("out");
+        fs::create_dir_all(out.join("emulator")).unwrap();
+        fs::write(out.join("manifest.json"), b"{}\n").unwrap();
+        fs::write(out.join("SHA256SUMS"), "").unwrap();
+        let mut request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
+        request.out = out;
+        (root, request)
+    }
+
+    fn recorded_ok() -> Result<(usize, String, Json), O5Error> {
+        let mut document = BTreeMap::new();
+        document.insert(
+            "kind".to_string(),
+            Json::Str("hapsim-o5-record".to_string()),
+        );
+        Ok((2, "manifest-sha".to_string(), Json::Obj(document)))
+    }
+
+    fn uninstall_doc() -> Json {
+        let mut map = BTreeMap::new();
+        map.insert("schemaVersion".to_string(), Json::Num(1.0));
+        map.insert(
+            "kind".to_string(),
+            Json::Str("hapsim-o5-uninstall".to_string()),
+        );
+        map.insert("ok".to_string(), Json::Bool(false));
+        map.insert("absent".to_string(), Json::Bool(false));
+        map.insert("probeRc".to_string(), Json::Num(1.0));
+        Json::Obj(map)
+    }
+
+    fn stopped_report() -> StopReport {
+        StopReport {
+            state: StopState::Stopped,
+            rc: Some(0),
+            detail: "stopped".to_string(),
+        }
+    }
+
+    fn persisted_stop(request: &RecordRequest) -> Json {
+        let written = fs::read_to_string(request.out.join("emulator/uninstall.json"))
+            .expect("uninstall.json must be on disk");
+        json::parse(&written)
+            .unwrap()
+            .get("stop")
+            .cloned()
+            .expect("stop object")
+    }
+
+    /// F2 call-point order: with a failed cleanup the evidence is written
+    /// first, the uninstall failure is returned, and the injected recheck is
+    /// never reached.  Deleting the `persist_cleanup` call makes this red;
+    /// moving it after the recheck makes the recheck flag red.
+    #[test]
+    fn success_with_failed_cleanup_persists_the_stop_result_first() {
+        let (root, request) = cleanup_request("finish-uninstall-failed");
+        let mut recheck_called = false;
+        let result = finish_recording(
+            &request,
+            recorded_ok(),
+            Some(uninstall_doc()),
+            Some("bm dump rc=1 (absence not proven)".to_string()),
+            Some(stopped_report()),
+            |_| {
+                recheck_called = true;
+                Ok(())
+            },
+        );
+        match result {
+            Err(UnattendedEnd::Error(error)) => {
+                assert_eq!(error.reason, UNINSTALL_FAILED);
+                assert_eq!(error.exit, 1);
+            }
+            _ => panic!("a failed cleanup must be reported"),
+        }
+        assert!(
+            !recheck_called,
+            "the cleanup failure must return before the second replay"
+        );
+        let stop = persisted_stop(&request);
+        assert_eq!(stop.get("state").and_then(Json::as_str), Some("stopped"));
+        assert_eq!(stop.get("rc").and_then(Json::as_f64), Some(0.0));
+        assert_eq!(stop.get("detail").and_then(Json::as_str), Some("stopped"));
+        let sums = fs::read_to_string(request.out.join("SHA256SUMS")).unwrap();
+        assert!(sums.contains("  emulator/uninstall.json\n"), "{sums}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// F2 call-point order: the injected recheck fails *after* the uninstall
+    /// proof (including the stop object) reached disk.  Moving the persist
+    /// after the recheck makes the file disappear and this cell red.
+    #[test]
+    fn recheck_failure_keeps_the_persisted_evidence() {
+        let (root, request) = cleanup_request("finish-recheck-failed");
+        let result = finish_recording(
+            &request,
+            recorded_ok(),
+            Some(uninstall_doc()),
+            None,
+            Some(stopped_report()),
+            |_| {
+                Err(O5Error::new(
+                    RECORD_SELFCHECK_FAILED,
+                    "post-uninstall replay failed (exit 1)",
+                    1,
+                ))
+            },
+        );
+        match result {
+            Err(UnattendedEnd::Error(error)) => {
+                assert_eq!(error.reason, RECORD_SELFCHECK_FAILED);
+                assert_eq!(error.exit, 1);
+            }
+            _ => panic!("a recheck failure must be reported"),
+        }
+        let stop = persisted_stop(&request);
+        assert_eq!(stop.get("state").and_then(Json::as_str), Some("stopped"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// D8 success path: a stop failure is evidence first, then the new reason
+    /// (`emulator-stop-failed`, exit 1), and the second replay never runs.
+    #[test]
+    fn a_stop_failure_after_a_recording_persists_evidence_then_fails() {
+        let (root, request) = cleanup_request("finish-stop-failed");
+        let failed = StopReport {
+            state: StopState::Rc,
+            rc: Some(5),
+            detail: "stop.sh_rc_5".to_string(),
+        };
+        let result = finish_recording(
+            &request,
+            recorded_ok(),
+            Some(uninstall_doc()),
+            None,
+            Some(failed),
+            |_| panic!("a failed stop must return before the second replay"),
+        );
+        match result {
+            Err(UnattendedEnd::Error(error)) => {
+                assert_eq!(error.reason, EMULATOR_STOP_FAILED);
+                assert_eq!(error.exit, 1);
+                assert!(error.detail.contains("stop.sh_rc_5"), "{}", error.detail);
+            }
+            _ => panic!("a failed stop must be reported"),
+        }
+        let stop = persisted_stop(&request);
+        assert_eq!(stop.get("state").and_then(Json::as_str), Some("rc"));
+        assert_eq!(stop.get("rc").and_then(Json::as_f64), Some(5.0));
+        assert_eq!(
+            stop.get("detail").and_then(Json::as_str),
+            Some("stop.sh_rc_5")
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
     /// Fake start/stop pair.  The stop script appends one byte per call and
     /// exits with `stop_rc`, so a test can count calls (0, 1, 2) and also
     /// model a failing stop (the WARN path that must not change the outcome).
@@ -3612,6 +4051,10 @@ mod tests {
     /// while this fake script's write descriptor is briefly inherited (the
     /// same fork/exec window the lock test documents).  Retry only that
     /// symptom, briefly; every other outcome is returned unchanged.
+    /// Retry the whole start call on a *reported* ETXTBSY detail.  Production
+    /// now retries the spawn itself (`emulator::spawn_retrying_text_busy`, the
+    /// shared 40 x 5 ms helper), so this wrapper is normally a single call;
+    /// it stays as the test entry point for the start-path tests.
     fn start_emulator_retrying_text_busy(
         request: &RecordRequest,
         hdc: &Path,
@@ -3619,21 +4062,20 @@ mod tests {
         stop: &Path,
         timeout: Duration,
         start_timeout: Duration,
+        wait_ms: u64,
     ) -> Result<(String, EmulatorGuard), UnattendedEnd> {
         for _ in 0..40 {
-            match start_emulator(request, hdc, start, stop, timeout, start_timeout) {
+            match start_emulator(request, hdc, start, stop, timeout, start_timeout, wait_ms) {
                 Err(UnattendedEnd::Error(err)) if err.detail.contains("Text file busy") => {
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 other => return other,
             }
         }
-        start_emulator(request, hdc, start, stop, timeout, start_timeout)
+        start_emulator(request, hdc, start, stop, timeout, start_timeout, wait_ms)
     }
 
-    fn expect_start_failure(
-        result: Result<(String, EmulatorGuard), UnattendedEnd>,
-    ) -> O5Error {
+    fn expect_start_failure(result: Result<(String, EmulatorGuard), UnattendedEnd>) -> O5Error {
         match result {
             Err(UnattendedEnd::Error(err)) => {
                 assert_eq!(err.reason, EMULATOR_START_FAILED);
@@ -3663,6 +4105,7 @@ mod tests {
                 &stop,
                 Duration::from_secs(5),
                 Duration::from_secs(5),
+                300,
             ),
         );
         assert!(err.detail.contains("rc=7"), "{}", err.detail);
@@ -3684,6 +4127,7 @@ mod tests {
                 &stop,
                 Duration::from_secs(5),
                 Duration::from_secs(5),
+                300,
             ),
         );
         assert!(err.detail.contains("rc=6"), "{}", err.detail);
@@ -3705,6 +4149,7 @@ mod tests {
                 &stop,
                 Duration::from_secs(5),
                 Duration::from_secs(5),
+                300,
             ),
         );
         assert!(err.detail.contains("rc=5"), "{}", err.detail);
@@ -3735,6 +4180,7 @@ mod tests {
                     &stop,
                     Duration::from_secs(5),
                     Duration::from_secs(5),
+                    300,
                 ),
             );
             assert!(
@@ -3769,6 +4215,7 @@ mod tests {
                 &stop,
                 Duration::from_secs(5),
                 Duration::from_millis(200),
+                300,
             ),
         );
         let elapsed = began.elapsed();
@@ -3797,10 +4244,263 @@ mod tests {
                 &stop,
                 Duration::from_secs(5),
                 Duration::from_secs(5),
+                300,
             ),
         );
         assert_eq!(err.detail, "start.sh rc=?");
         assert_eq!(stop_calls(&marker), 1, "stop.sh must run once on a signal");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// F3: the success branch must arm *before* waiting.  A start that exits 0
+    /// but never yields a target is still this run's instance, so the guard
+    /// armed in that branch has to stop it on the error return.  Mutating
+    /// `armed` to `disarmed` there makes this cell red.
+    #[test]
+    fn start_success_without_a_target_stops_what_it_started() {
+        let root = test_dir("start-success-no-target");
+        let (start, stop, marker) = start_stop_pair(&root, "snt", "#!/bin/sh\nexit 0\n", 0);
+        let hdc = fake_executable(&root, "hdc-empty", "#!/bin/sh\nprintf '%s\\n' '[Empty]'\n");
+        let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
+        let err = expect_start_failure(start_emulator_retrying_text_busy(
+            &request,
+            &hdc,
+            &start,
+            &stop,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            300,
+        ));
+        assert!(
+            err.detail.contains("no usable hdc target"),
+            "{}",
+            err.detail
+        );
+        assert_eq!(
+            stop_calls(&marker),
+            1,
+            "a successful start with no target must still be stopped"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// F3: a successful start returns a *armed* guard.  Dropping it stops
+    /// exactly once; deleting `Drop`'s `stop_now()` makes this cell red.
+    #[test]
+    fn start_success_returns_an_armed_guard() {
+        let root = test_dir("start-success-armed");
+        let (start, stop, marker) = start_stop_pair(&root, "sa", "#!/bin/sh\nexit 0\n", 0);
+        let hdc = fake_executable(
+            &root,
+            "hdc-target",
+            "#!/bin/sh\nprintf '%s\\n' '127.0.0.1:5555'\n",
+        );
+        let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
+        let (device, guard) = match start_emulator_retrying_text_busy(
+            &request,
+            &hdc,
+            &start,
+            &stop,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            300,
+        ) {
+            Ok(pair) => pair,
+            Err(_) => panic!("a unique target must be accepted"),
+        };
+        assert_eq!(device, "127.0.0.1:5555");
+        assert_eq!(stop_calls(&marker), 0, "arming must not stop immediately");
+        drop(guard);
+        assert_eq!(
+            stop_calls(&marker),
+            1,
+            "dropping the armed guard stops once"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// D7: `--timeout` bounds hdc calls and the target wait, never the stop
+    /// chain.  A 2 s request timeout with an 8 s stop.sh must still let the
+    /// stop finish (own budget: O4_STOP_TIMEOUT + 30 s margin).  Reverting
+    /// `stop_budget()` to `command_timeout()` kills the script at 2 s and
+    /// turns the event line into `failed state=timed-out`, so this cell reds.
+    #[test]
+    fn timeout_does_not_bound_the_stop_chain() {
+        let root = test_dir("stop-budget");
+        let start = fake_executable(&root, "budget-start.sh", "#!/bin/sh\nexit 7\n");
+        let marker = root.join("stopped");
+        let stop = fake_executable(
+            &root,
+            "budget-stop.sh",
+            &format!(
+                "#!/bin/sh\nprintf x >> '{}'\nsleep 8\nexit 0\n",
+                marker.display()
+            ),
+        );
+        let mut request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
+        request.timeout_ms = Some(2_000);
+        let began = Instant::now();
+        let (result, events) = capture_events(|| {
+            start_emulator_retrying_text_busy(
+                &request,
+                &root.join("unused-hdc"),
+                &start,
+                &stop,
+                command_timeout(&request),
+                Duration::from_secs(5),
+                300,
+            )
+        });
+        let elapsed = began.elapsed();
+        let err = expect_start_failure(result);
+        assert!(err.detail.contains("rc=7"), "{}", err.detail);
+        assert_eq!(stop_calls(&marker), 1, "stop.sh must run exactly once");
+        assert!(
+            events.contains("HAPSIM-O5-EMULATOR-STOP ok detail=stopped"),
+            "the stop did not complete under its own budget: {events}"
+        );
+        assert!(
+            !events.contains("HAPSIM-RECORD-WARN"),
+            "a completed stop must not warn: {events}"
+        );
+        assert!(
+            elapsed < stop_budget(),
+            "the stop took {elapsed:?}, past its own budget"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// D8/PM: every stop prints one STOP line, and a failure is never only a
+    /// WARN.  The typed report also carries the failure subclass.
+    #[test]
+    fn a_failed_stop_prints_its_own_event_line_and_a_warn() {
+        let root = test_dir("stop-event-failed");
+        let stop = fake_executable(&root, "fail-stop.sh", "#!/bin/sh\nexit 5\n");
+        let (report, events) = capture_events(|| {
+            let mut guard = EmulatorGuard::armed(stop);
+            guard.stop_now()
+        });
+        let report = report.expect("an armed guard reports its stop");
+        assert!(!report.ok());
+        assert_eq!(report.state, StopState::Rc);
+        assert_eq!(report.rc, Some(5));
+        assert!(
+            events.contains("HAPSIM-O5-EMULATOR-STOP failed state=rc rc=5 detail=stop.sh_rc_5"),
+            "the failed STOP line is not the documented shape: {events}"
+        );
+        assert!(
+            events.contains("HAPSIM-RECORD-WARN reason=emulator-stop-failed detail=stop.sh_rc_5"),
+            "the historical WARN was dropped: {events}"
+        );
+        // `detail=` must always be one token, in the event line and the WARN.
+        fn one_token(line: &str) -> &str {
+            let (_, detail) = line.split_once("detail=").expect("detail= present");
+            assert!(!detail.is_empty(), "empty detail: {line}");
+            assert!(!detail.contains(' '), "detail is not one token: {line}");
+            detail
+        }
+        for line in events.lines() {
+            if line.contains("detail=") {
+                one_token(line);
+            }
+        }
+        // A timed-out stop is its own subclass with no rc; its documented
+        // detail is `timed_out` (the raw "timed out" is sanitized).
+        let slow = fake_executable(&root, "slow-stop.sh", "#!/bin/sh\nsleep 5\n");
+        let out = run_command(&slow, &[], Duration::from_millis(100));
+        let timed_out = StopReport::from_output(&slow, &out);
+        assert_eq!(timed_out.state, StopState::TimedOut);
+        assert_eq!(timed_out.rc, None);
+        let line = timed_out.event_line();
+        assert_eq!(
+            line,
+            "HAPSIM-O5-EMULATOR-STOP failed state=timed-out rc=- detail=timed_out"
+        );
+        assert_eq!(one_token(&line), "timed_out");
+        let warn = timed_out.warn_line().expect("a failure warns");
+        assert_eq!(
+            warn,
+            "HAPSIM-RECORD-WARN reason=emulator-stop-failed detail=timed_out"
+        );
+        assert_eq!(one_token(&warn), "timed_out");
+        assert_eq!(
+            timed_out.json().get("detail").and_then(Json::as_str),
+            Some("timed_out")
+        );
+        // A signalled stop has no exit code: the detail is the explicit
+        // literal `stop.sh_signalled`, not a shape produced by sanitizing `?`.
+        let terminated = fake_executable(&root, "term-stop.sh", "#!/bin/sh\nkill -TERM $$\n");
+        let out = run_command(&terminated, &[], Duration::from_secs(5));
+        let signalled = StopReport::from_output(&terminated, &out);
+        assert_eq!(signalled.state, StopState::Signalled);
+        assert_eq!(signalled.rc, None);
+        let line = signalled.event_line();
+        assert_eq!(
+            line,
+            "HAPSIM-O5-EMULATOR-STOP failed state=signalled rc=- detail=stop.sh_signalled"
+        );
+        assert_eq!(one_token(&line), "stop.sh_signalled");
+        let warn = signalled.warn_line().expect("a failure warns");
+        assert_eq!(
+            warn,
+            "HAPSIM-RECORD-WARN reason=emulator-stop-failed detail=stop.sh_signalled"
+        );
+        assert_eq!(one_token(&warn), "stop.sh_signalled");
+        // A spawn failure names the execution error, not a fabricated rc.
+        let missing = StopReport::from_output(
+            Path::new("/no-such-dir/stop.sh"),
+            &run_command(
+                Path::new("/no-such-dir/stop.sh"),
+                &[],
+                Duration::from_millis(100),
+            ),
+        );
+        assert_eq!(missing.state, StopState::SpawnError);
+        let missing_line = missing.event_line();
+        assert!(missing_line.contains("state=spawn-error rc=-"));
+        let spawn_detail = one_token(&missing_line);
+        assert!(spawn_detail.starts_with("cannot_execute"), "{spawn_detail}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The failure path (recording already failed) keeps its own reason and
+    /// exit, but the STOP failed line is still emitted: the WARN is not the
+    /// only trace.
+    #[test]
+    fn a_failed_recording_keeps_the_failed_stop_event_and_its_own_reason() {
+        let (root, request) = cleanup_request("finish-rec-failed");
+        let stop = fake_executable(&root, "rec-fail-stop.sh", "#!/bin/sh\nexit 5\n");
+        let (result, events) = capture_events(|| {
+            let report = {
+                let mut guard = EmulatorGuard::armed(stop);
+                guard.stop_now()
+            };
+            finish_recording(
+                &request,
+                Err(O5Error::new(RECORD_UNSTABLE, "tree did not converge", 1)),
+                Some(uninstall_doc()),
+                Some("bm uninstall module 'entry' did not report success (rc=1)".to_string()),
+                report,
+                |_| panic!("a failed recording never reaches the second replay"),
+            )
+        });
+        match result {
+            Err(UnattendedEnd::Error(error)) => {
+                assert_eq!(error.reason, RECORD_UNSTABLE);
+                assert_eq!(error.exit, 1);
+            }
+            _ => panic!("the recording error must win"),
+        }
+        assert!(
+            events.contains("HAPSIM-O5-EMULATOR-STOP failed state=rc rc=5"),
+            "the failed stop left no STOP line: {events}"
+        );
+        assert!(
+            events.contains("HAPSIM-RECORD-WARN reason=emulator-stop-failed"),
+            "{events}"
+        );
+        // The output tree is gone by design in this path: no fake evidence.
+        assert!(!request.out.join("emulator/uninstall.json").exists());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -3819,6 +4519,7 @@ mod tests {
                 &stop,
                 Duration::from_secs(5),
                 Duration::from_secs(5),
+                300,
             ),
         );
         assert!(err.detail.contains("cannot execute"), "{}", err.detail);
@@ -4048,6 +4749,7 @@ mod tests {
             &stop,
             Duration::from_secs(5),
             Duration::from_secs(5),
+            300,
         ) {
             Ok(pair) => pair,
             Err(_) => panic!("exit 4 must be accepted as already running"),

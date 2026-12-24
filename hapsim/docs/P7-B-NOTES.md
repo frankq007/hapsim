@@ -217,12 +217,49 @@ ACE Column 默认居中且内容从状态栏下方开始、系统字体 vs 8×8 
   也允许替换脚本。`start.sh` 退出 5/6/7（已拉起后失败）、超时、信号终止，
   以及 2/3（拉起前/时；真 `stop.sh` 无实例时 exit 0，是无害 no-op）都 →
   `emulator-start-failed` exit 2（detail 带 `rc=N`/`timed out`/`rc=?`）；
-  stop 失败只发 `HAPSIM-RECORD-WARN` 且不改结果（start.sh 自己在 exit 5/7
-  前也调 stop.sh，Rust 侧再停一次幂等）。因此“启动的实例在成功或失败后都停”
-  在新判据下成立。模拟器是 start.sh `nohup timeout -k 10 … &` 的孙进程，
-  `stop.sh` 按 `emulator/Emulator -start <instance>` pgrep 定位，pgrep 匹配
-  不到 `O4_EMULATOR` 实际路径时回退到 start.sh 记录的 pidfile。**两条路径都
-  只对 argv 匹配的实例生效**：pidfile 自报 instance/O4_WORK，且
+  stop 失败在失败路径只发 STOP failed 事件 + `HAPSIM-RECORD-WARN`，不改
+  结果（start.sh 自己在 exit 5/7 前也调 stop.sh，Rust 侧再停一次幂等）。
+  **成功支（exit 0）的看守**：函数在等待 target **之前** `armed`，target
+  永不出现时随 `?` 返回的 Drop 仍 stop 一次
+  （`start_success_without_a_target_stops_what_it_started`，把该行
+  `armed` 改 `disarmed` 即红）；正常返回 `(device, guard)` 后
+  `drop(guard)` 恰好 stop 一次
+  （`start_success_returns_an_armed_guard`，删掉 `Drop` 的 `stop_now()`
+  即红）。两格各自单格红，不靠别的格连带。因此“启动的实例在成功或失败后
+  都停”在新判据下成立。
+- **停止三态与事件（PM D8）**：`guard.stop_now()` 每次打印一行
+  `HAPSIM-O5-EMULATOR-STOP`：成功为 `ok detail=stopped|not-running`；失败为
+  `failed state=<rc|signalled|timed-out|spawn-error> rc=<N|-> detail=<...>`
+  （detail 为 `stop.sh_rc=N`、`stop.sh_signalled`、`timed_out`、
+  `cannot_execute_…`，经消毒谓词，单 token）。失败时另发既有的
+  `HAPSIM-RECORD-WARN reason=emulator-stop-failed`，但它**不是唯一痕迹**。
+  录制**成功**路径上停止失败/被打断：先把 `emulator/uninstall.json`（含
+  `stop` 对象）落盘并刷新 `SHA256SUMS`，再以新 reason
+  `emulator-stop-failed` exit 1 结束；两者同时出现时先报
+  `uninstall-failed`。录制**失败**路径（已有非 0 主 reason）仍只
+  WARN/事件、不覆盖主错误码；那条路径的输出树按设计已被 OutCleanup 删除，
+  所以持久证据就是 STOP failed 事件行（不伪造 uninstall.json）。
+  `not-running` 保持成功但 detail 明示。看守：
+  `a_failed_stop_prints_its_own_event_line_and_a_warn`、
+  `a_failed_recording_keeps_the_failed_stop_event_and_its_own_reason`、
+  `a_stop_failure_after_a_recording_persists_evidence_then_fails`。
+- **停止预算独立于 `--timeout`（PM D7）**：`stop_budget()` 读与 `stop.sh`
+  同源的 `O4_STOP_TIMEOUT`（秒，默认 60）+ 30 s margin（覆盖 `Emulator
+  -stop` 等待、TERM 5 s、KILL 1 s）；`EmulatorGuard`/`stop_now` 全用它。
+  `--timeout` 只有一条含义：每条 hdc 设备命令上限（含就绪轮询里每次探测的
+  那一条调用）；**不约束停止链**。`start.sh` 单次尝试用
+  `default_start_timeout()`（`ready_ms + 120 s`），就绪窗口是 `ready_ms`
+  （默认 15 s），与 `--timeout` 无关。看守：
+  `timeout_does_not_bound_the_stop_chain`（request `--timeout 2` +
+  `stop.sh` sleep 8 + start exit 7 → stop 正常完成、事件 ok、无 WARN、
+  总耗 < 预算）；把 `stop_budget()` 改回 `command_timeout()` 即红。
+- **停止链路定位**：模拟器是 start.sh `nohup timeout -k 10 … &` 的孙进程，
+  `stop.sh` 按 `emulator/Emulator -start <instance>` pgrep 定位。默认
+  `$O4_CLT_ROOT/bin/Emulator` 是 **272 B 的 bash wrapper**，`exec` 到
+  `emulator/Emulator`（同一 pid、argv[0] 变实际路径），所以默认安装
+  **pgrep 可命中**；只有自定义 `--emulator-start`/`O4_EMULATOR` 的路径不含
+  `emulator/Emulator`（或运行时隐藏 cmdline）时才回退到 pidfile。
+  **两条路径都只对 argv 匹配的实例生效**：pidfile 自报 instance/O4_WORK，且
   `/proc/<pid>/cmdline` 的 token 同时含 `-start <instance>` 与
   `-instancePath <O4_WORK>/deployed`（`-start` 与实例名是两个独立 argv 元素，
   整串 token 匹配）。无关存活 pid、已死/非数字 pid、跨 work/实例的 pidfile、
@@ -237,7 +274,12 @@ ACE Column 默认居中且内容从状态栏下方开始、系统字体 vs 8×8 
   not-found 文案（`error: failed to get information…`，按原始合并输出判定，
   不按 240 字符的 `probeSummary`）才算 `absent=true`；rc≠0、信号终止、超时、
   空输出、离线/`connect-key` 文案（rc 也为 0）都算失败，`uninstall.json`
-  会记录 `probeRc`（信号终止为 `null`）/`probeVerdict`/`probeSummary`。
+  会记录 `probeRc`（信号终止为 `null`）/`probeVerdict`/`probeSummary`，
+  成功路径另有 `stop` 对象 `{state, rc, detail}`；`HAPSIM-O5-UNINSTALL`
+  事件行带 `probeRc=<N|null>`，与 json 一致。逐包失败 detail 区分「命令没
+  跑起来」（spawn，`could not start`）与「输出不符」
+  （`did not report success`），不共用一个句子（
+  `uninstall_probe_distinguishes_spawn_failure_from_output_mismatch`）。
   判据**故意窄于**“输出不含 bundle 名”：空输出、`{"hapModuleInfos":[]}`、
   `[Empty]`、以及任何未登记的 error 文案都记 `unproven` 并按
   `uninstall-failed` 失败。这是在“已卸报成失败”与“未卸报成已卸”之间故意
@@ -248,10 +290,37 @@ ACE Column 默认居中且内容从状态栏下方开始、系统字体 vs 8×8 
   （“录制已出、清理失败”）。若录制本身失败，既有 all-or-nothing Drop 会
   删除输出目录，因此没有 `uninstall.json`；卸载仍会执行并打
   `HAPSIM-O5-UNINSTALL` 事件，最后以原录制 reason 失败。
-- **超时**：`--timeout` 仍是逐条设备命令上限；新增 `--max-runtime SEC`
-  （默认 900）是整轮上限，超时为 `record-timeout` exit 1（不用 124/3）。
-  检查发生在阶段/步骤边界，已在飞行中的 hdc 命令仍由自己的 timeout 约束。
+- **超时**：`--timeout` 只有一条含义——每条 hdc 设备命令上限（含就绪轮询里
+  每次探测那一条调用）；**停止链不读它**（独立 `stop_budget()`，见上
+  D7）。其他预算各有来源：`start.sh` 单次尝试 = `ready_ms + 120 s`；就绪
+  窗口 = `ready_ms`（默认 15 s）；停止 = `O4_STOP_TIMEOUT + 30 s`。
+  `--max-runtime SEC`（默认
+  900）是整轮上限，超时为 `record-timeout` exit 1（不用 124/3）。检查发生
+  在阶段/步骤边界，已在飞行中的 hdc 命令仍由自己的 timeout 约束。
   信号/提前返回的清理是 Drop 级，SIGKILL/断电不做。
+- **D2 读线程边界（已知边界登记）**：子进程 stdout/stderr 的 reader 在
+  直接子进程退出后最多再等 `READER_GRACE`（500 ms），避免孙进程/自定义
+  start.sh 泄漏的 pipe writer 卡住调用方。只依赖 rc/timed_out 的调用可以
+  直接使用；所有读取文本的调用点都 fail-closed：`hdc list targets` 丢尾行
+  只可能变成 0/多 target → 报错；install/uninstall/launch/screenshot/
+  dumpLayout 需要正向 marker，截断即失败；就绪探针缺 JSON 即“未就绪”；
+  `bm dump` 需要登记的 not-found 原文，截断即 `unproven`。唯一残余边界在
+  `stop_detail`：它只用文本区分两个**成功**子类，若自定义 stop 脚本的输出
+  超过 reader 已收字节且 `is not running` 落在丢失的尾部，会把
+  `not-running` 标成 `stopped`；失败与否由 rc/timed_out/spawn 判定，绝不
+  由文本判定，因此不会把失败谎报成成功。正向看守：
+  `a_late_grandchild_line_survives_the_bounded_reader_grace`（150 ms 后写
+  `late-line`，500 ms 内返回且行完整；`READER_GRACE=1ms` 即红）。
+- **D9 ETXTBSY 有界重试**：`spawn` 只对 `Text file busy` 重试，最多 40 次、
+  间隔 5 ms（等待合计 ≤200 ms，另加命令自身耗时）；耗尽返回最后一次
+  原始 `spawn_error`（不吞错、不改 rc）。机制：fake 脚本 write→chmod→
+  rename 与并发 fork 的窗口——另一个线程 fork 出的子进程在 exec 前继承了
+  脚本的写描述符，exec 目标因此短暂 ETXTBSY（测试夹具的 rename 已把可见
+  文件与写入解耦，但仍可能撞上）。本机实测复现率约 **0.8%**（约 250–300
+  次运行 2 次），此前只覆盖 start 链的 only-test 重试；本批提升为
+  `emulator::spawn_retrying_text_busy` 共享 helper，start/stop 与
+  probe/hdc 链（`hdc list targets`、`bm uninstall`、`bm dump` 等）共用。
+  看守：`text_busy_retry_is_bounded_and_returns_the_last_error`。
 - **测试样本**：`tools/apps/multi-module/dist/o5-steps.txt`（非 complex app，
   自动发现）；真实一次无人值守的事件与卸载证明见
   [tools/apps/complex/evidence-o5/unattended.txt](../tools/apps/complex/evidence-o5/unattended.txt)。
