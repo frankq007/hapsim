@@ -79,14 +79,18 @@ INJECT_MARKER = "P6D-INJECTED-EVENT"
 #
 # Coverage split with p4.sh: of the 74 mutations below, 43 pin only a *typed*
 # failure (any known hap-* code); the exact token and branch detail are pinned
-# by p4.sh's per-fixture assertions.  Example: dropping only one of the two
-# validate_name call sites leaves this gate green (the other still refuses)
-# while p4.sh's precise detail assertion goes red.
+# by p4.sh's per-fixture assertions.  Branch-level example: dropping the
+# `name.is_empty()` arm inside validate_name (lib.rs:621) leaves this gate
+# green (the empty-path-component arm at lib.rs:640 still refuses) while
+# p4.sh's precise detail assertion goes red.  Removing the preflight-side
+# validate_name call itself (lib.rs:223) makes this gate red at once.
 #
-# Mutation spot-checks therefore go red only when the *whole* check is
-# removed: both symlink refusals or both validate_name call sites at once.
-# Removing a single branch can be covered by another and stay green here; the
-# individual branches are what p4.sh's fixture detail assertions guard.
+# Mutation spot-checks: removing any *preflight-side* refusal -- the
+# validate_name call (lib.rs:223) or the symlink refusal (lib.rs:231) -- makes
+# this gate red.  The name/symlink re-checks inside `extract_to`
+# (lib.rs:388/389) currently have no gate coverage: deleting them leaves p6d,
+# p4, p1 and cargo test all green (a defence-in-depth layer no test guards;
+# the behaviour is correct today).
 KNOWN_BAD_FIXTURES = [
     ("not-zip", "hap-not-zip"),
     ("bad-metadata-newline", "hap-metadata-invalid"),
