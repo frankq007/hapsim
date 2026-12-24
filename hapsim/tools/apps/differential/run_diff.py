@@ -77,13 +77,6 @@ PROFILE_CHAIN = "OpenHarmonyProfileDebug.pem"
 CERT_FIELD = "development-certificate"
 INSTALL_OK = "install bundle successfully"
 ERROR_RE = re.compile(r"code:(\d+)\s+error:\s*([^\n]*)")
-# Device refusals that are about the install *profile* or a missing manifest
-# property, not about the defect under test.  They are still refusals; the
-# report only uses this to label a row instead of claiming the device
-# recognised the injected defect.
-MASKED_CODES = frozenset(["9568259", "9568340"])
-MASKED_RE = re.compile(r"parse profile (missing prop|no profile)|missing prop")
-
 CLASSIFICATIONS = [
     "consistent-accept",
     "consistent-reject",
@@ -343,23 +336,33 @@ def classify_device(message):
     return "install-unknown", "", message.strip().splitlines()[-1] if message.strip() else ""
 
 
-def masked(code, detail):
-    """True when the device refusal is an install-profile/manifest complaint."""
-    return bool(MASKED_RE.search(detail or ""))
+NO_PROFILE_RE = re.compile(r"no profile", re.IGNORECASE)
+MISSING_PROP_RE = re.compile(r"missing prop", re.IGNORECASE)
 
 
 def classify(hapsim_verdict, device_verdict, device_code, device_detail, attempt_failed):
-    """Map one row onto the published classification vocabulary."""
+    """Map one row onto the published classification vocabulary.
+
+    ``9568340 install parse no profile`` is the same signature/profile-pipeline
+    refusal the P6-G evidence already recorded for ``p6d-usize-over``; it does
+    not attest that the device recognised the injected defect, so it is
+    ``unattributable`` rather than a consistent refusal.  ``9568259 missing
+    prop`` is an install-manifest refusal: the device did refuse, but for a
+    reason outside what the defect probes.
+    """
     if attempt_failed or hapsim_verdict == "timeout":
         return "untestable"
-    if "service is died" in (device_detail or ""):
+    detail = device_detail or ""
+    if "service is died" in detail:
         return "unattributable"
     if device_verdict == "install-ok":
         return "consistent-accept" if hapsim_verdict == "ok" else "over-strict"
     if device_verdict == "install-error":
+        if device_code == "9568340" or NO_PROFILE_RE.search(detail):
+            return "unattributable"
         if hapsim_verdict == "ok":
             return "leak"
-        if masked(device_code, device_detail):
+        if MISSING_PROP_RE.search(detail):
             return "consistent-reject-masked"
         return "consistent-reject"
     return "untestable"
@@ -385,10 +388,22 @@ def disposition_for(row):
             return "retain: safety-oriented refusal of path escape"
         if category in ("hsp-standalone", "multi-module-dependency-combo"):
             return "retain: single-HAP entry; the multi-HAP path takes the HSP list"
-    if row["classification"] == "leak" and category in (
-            "metadata-version-unverified", "api-version-newer", "api-version-mismatch",
-            "permission-undeclared", "resource-empty", "resource-missing"):
-        return "device install-manifest/API requirement, outside the bare-preflight input contract"
+        if category in ("ability-name-invalid", "json-duplicate-key",
+                        "metadata-version-code-invalid"):
+            return ("retain: defensive (line-oriented conf / ambiguous parse); "
+                    "device is measurably more lenient")
+    if row["classification"] == "leak":
+        if MISSING_PROP_RE.search(row.get("device_detail", "")):
+            return "device install-manifest requirement, outside the bare-preflight input contract"
+        if category == "zip-eocd-comment":
+            return ("retain: legal EOCD comment is never echoed, so there is no injection risk; "
+                    "device refuses it — option: reject non-empty comments to match the device")
+        if category in (
+                "metadata-version-unverified", "api-version-newer", "api-version-mismatch",
+                "permission-undeclared", "resource-empty", "resource-missing"):
+            return "device install-manifest/API requirement, outside the bare-preflight input contract"
+    if row["classification"] == "unattributable":
+        return "record limit: profile/signature-pipeline refusal, not evidence about the defect"
     return base
 
 
@@ -627,6 +642,11 @@ class Runner:
 
         for role, item in work_items:
             bundle, bundle_err = sample_bundle(os.path.join(CORPUS, item["file"]))
+            if item.get("bundle", "-") not in ("", "-"):
+                # Metadata is deliberately unreadable; the builder records the
+                # intended bundle so the device side stays testable.
+                bundle = item["bundle"]
+                bundle_err = "manifest bundle override"
             if not bundle:
                 result["device_class"] = "n/a"
                 result["device_detail"] = "%s module.json unreadable (%s)" % (role, bundle_err)

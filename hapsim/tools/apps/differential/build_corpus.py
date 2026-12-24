@@ -20,8 +20,10 @@ Outputs (written next to this script):
 
 * ``corpus/<id>.hap|hsp`` -- the sample bytes
 * ``corpus/manifest.tsv`` -- id, sha256, file, source, category, expect, notes,
-  companion (tab separated).  ``companion`` names a sample the differential
-  runner installs before this one (entry+HSP combination install).
+  companion, bundle (tab separated).  ``companion`` names a sample the
+  differential runner installs before this one (entry+HSP combination
+  install); ``bundle`` overrides the bundle name read from module.json when
+  the metadata is deliberately unreadable but the bundle is known.
 
 Re-run with ``python3 -I tools/apps/differential/build_corpus.py``; output is
 deterministic (fixed zlib level, fixed entry order, no clock/random).
@@ -466,6 +468,18 @@ def samples():
            "rich baseline app.versionCode=1.5", "metadata-version-code-invalid",
            zip_bytes(rich_entries(module)))
 
+    # Control for the EOCD-comment case: a legal archive comment with no
+    # forged line.  Separates "the device refuses any comment" from "the
+    # device reacts to this comment's content".
+    base = zip_bytes(rich_entries(rich_module()))
+    eocd = base.rfind(b"PK\x05\x06")
+    comment = b"benign-comment"
+    benign = bytearray(base)
+    struct.pack_into("<H", benign, eocd + 20, len(comment))
+    benign.extend(comment)
+    yield ("p6d-comment-benign", "p6d-comment-benign.hap",
+           "rich baseline + benign EOCD comment", "zip-eocd-comment", bytes(benign))
+
     # --- P6-D mutator outputs on the rich baseline (operator unchanged).
     p6d = load_p6d()
     base = zip_bytes(rich_entries(rich_module()))
@@ -560,10 +574,14 @@ NOTES = {
     "p6d-flip-central-crc": "central-directory CRC byte flipped",
     "p6d-trailing-append": "NUL bytes appended after the EOCD",
     "p6d-comment-inject-valid": "legal EOCD comment carrying a forged event line",
+    "p6d-comment-benign": "legal EOCD comment with no forged line (control)",
     "p6d-lie-usize-zero": "declared uncompressed size zero",
     "p6d-encrypted-flag": "encrypted flag set on the metadata entry",
 }
 COMPANIONS = {"rich-entry-dep-lib": "rich-hsp-lib"}
+# Bundle name to use on the device side when module.json cannot be read but
+# the builder knows the intended name (the preflight refusal is the point).
+BUNDLES = {"rich-json-trailing-garbage": "com.example.app"}
 
 
 def expectation(sample_id, category):
@@ -582,7 +600,7 @@ def main():
     for entry in os.listdir(CORPUS):
         if entry == "manifest.tsv" or entry.endswith((".hap", ".hsp")):
             os.unlink(os.path.join(CORPUS, entry))
-    manifest = ["id\tsha256\tfile\tsource\tcategory\texpect\tnotes\tcompanion"]
+    manifest = ["id\tsha256\tfile\tsource\tcategory\texpect\tnotes\tcompanion\tbundle"]
     seen = set()
     for sample_id, filename, source, category, data in samples():
         if sample_id in seen:
@@ -595,7 +613,7 @@ def main():
         manifest.append("\t".join([
             sample_id, sha256(data), filename, source, category,
             expectation(sample_id, category), NOTES.get(sample_id, "-"),
-            COMPANIONS.get(sample_id, "-"),
+            COMPANIONS.get(sample_id, "-"), BUNDLES.get(sample_id, "-"),
         ]))
     with open(os.path.join(CORPUS, "manifest.tsv"), "w", encoding="utf-8") as handle:
         handle.write("\n".join(manifest) + "\n")
