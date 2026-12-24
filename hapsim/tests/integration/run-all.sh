@@ -439,6 +439,14 @@ echo "== P4 (profiles trust + HAP preflight/signature boundary)"
 echo "== P6-D (deterministic HAP preflight mutation fuzz)"
 "$root/tests/integration/p6d-fuzz.sh" | tail -1
 
+# P6-E hard gate: deterministic engine conf/param/argv mutation fuzzing.  The
+# oracle is the host engine (native/engine/build.sh) plus the real CLI; no
+# network, no emulator, no KVM.  Placed right after P6-D so a parsing
+# regression surfaces next to the other mutation gate.  The body is capped at
+# 60 s and is run twice to prove byte-identical output.
+echo "== P6-E (deterministic engine conf/arg parsing mutation fuzz)"
+"$root/tests/integration/p6e-fuzz.sh" | tail -1
+
 echo "== P1/P2 integration"
 "$root/tests/integration/p1.sh" | tail -1
 

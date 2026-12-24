@@ -35,6 +35,21 @@ extern "C" {
  * least 4: a smaller cap still terminates safely and yields "". */
 void hapsim_sanitize_event_value(const char *in, char *out, size_t cap);
 
+/* Copy `len` bytes of `in` into `out`, dropping every code point that a
+ * line-oriented consumer treats as a line break: LF, CR, VT, FF, FS, GS, RS,
+ * NEL (U+0085), LS (U+2028) and PS (U+2029).  Every other byte, including
+ * spaces, '=' and invalid UTF-8, is preserved verbatim.
+ *
+ * This is the "one physical line" projection used for the engine's diagnostic
+ * and param-echo text.  The full display sanitizer above replaces every unsafe
+ * character with '_', which would corrupt legitimate param values such as
+ * "Persisted Model"; here the only contract is that an interpolated value can
+ * never terminate the line and forge a second `HAPSIM-*` event.  `out` is
+ * always NUL-terminated and the return value is the number of bytes written
+ * (excluding the NUL).  `cap` must be > 0; a too-small buffer truncates.
+ */
+size_t hapsim_line_safe_copy(const char *in, size_t len, char *out, size_t cap);
+
 /* Thin per-call wrapper: hands out one of four rotating buffers so a single
  * event line can carry several sanitized values without aliasing.  Engine
  * and shim are single-threaded; the buffer lives with the caller. */

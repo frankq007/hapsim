@@ -863,3 +863,38 @@ fn invalid_shim_mode_is_rejected_before_side_effects() {
     assert!(!data.exists(), "a rejected switch created the data root");
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// A non-UTF-8 argv used to abort with a Rust panic (`std::env::args()`
+/// unwraps internally).  It must be a typed usage error (exit 2) instead, and
+/// it must happen before anything touches the data root.
+#[test]
+fn non_utf8_argv_is_a_usage_error_not_a_panic() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let root = temp_dir("non-utf8");
+    let data = root.join("data");
+    let bad = OsString::from_vec(b"com.example.\xff".to_vec());
+    let output = Command::new(env!("CARGO_BIN_EXE_hapsim"))
+        .arg("run")
+        .arg(bad)
+        .args(["--config-only", "--data-root", data.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "a non-UTF-8 argv must be a usage error, stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("not valid UTF-8"),
+        "the typed error is missing: {stderr}"
+    );
+    assert!(
+        !stderr.contains("panicked"),
+        "the CLI panicked on a non-UTF-8 argv: {stderr}"
+    );
+    assert!(!data.exists(), "a rejected argv created the data root");
+    std::fs::remove_dir_all(&root).unwrap();
+}

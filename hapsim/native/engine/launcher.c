@@ -33,6 +33,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -55,6 +56,26 @@ static const char *g_instance = NULL;
  * still name the instance it failed on.  NULL means "not resolved yet". */
 static const char *g_instance_dir = NULL;
 static size_t g_param_count = 0;
+
+/* Every diagnostic is exactly one physical line.  Format into a scratch
+ * buffer, drop any line terminator the interpolated values brought in, then
+ * write it.  A hand-edited conf or a hostile engine argv therefore cannot
+ * terminate a diagnostic early and forge a second stderr line (for example a
+ * fake `HAPSIM-ENGINE-READY`).  The cap is a display limit only: parse
+ * decisions never depend on it.  Usage text is the one multi-line message and
+ * is printed directly (with a line-safe argv[0]). */
+static void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void note(const char *fmt, ...)
+{
+    char raw[2048];
+    char safe[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(raw, sizeof(raw), fmt, ap);
+    va_end(ap);
+    hapsim_line_safe_copy(raw, strlen(raw), safe, sizeof(safe));
+    fprintf(stderr, "%s\n", safe);
+}
 
 /* ------------------------------------------------------------------ */
 /* terminal status over the private fd 3 channel                       */
@@ -399,7 +420,7 @@ static void param_load_file_layer(ParamMap *map, const char *path, int persist_l
 {
     FILE *fp = fopen(path, "r");
     if (fp == NULL) {
-        fprintf(stderr, "engine: warning: param_file %s: %s\n", path, strerror(errno));
+        note("engine: warning: param_file %s: %s\n", path, strerror(errno));
         return;
     }
     char *line = NULL;
@@ -415,7 +436,7 @@ static void param_load_file_layer(ParamMap *map, const char *path, int persist_l
             continue;
         char *eq = strchr(text, '=');
         if (eq == NULL) {
-            fprintf(stderr, "engine: warning: %s: ignoring '%s' (no '=')\n", path, text);
+            note("engine: warning: %s: ignoring '%s' (no '=')\n", path, text);
             continue;
         }
         *eq = '\0';
@@ -428,7 +449,7 @@ static void param_load_file_layer(ParamMap *map, const char *path, int persist_l
             value++;
         if (*key) {
             if (persist_layer && param_reserved(key)) {
-                fprintf(stderr,
+                note(
                         "engine: warning: reserved param %s ignored "
                         "(persist.para cannot override a derived or read-only key)\n",
                         key);
@@ -452,7 +473,7 @@ static void param_from_conf(ParamMap *map, const char *pair)
     char *copy = xstrdup(pair);
     char *eq = strchr(copy, '=');
     if (eq == NULL) {
-        fprintf(stderr, "engine: warning: ignoring param '%s' (no '=')\n", pair);
+        note("engine: warning: ignoring param '%s' (no '=')\n", pair);
         free(copy);
         return;
     }
@@ -656,7 +677,7 @@ static int reset_app_data(const char *dir)
         } else {
             errno_token(err, g_fresh.detail[i], sizeof(g_fresh.detail[i]));
         }
-        fprintf(stderr, "engine: fresh-partial: remaining %s: %s (%s)\n",
+        note("engine: fresh-partial: remaining %s: %s (%s)\n",
                 g_fresh_names[i], failed != NULL ? failed : p, g_fresh.detail[i]);
         free(failed);
         free(p);
@@ -665,8 +686,8 @@ static int reset_app_data(const char *dir)
         char deleted[128];
         g_fresh.attempted = 1;
         fresh_list(deleted, sizeof(deleted), 1);
-        fprintf(stderr, "engine: fresh-partial: deleted %s\n", deleted);
-        fprintf(stderr, "engine: fresh-partial: bootstrap not started\n");
+        note("engine: fresh-partial: deleted %s\n", deleted);
+        note("engine: fresh-partial: bootstrap not started\n");
     }
     return all_ok ? 0 : 1;
 }
@@ -757,7 +778,7 @@ static void create_instance(const char *root, const char *instance, ParamMap *pa
     char *sdcard = join_path(dir, "sdcard");
     char *emulated = join_path(dir, "storage/emulated/0");
     if (symlink(emulated, sdcard) != 0 && errno != EEXIST)
-        fprintf(stderr, "engine: warning: symlink %s: %s\n", sdcard, strerror(errno));
+        note("engine: warning: symlink %s: %s\n", sdcard, strerror(errno));
     free(sdcard);
     free(emulated);
 
@@ -773,7 +794,7 @@ static void create_instance(const char *root, const char *instance, ParamMap *pa
 static void print_params(const ParamMap *params)
 {
     for (size_t i = 0; i < params->len; i++)
-        fprintf(stderr, "engine: param %s=%s\n", params->items[i].key,
+        note("engine: param %s=%s\n", params->items[i].key,
                 params->items[i].value);
 }
 
@@ -806,11 +827,16 @@ typedef struct {
 
 static void usage(const char *argv0)
 {
+    /* argv[0] is caller-controlled; keep the help text multi-line but make
+     * the interpolated program name line-safe so it cannot append a fake
+     * event line after the usage block. */
+    char safe0[256];
+    hapsim_line_safe_copy(argv0, strlen(argv0), safe0, sizeof(safe0));
     fprintf(stderr,
             "usage: %s <launcher.conf> [--instance NAME] [--bundle NAME]\n"
             "       [--module NAME] [--ability NAME] [--hap FILE] [--headless]\n"
             "       [--fresh] [--check] [--ps/--pi/--pb/--psn/--pp KEY VALUE]\n",
-            argv0);
+            safe0);
     status_fail("usage-error", 2);
 }
 
@@ -856,16 +882,16 @@ static void parse_args(int argc, char **argv, Options *opt)
                     strcmp(a, "--pb") == 0 || strcmp(a, "--psn") == 0 ||
                     strcmp(a, "--pp") == 0) &&
                    i + 2 < argc) {
-            fprintf(stderr, "engine: want %s %s %s\n", a + 2, argv[i + 1], argv[i + 2]);
+            note("engine: want %s %s %s\n", a + 2, argv[i + 1], argv[i + 2]);
             want_push(opt, a, argv[i + 1], argv[i + 2]);
             i += 2;
         } else if (a[0] == '-') {
-            fprintf(stderr, "engine: unknown option '%s'\n", a);
+            note("engine: unknown option '%s'\n", a);
             usage(argv[0]);
         } else if (opt->conf == NULL) {
             opt->conf = a;
         } else {
-            fprintf(stderr, "engine: unexpected argument '%s'\n", a);
+            note("engine: unexpected argument '%s'\n", a);
             usage(argv[0]);
         }
     }
@@ -1516,43 +1542,43 @@ int main(int argc, char **argv)
 #endif
 
     char *v;
-    fprintf(stderr, "engine: mode %s\n", opt.check ? "config-check" : "launch");
+    note("engine: mode %s\n", opt.check ? "config-check" : "launch");
     v = conf_join(&conf, "var.H", "");
-    fprintf(stderr, "engine: var.H %s\n", v);
+    note("engine: var.H %s\n", v);
     free(v);
     v = conf_join(&conf, "var.SYSROOT", "");
-    fprintf(stderr, "engine: var.SYSROOT %s\n", v);
+    note("engine: var.SYSROOT %s\n", v);
     free(v);
     v = conf_join(&conf, "ark_lib", ":");
-    fprintf(stderr, "engine: ark_lib %s\n", v);
+    note("engine: ark_lib %s\n", v);
     free(v);
     v = conf_join(&conf, "ui_lib", ":");
-    fprintf(stderr, "engine: ui_lib %s\n", v);
+    note("engine: ui_lib %s\n", v);
     free(v);
     v = conf_join(&conf, "ability_lib", ":");
-    fprintf(stderr, "engine: ability_lib %s\n", v);
+    note("engine: ability_lib %s\n", v);
     free(v);
     v = conf_join(&conf, "classpath_abc", "");
-    fprintf(stderr, "engine: classpath_abc %s\n", v);
+    note("engine: classpath_abc %s\n", v);
     free(v);
     /* Experimental, absent by default: the P5-D etsstdlib switch.  Printing
      * nothing when it is unset keeps the default engine output unchanged. */
     v = conf_join(&conf, "etsstdlib_abc", "");
     if (v[0] != '\0')
-        fprintf(stderr, "engine: etsstdlib_abc %s\n", v);
+        note("engine: etsstdlib_abc %s\n", v);
     free(v);
     v = conf_join(&conf, "arkui_page_abc", "");
     if (v[0] != '\0')
-        fprintf(stderr, "engine: arkui_page_abc %s\n", v);
+        note("engine: arkui_page_abc %s\n", v);
     free(v);
     v = conf_join(&conf, "arkui_page_exports", "");
     if (v[0] != '\0')
-        fprintf(stderr, "engine: arkui_page_exports %s\n", v);
+        note("engine: arkui_page_exports %s\n", v);
     free(v);
     v = conf_join(&conf, "instance_root", "");
-    fprintf(stderr, "engine: instance_root %s\n", v);
+    note("engine: instance_root %s\n", v);
     free(v);
-    fprintf(stderr, "engine: instance %s\n", instance);
+    note("engine: instance %s\n", instance);
     conf_print(&conf, "env");
     conf_print(&conf, "param_file");
     conf_print(&conf, "param");
@@ -1567,7 +1593,7 @@ int main(int argc, char **argv)
         ParamMap merged = {0};
         seed_params(&merged, &conf, check_dir);
         for (size_t i = 0; i < merged.len; i++)
-            fprintf(stderr, "HAPSIM-ENGINE-PARAM %s=%s\n", merged.items[i].key,
+            note("HAPSIM-ENGINE-PARAM %s=%s\n", merged.items[i].key,
                     merged.items[i].value);
         g_status.runtime = "none";
         g_status.reason = "config-check";
@@ -1631,7 +1657,7 @@ int main(int argc, char **argv)
                               "frame_out requires arkui_page_abc "
                               "(--frame-out requires --with-arkui)");
         if (parse_frame_size(frame_size, &frame_w, &frame_h) != 0) {
-            fprintf(stderr, "engine: frame size '%s' is invalid\n", frame_size);
+            note("engine: frame size '%s' is invalid\n", frame_size);
             HapsimEventValues ev = {0};
             printf("HAPSIM-FRAME-FAIL reason=frame-size-invalid size=%s"
                    " appStarted=false\n",
@@ -1659,7 +1685,7 @@ int main(int argc, char **argv)
         /* The window path exists to drive the D1 frame sink through a local
          * Window; without a sink there is nothing to show.  Fail closed and
          * say why; never quietly run without a window. */
-        fprintf(stderr, "engine: wm_on requires frame_out\n");
+        note("engine: wm_on requires frame_out\n");
         printf("HAPSIM-WM-FAIL reason=wm-without-frame appStarted=false\n");
         status_fail("wm-without-frame", 2);
     }
@@ -1673,7 +1699,7 @@ int main(int argc, char **argv)
     const char *effective_abc = arkui_on ? arkui_page_abc : abc_path;
     if (arkui_on) {
         if (access(arkui_page_abc, R_OK) != 0) {
-            fprintf(stderr, "engine: arkui_page_abc not found: %s\n",
+            note("engine: arkui_page_abc not found: %s\n",
                     arkui_page_abc);
             HapsimEventValues ev = {0};
             printf("HAPSIM-ARKUI-FAIL reason=page-missing path=%s"
@@ -1682,7 +1708,7 @@ int main(int argc, char **argv)
             status_fail("arkui-page-missing", 2);
         }
         if (!has_panda_magic(arkui_page_abc)) {
-            fprintf(stderr, "engine: arkui_page_abc is not a panda abc: %s\n",
+            note("engine: arkui_page_abc is not a panda abc: %s\n",
                     arkui_page_abc);
             HapsimEventValues ev = {0};
             printf("HAPSIM-ARKUI-FAIL reason=page-invalid path=%s"
@@ -1705,14 +1731,14 @@ int main(int argc, char **argv)
         int manifest_rc =
             manifest_lookup(arkui_page_exports, arkui_page_entry, &manifest_found);
         if (manifest_rc == MANIFEST_UNREADABLE) {
-            fprintf(stderr, "engine: arkui_page_exports not readable: %s\n",
+            note("engine: arkui_page_exports not readable: %s\n",
                     arkui_page_exports);
             printf("HAPSIM-ARKUI-FAIL reason=page-invalid"
                    " detail=manifest-missing appStarted=false\n");
             status_fail("arkui-page-invalid", 2);
         }
         if (manifest_rc == MANIFEST_PARSE) {
-            fprintf(stderr,
+            note(
                     "engine: arkui_page_exports has no usable export line: %s\n",
                     arkui_page_exports);
             printf("HAPSIM-ARKUI-FAIL reason=page-invalid"
@@ -1721,7 +1747,7 @@ int main(int argc, char **argv)
         }
         if (!manifest_found ||
             !file_has_export_name(arkui_page_abc, arkui_page_entry)) {
-            fprintf(stderr,
+            note(
                     "engine: arkui_page_entry '%s' is not an export of %s"
                     " (manifest %s)\n",
                     arkui_page_entry, arkui_page_abc, arkui_page_exports);
@@ -1734,7 +1760,7 @@ int main(int argc, char **argv)
         }
     }
     if (access(effective_abc, R_OK) != 0) {
-        fprintf(stderr, "engine: classpath_abc not found: %s\n", effective_abc);
+        note("engine: classpath_abc not found: %s\n", effective_abc);
         status_fail("abc-missing", 2);
     }
     int bootstrap_argc = 0;
@@ -1779,13 +1805,11 @@ int main(int argc, char **argv)
          * `symbols` (exit 3) condition, not a success.  Keep the bootstrap
          * reason on stderr instead of silently replacing it. */
         if (shim == SHIM_STATUS_FAIL) {
-            fprintf(stderr, "engine: shim forward failure: %s", shim_line);
-            if (shim_line[0] != '\0' && shim_line[strlen(shim_line) - 1] != '\n')
-                fputc('\n', stderr);
+            note("engine: shim forward failure: %s", shim_line);
         } else {
-            fprintf(stderr, "engine: shim status unreadable (errno=%d)\n", shim_err);
+            note("engine: shim status unreadable (errno=%d)", shim_err);
         }
-        fprintf(stderr, "engine: bootstrap result reason=%s code=%d (overridden by shim status)\n",
+        note("engine: bootstrap result reason=%s code=%d (overridden by shim status)",
                 reason, code);
         g_status.reason = "symbols";
         status_fail("symbols", 3);
@@ -1806,7 +1830,7 @@ int main(int argc, char **argv)
     (void)frame_h;
     (void)frame_force;
     g_status.runtime = "stub";
-    fprintf(stderr,
+    note(
             "engine: HAPSIM-UNIMPL runtime-stub (host build has no ArkVM; the "
             "application did not start)\n");
     status_fail("runtime-stub", 2);

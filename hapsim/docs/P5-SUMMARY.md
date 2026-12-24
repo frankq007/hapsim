@@ -65,6 +65,7 @@ exit 2，只有 `HAPSIM_ALLOW_EMU_SKIP=1` 才 exit 0；**skip 不是 pass，两�
 | P4-A | HAP 元数据预检：ZIP64/多盘/加密/未知压缩/路径逃逸/符号链接/zip-bomb fail-closed，`hap_meta` 校验接线 | `cargo test`（`hapsim-hap`）+ `p4.sh`（32 fixture） | README「HAP 预检（P4-A）」、DESIGN §18.1 第 18 项 |
 | P4-B | 原子安装 + run 接线 + `Bootstrap.main(args)` 入口与 argv 契约 | `cargo test`（`hapsim-install`）+ `p4.sh` + `selftest.sh` fake ArkVM | README「HAP 安装与 bootstrap 入口（P4-B）」、DESIGN §18.1 第 19–20 项 |
 | P6-D | HAP 预检的确定性变异模糊：固定种子+固定算子生成 106 例，真实 CLI 断言 exit 0/2、无 panic、stderr 单行、`hap-*` typed code、限额不可绕过、合法注释注入不回显 | `tests/integration/p6d-fuzz.sh`（`run-all.sh` P4 之后，≤60s） | README「tests/integration/p6d-fuzz.sh」、DESIGN §5 Step 1 P6-D |
+| P6-E | engine conf/arg 解析的确定性变异模糊：固定种子（`[0,1,2,7,13]`）+固定算子生成 140 例，宿主 engine + 真实 CLI 断言 exit 0/2、无 panic、失败类型化（`config-error`/`usage-error`/宿主 `runtime-stub`）、param 层序与 `persist.para` 只读、`HAPSIM-*` 物理行不可注入（conf/argv 的换行/CR 不伪造新事件行）、非 UTF-8 argv 不再 panic | `tests/integration/p6e-fuzz.sh`（`run-all.sh` P6-D 之后，≤60s，跑两遍比对） | README「tests/integration/p6e-fuzz.sh」、DESIGN §7.13 P6-E |
 | P5-A/B/C | `libsamgr_proxy.z.so` / `libipc_single.z.so` 同 SONAME shim：MessageParcel/IPC 语义、本地 SA 代理与 stub 注册、AbilityHost 最小骨架 | `tests/integration/p5.sh`（含 `p5c_probe`）+ 宿主 `native/shims/tests/run.sh`（198 checks） | README「P5-A/P5-B/P5-C native shim」、DESIGN §7.3.2 |
 | P5-D0 | `--with-arkui`：1.1 JSNApi 上的 hello 页 facade，`HAPSIM-VIEW-TREE` / `HAPSIM-FRAME-SINK-CALL` / `PAGE-OK`，构建期 `LOCAL_EXPORT` manifest 作唯一导出真相源 | `tests/integration/p5d0.sh` | README「P5-D0 页面执行开关」、DESIGN §18.1 第 23 项 |
 | P5-D1 | `--frame-out`：软件帧 sink，自写光栅 + RGBA8/PAM/PNG，realpath 容器校验与类型化失败 | `tests/integration/p5d1.sh` | README「P5-D1 软件帧 sink」、DESIGN §18.1 第 24 项 |
@@ -122,13 +123,19 @@ shim 的诚实边界：它只拦截不实现，ABI 只是“调用不崩”的�
   （[README.md](../README.md)「状态」表）。P6-2C 新增 6 个单元：预检模式
   1、多包编排/角色/回滚 3、CLI 重复 `--hap` 与角色错误 2；P6-2B follow-up
   新增 1 个（`module.dependencies[].moduleName` 白名单）。
-  复核 `cargo test --workspace` 为 227，与 README 一致（`P6-2A` 时为 216，
-  `P6-2B` 时为 220，`P6-2C` 时为 226）。
+  复核 `cargo test --workspace` 为 228，与 README 一致（`P6-2A` 时为 216，
+  `P6-2B` 时为 220，`P6-2C` 时为 226；`P6-E` 新增 1 个 CLI 非 UTF-8 argv
+  回归用例，227 → 228）。
 - native shim 宿主语义：**198 checks**（`native/shims/tests/run.sh`，
   [README.md](../README.md)「P5-A/P5-B/P5-C native shim」）。
 - P6-D 变异模糊门禁：`tests/integration/p6d-fuzz.sh` 是 shell 包装 + Python
   标准库变异器（106 例，fuzz 体 ≤60s，实测 ~0.3s），**不新增 cargo 测试
   目标**，因此上面的 227 计数不变；同一提交两次运行的用例输出逐字节一致。
+- P6-E 变异模糊门禁：`tests/integration/p6e-fuzz.sh` 是 shell 包装 + Python
+  标准库变异器（140 例，预算 ≤60s，实测 ~0.2s），引擎侧不新增 cargo 测试；
+  它给 `run_contract.rs` 增加了 1 个非 UTF-8 argv 回归用例（228 = 205 + 23）。
+  门禁自身连跑两遍并 `cmp`，同一提交逐字节一致；引擎从源码重建，缺失
+  cargo/python/cc 一律 exit 2，不 skip。
 - 若门禁跑出不同数字，先报告差异，不自行改口径。
 
 ### 关键 commit（`git log --oneline`）

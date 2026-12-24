@@ -47,7 +47,10 @@ Produced by `hapsim-launch` (`hapsim run --config-only`).
 * `hapsim-launch` escapes CR/LF and other C0 controls (except TAB) in values
   as `\n`, `\r`, `\xNN`, so a hostile bundle name cannot start a new
   `key = value` line.  The engine does not unescape; it simply never sees a
-  second line.
+  second line.  A **hand-edited** conf is still untrusted: the engine's own
+  diagnostics and param echoes pass through `hapsim_line_safe_copy`, which
+  drops Unicode line terminators from the interpolated values, so a raw CR/LF
+  cannot split a stderr line or forge a `HAPSIM-*` event (P6-E).
 
 Required keys: `var.H`, `var.SYSROOT`, `ark_lib`, `ui_lib`, `ability_lib`,
 `bundle_lib`, `window_lib`, `samgr_lib`, `instance_root`, `instance`, `env`,

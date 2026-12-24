@@ -348,6 +348,63 @@ Step 2，入口见 Step 6）：
   只测“声明解压尺寸超上限”的头部谎言且不解压；签名验证语义不在 P4-A
   （预检不校验签名），设备侧行为不在进程内可测。
 
+**P6-E：engine conf/参数解析的确定性变异模糊（`tests/integration/p6e-fuzz.sh`
++ `p6e_fuzz.py`，owner 2026-12-24）**。把“手改 conf / 畸形参数”历史注入面
+做成可门禁的测试网，不改已裁口径与默认行为（off 路径 golden 仍逐字节一致），
+不碰 `--via-emulator`/hdc：
+
+- **解析面定位**：`launcher.conf` 由 Rust `hapsim-launch`
+  （`crates/hapsim-launch`，`render` 生成、`escape_value` 把 CR/LF/控制符
+  转义）产生，但真正读取/解析它的是引擎 C 侧 `native/engine/conf.c`
+  （`conf_load`/`parse`：`key = value`、缩进续行、`#` 注释、`${NAME}`）；
+  param 合并与 CLI 开关在 `native/engine/launcher.c`
+  （`seed_params`：`param_file` → conf `param` → `persist.para`；`parse_args`）；
+  Rust CLI 的开关解析在 `crates/hapsim-cli/src/main.rs`（`parse_run`、
+  `validate_emulator_flags`、`parse_want`）。oracle 因此是**宿主 engine**
+  （`native/engine/build.sh`，`cc -DHAPSIM_NO_RUNTIME`；与镜像 engine 共用
+  conf.c/launcher.c，纯解析语义相同）**加真实 CLI**，`--check` 路径只读，
+  不需要模拟器/KVM/网络。
+- **变异器与种子**：Python 3 标准库，固定种子清单 `[0,1,2,7,13]` 与固定
+  算子；每 case 的变异由 `(base conf, operator, seed)` 唯一决定，无随机/
+  时钟/目录枚举；变异体写入 `tempfile.mkdtemp`，打印时把临时前缀归一为
+  `<TMP>`。算子覆盖：值内原始 LF（结构注入）、值内 CR、键内 CR、NUL、
+  非法 UTF-8、BOM、`${` 未闭合/未知变量、重复键/未知键/保留键、续行无键、
+  缺必需键、空 `main_module`/`main_function`、引号、字面 `\n`、超长行
+  （8 KiB–1 MiB）、多键（64–1024）、注释注入、CRLF、param 文件坏行、
+  `persist.para` 坏行/保留键/只读性、engine argv 重复/缺值/`--` 值/超长/
+  换行注入、CLI 重复开关/缺值/非 UTF-8 argv/互斥组合正反顺序。
+- **断言**：rc 只能 0 或 2（不是信号）；无 `panicked at`/`RUST_BACKTRACE`/
+  abort 标记；失败必须一处 `HAPSIM-ENGINE-START-FAILED` 且
+  `appStarted=false`，`reason` ∈ {`config-error`,`usage-error`}（宿主 live
+  为 `runtime-stub`），绝不 `internal-error`；成功恰一处
+  `HAPSIM-ENGINE-CONFIG-OK`；**物理行不可注入**——用严格
+  `str.splitlines()`（同时切 CR/VT/FF/FS/GS/RS/NEL/LS/PS）解析 stdout/stderr，
+  任何 `HAPSIM-` 行必须是该流允许的前缀，`HAPSIM-ENGINE-READY`/
+  `HAPSIM-UNIMPL` 永不作行首，注入 token 不得进入事件行；`appStarted=true`
+  不得出现；param 层序按 `HAPSIM-ENGINE-PARAM` 精确比对，`persist.para`
+  运行前后 SHA-256 与权限不变。
+- **已修（fail-closed）**：① Rust CLI 用 `std::env::args()`，非 UTF-8 argv
+  会 panic（rc 101）；改为 `args_os` + `collect_utf8_args`，类型化
+  `usage`/exit 2，且在任何文件系统副作用前返回（回归：`run_contract.rs`
+  新增 1 例）。② 引擎 stderr 诊断原样 `fprintf` 未消毒值：`engine: want`
+  回显 argv、`hapsim_die` 回显 conf 键/值、`engine: param`/
+  `HAPSIM-ENGINE-PARAM` 回显 param 值，均可被内嵌 LF/CR 切成新物理行，
+  伪造 `HAPSIM-*` 事件；新增 `hapsim_line_safe_copy`（仅去掉 Unicode 行
+  终止符，保留空格/`=`/非法字节；与 `hapsim_sanitize_event_value` 的
+  “安全集外换 `_`”不同，以免破坏 `Persisted Model` 这类合法 param 值），
+  所有引擎 stderr 诊断经 `note()` 单行投影，`die_v`/`conf_print` 同样投影；
+  正常输入输出逐字节不变（`selftest.sh` 与 golden 仍绿）。
+- **限额**：conf 解析器**没有**行数/行长/键数上限（`getline` 动态增长），
+  因此“上限不可绕过”在此面为空；不新增上限（会改语义）。只在中档规模
+  （1 MiB 行、1024 键）断言不 abort，资源耗尽压测明确不做。
+- **规模与时间**：140 例，fuzz 体 ≤60 s 硬预算（实测 ~0.2 s）；门禁内把
+  变异器跑两遍并 `cmp`，同一提交逐字节一致；`run-all.sh` 在 P6-D 之后接入。
+  变异抽查：把 `hapsim_line_safe_copy` 改成直通 → 21 个注入 case 红；把
+  `collect_utf8_args` 改成 lossy → 4 个非 UTF-8 case 红（均红—还原绿）。
+- **不覆盖及原因**：资源耗尽（GB 级文件、百万行）会拖死测试机/超 60 s；
+  签名/CRC/设备行为不在本面（P6-D/p5d3e 负责）；`persist.para` 是用户状态，
+  只断言只读，不给它特权。
+
 ### Step 2 — 安装/暂存
 
 **P4-B 第 1 轮已实现（owner 2026-12-22 裁决，`crates/hapsim-install`）**：
@@ -2223,6 +2280,19 @@ U+2028/U+2029；其余安全集 `[A-Za-z0-9._:@/+\-]` 之外的 code unit 替换
 `tools/sanitize-event-path-asan/` 的精确尺寸 malloc + ASAN 驱动验证，
 但**不进门禁**（runtime_shim 无测试目录，唯一调用点固定 `cap = 80`），
 不要把该工具的存在当成门禁覆盖。`HAPSIM-FRAME-FAIL` 的 `path=` 同样消毒。
+
+**P6-E 补充（2026-12-24）：诊断与 param 回显的单行投影**。上面的
+`sanitizeToken` 规则（安全集外一律换 `_`）不适合 `engine: param` /
+`HAPSIM-ENGINE-PARAM`，因为合法的 param 值含空格（`Persisted Model`），
+换 `_` 会破坏已裁输出。引擎改用一个更窄的 `hapsim_line_safe_copy`：只去掉
+Unicode 行终止符（LF/CR/VT/FF/FS/GS/RS/NEL/LS/PS），保留空格、`=`、引号与
+非法 UTF-8 字节。`launcher.c` 的所有 stderr 诊断经 `note()` 先格式化再投影；
+`conf.c` 的 `die_v` 与 `conf_print` 同样投影。这样手改 conf 的键/值或恶意
+engine argv 里的 LF/CR 都不能提前结束一行、伪造 `HAPSIM-*` 事件；正常输入的
+输出逐字节不变（`native/engine/selftest.sh`、off 路径 golden 仍绿）。权威值
+仍是 conf/realpath/合并表原文，事件行只承担展示。`HAPSIM-ENGINE-PARAM` 是
+原始校验通道（值可含空格），不是按空格分字段的状态行；状态结论只看
+`HAPSIM-ENGINE-START-FAILED`/`HAPSIM-ENGINE-CONFIG-OK`。
 真实落盘路径以 conf 的 `frame_out` 与 realpath 后的目标为准，事件行不承担
 路径权威。文件
 `O_WRONLY|O_CREAT|O_CLOEXEC|O_NOFOLLOW`、0600；

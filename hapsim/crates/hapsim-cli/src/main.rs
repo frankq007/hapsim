@@ -19,9 +19,15 @@ const NOTE: &str =
      (engine Bootstrap.main and appStarted remain round 2)";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let wants_json = json_requested(&args);
-    match dispatch(&args) {
+    // `std::env::args()` panics on a non-UTF-8 argument (e.g. a bundle name
+    // with a raw 0xFF byte).  Arguments are parsed as text, so reject such an
+    // argv as a typed usage error (exit 2) instead of aborting with a Rust
+    // panic.  `args_os` preserves the bytes; `--json` is still recognised so
+    // the failure keeps the one-document contract.
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let wants_json = json_requested_os(&raw);
+    let result = collect_utf8_args(&raw).and_then(|args| dispatch(&args));
+    match result {
         Ok(code) => ExitCode::from(code),
         Err(err) => {
             eprintln!("hapsim: {err}");
@@ -38,11 +44,29 @@ fn main() -> ExitCode {
     }
 }
 
+/// Convert the raw argv to UTF-8 strings, or reject it as a usage error.  A
+/// non-UTF-8 argument cannot be a flag, bundle or path this CLI understands,
+/// so failing closed is the only deterministic answer.
+fn collect_utf8_args(raw: &[std::ffi::OsString]) -> Result<Vec<String>> {
+    let mut args = Vec::with_capacity(raw.len());
+    for arg in raw {
+        match arg.clone().into_string() {
+            Ok(value) => args.push(value),
+            Err(_) => {
+                return Err(Error::usage(
+                    "argument is not valid UTF-8 (hapsim only accepts UTF-8 argv)",
+                ))
+            }
+        }
+    }
+    Ok(args)
+}
+
 /// True when `--json` appears before the `--` want-parameter separator.
-fn json_requested(args: &[String]) -> bool {
+fn json_requested_os(args: &[std::ffi::OsString]) -> bool {
     args.iter()
-        .take_while(|arg| arg.as_str() != "--")
-        .any(|arg| arg == "--json")
+        .take_while(|arg| arg.as_os_str() != "--")
+        .any(|arg| arg.as_os_str() == "--json")
 }
 
 fn error_json(err: &Error) -> Json {

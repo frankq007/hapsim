@@ -49,6 +49,43 @@ static int event_path_safe(unsigned int cp)
            cp == '@' || cp == '/' || cp == '+' || cp == '-';
 }
 
+/* Line-terminator set shared by the "one physical line" projection.  ASCII
+ * breaks are dropped byte-wise; the two multi-byte breaks (NEL/LS/PS) are
+ * dropped as whole UTF-8 sequences so the rest of the input stays untouched
+ * (including invalid UTF-8, which a lossy decode would rewrite). */
+static int line_break_byte(unsigned char c)
+{
+    return c == '\n' || c == '\r' || c == '\v' || c == '\f' || c == 0x1c ||
+           c == 0x1d || c == 0x1e;
+}
+
+size_t hapsim_line_safe_copy(const char *in, size_t len, char *out, size_t cap)
+{
+    if (cap == 0)
+        return 0;
+    const unsigned char *p = (const unsigned char *)(in != NULL ? in : "");
+    size_t n = 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = p[i];
+        if (line_break_byte(c))
+            continue;
+        if (c == 0xc2 && i + 1 < len && p[i + 1] == 0x85) {
+            i++; /* NEL U+0085 */
+            continue;
+        }
+        if (c == 0xe2 && i + 2 < len && p[i + 1] == 0x80 &&
+            (p[i + 2] == 0xa8 || p[i + 2] == 0xa9)) {
+            i += 2; /* LS U+2028 / PS U+2029 */
+            continue;
+        }
+        if (n + 1 >= cap)
+            break;
+        out[n++] = (char)c;
+    }
+    out[n] = '\0';
+    return n;
+}
+
 /* The sanitizer contract is documented in event_sanitize.h.  cap < 4 is
  * handled here so no caller can be written past its buffer. */
 void hapsim_sanitize_event_value(const char *in, char *out, size_t cap)

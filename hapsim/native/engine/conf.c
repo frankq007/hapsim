@@ -14,6 +14,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "conf.h"
+#include "event_sanitize.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -34,9 +35,16 @@ static void die_v(const char *reason, int code, const char *fmt, va_list ap)
     __attribute__((noreturn));
 static void die_v(const char *reason, int code, const char *fmt, va_list ap)
 {
-    fprintf(stderr, "hapsim_engine: ");
-    vfprintf(stderr, fmt, ap);
-    fputc('\n', stderr);
+    /* A hand-edited conf can put CR/LF/other line breaks inside the values a
+     * message interpolates (invalid key, unterminated ${, ...).  Render the
+     * whole message first, then drop every line terminator, so a diagnostic
+     * can never become a second physical line (e.g. a forged HAPSIM event).
+     * The buffer is a display cap only; parse decisions are unchanged. */
+    char raw[2048];
+    char safe[2048];
+    vsnprintf(raw, sizeof(raw), fmt, ap);
+    hapsim_line_safe_copy(raw, strlen(raw), safe, sizeof(safe));
+    fprintf(stderr, "hapsim_engine: %s\n", safe);
     /* Every fatal path goes through the launcher's hook, which writes the fd 3
      * status line and the START-FAILED event before exiting. */
     if (g_fail_hook != NULL)
@@ -300,7 +308,11 @@ void conf_print(const HapsimConf *conf, const char *key)
         if (strcmp(conf->items[i].key, key) != 0)
             continue;
         char *value = conf_subst(conf, key, conf->items[i].value);
-        fprintf(stderr, "engine: %s %s\n", key, value);
+        char raw[2048];
+        char safe[2048];
+        snprintf(raw, sizeof(raw), "engine: %s %s", key, value);
+        hapsim_line_safe_copy(raw, strlen(raw), safe, sizeof(safe));
+        fprintf(stderr, "%s\n", safe);
         free(value);
     }
 }
