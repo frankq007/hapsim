@@ -192,6 +192,14 @@ struct Script {
     sha256: String,
 }
 
+/// The home page as it must look before any input.
+///
+/// Shared on purpose: the six-step chain uses it to prove the recording starts
+/// on the Index page, and `short` uses it because P7-A's two-frame replay
+/// starts from the same state.  The sharing is not accidental -- a divergence
+/// between the two scripts here would silently change what "P7-A replays
+/// byte-for-byte" means -- so `short_plan_pins_the_p7a_assertion_combo` fails
+/// if the plan shape changes.
 fn home_initial() -> Expect {
     Expect::new(
         &[
@@ -1895,8 +1903,8 @@ fn check_expectations(
             None => problems.push(format!("pagePath missing (want {want:?})")),
         }
     }
+    let current = sha256_hex(canon.as_bytes());
     if expect.changed {
-        let current = sha256_hex(canon.as_bytes());
         if previous_canon_sha == Some(current.as_str()) {
             problems.push("canonical text is unchanged from the previous capture".to_string());
         }
@@ -1904,9 +1912,16 @@ fn check_expectations(
     if problems.is_empty() {
         return Ok(());
     }
+    // The out tree is removed wholesale on any failure (OutCleanup), so the
+    // only trace of "the capture succeeded but the state was wrong" is stderr.
+    // Carry the failing step's canonical digest there -- not to disk -- so the
+    // failure can still be attributed without weakening all-or-nothing.
     Err(O5Error::new(
         RECORD_EXPECT_FAILED,
-        format!("step {id}: {}", problems.join("; ")),
+        format!(
+            "step {id}: {}; canon_sha256={current}",
+            problems.join("; ")
+        ),
         1,
     ))
 }
@@ -2900,5 +2915,182 @@ mod tests {
         let error = resolve_script(&request, &apps, None).unwrap_err();
         assert_eq!(error.reason, "config");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Minimal UITree shaped like the recorded fixture: an anonymous envelope,
+    /// a typed root with `pagePath`, and the two home texts as its children.
+    fn home_tree(page_path: &str) -> Json {
+        fn attrs(pairs: &[(&str, &str)]) -> Json {
+            let mut map = BTreeMap::new();
+            for (key, value) in pairs {
+                map.insert((*key).to_string(), Json::Str((*value).to_string()));
+            }
+            Json::Obj(map)
+        }
+        fn node(attributes: Json, children: Vec<Json>) -> Json {
+            let mut map = BTreeMap::new();
+            map.insert("attributes".to_string(), attributes);
+            map.insert("children".to_string(), Json::Arr(children));
+            Json::Obj(map)
+        }
+        node(
+            attrs(&[("id", ""), ("type", "")]),
+            vec![node(
+                attrs(&[("id", ""), ("type", "root"), ("pagePath", page_path)]),
+                vec![
+                    node(
+                        attrs(&[
+                            ("id", "p6_home_title"),
+                            ("type", "Text"),
+                            ("text", "P6 COMPLEX HOME"),
+                        ]),
+                        vec![],
+                    ),
+                    node(
+                        attrs(&[
+                            ("id", "p6_home_count"),
+                            ("type", "Text"),
+                            ("text", "P6-COUNT: 0"),
+                        ]),
+                        vec![],
+                    ),
+                ],
+            )],
+        )
+    }
+
+    #[test]
+    fn expect_hit_returns_ok() {
+        let tree = home_tree("pages/Index");
+        let canon = hapsim_o5::canon::canonical(&tree);
+        assert_eq!(page_path(&tree), Some("pages/Index"));
+        let expect = Expect::new(
+            &[
+                "p6_home_title|Text|P6 COMPLEX HOME",
+                "p6_home_count|Text|P6-COUNT: 0",
+            ],
+            Some("pages/Index"),
+        );
+        assert!(check_expectations("01-home-initial", &expect, &tree, &canon, None).is_ok());
+    }
+
+    #[test]
+    fn expect_missing_line_is_record_expect_failed() {
+        let tree = home_tree("pages/Index");
+        let canon = hapsim_o5::canon::canonical(&tree);
+        // The node is absent from this recording: the promised line cannot be
+        // found even though the page is right.
+        let expect = Expect::new(
+            &["p6_item_0|Button|OPEN alpha"],
+            Some("pages/Index"),
+        );
+        let error =
+            check_expectations("01-home-initial", &expect, &tree, &canon, None).unwrap_err();
+        assert_eq!(error.reason, RECORD_EXPECT_FAILED);
+        assert_eq!(error.exit, 1);
+        assert!(
+            error.detail.contains("canonical line missing: p6_item_0"),
+            "{}",
+            error.detail
+        );
+        // The canonical digest travels on stderr even though the out tree is
+        // deleted on failure.
+        assert!(
+            error.detail.contains(&sha256_hex(canon.as_bytes())),
+            "{}",
+            error.detail
+        );
+    }
+
+    #[test]
+    fn expect_page_path_mismatch_fails() {
+        let tree = home_tree("pages/Detail");
+        let canon = hapsim_o5::canon::canonical(&tree);
+        let expect = Expect::new(&[], Some("pages/Index"));
+        let error = check_expectations("02-detail", &expect, &tree, &canon, None).unwrap_err();
+        assert_eq!(error.reason, RECORD_EXPECT_FAILED);
+        assert!(
+            error.detail.contains("pagePath \"pages/Detail\" != \"pages/Index\""),
+            "{}",
+            error.detail
+        );
+        // A tree with no typed root has no pagePath at all, which is also a
+        // failure rather than a silent pass.
+        let bare = Json::Obj(BTreeMap::new());
+        let error = check_expectations("02-detail", &expect, &bare, "", None).unwrap_err();
+        assert_eq!(error.reason, RECORD_EXPECT_FAILED);
+        assert!(error.detail.contains("pagePath missing"), "{}", error.detail);
+    }
+
+    #[test]
+    fn expect_changed_unchanged_canon_fails() {
+        let tree = home_tree("pages/Settings");
+        let canon = hapsim_o5::canon::canonical(&tree);
+        let previous = sha256_hex(canon.as_bytes());
+        let expect = Expect {
+            lines: Vec::new(),
+            page_path: None,
+            changed: true,
+        };
+        let error = check_expectations(
+            "06-settings-scrolled",
+            &expect,
+            &tree,
+            &canon,
+            Some(previous.as_str()),
+        )
+        .unwrap_err();
+        assert_eq!(error.reason, RECORD_EXPECT_FAILED);
+        assert!(
+            error.detail.contains("unchanged from the previous capture"),
+            "{}",
+            error.detail
+        );
+        // A different previous capture satisfies `changed` without touching
+        // the line/page assertions.
+        assert!(check_expectations(
+            "06-settings-scrolled",
+            &expect,
+            &tree,
+            &canon,
+            Some("deadbeef"),
+        )
+        .is_ok());
+    }
+
+    /// P7-A's replay semantics live in `short` step 2 (`NO_EXPECT`) plus the
+    /// shared home assertion on step 1; pin that shape so a later edit to the
+    /// chain cannot silently relax what the two-frame fixture replays.
+    #[test]
+    fn short_plan_pins_the_p7a_assertion_combo() {
+        let plan = builtin_plan(RecordSteps::Short);
+        assert_eq!(plan.len(), 3);
+        match &plan[0] {
+            PlanStep::Capture { id, expect } => {
+                assert_eq!(id, "01-home-initial");
+                assert_eq!(expect.page_path.as_deref(), Some("pages/Index"));
+                assert!(expect
+                    .lines
+                    .iter()
+                    .any(|line| line == "p6_home_count|Text|P6-COUNT: 0"));
+                assert!(!expect.changed);
+            }
+            other => panic!("unexpected first step: {other:?}"),
+        }
+        match &plan[1] {
+            PlanStep::Click(id) => assert_eq!(id, "p6_home_tap"),
+            other => panic!("unexpected second step: {other:?}"),
+        }
+        match &plan[2] {
+            PlanStep::Capture { id, expect } => {
+                assert_eq!(id, "02-home-tap");
+                // NO_EXPECT is deliberate: P7-A's post-tap frame is compared
+                // byte-for-byte by replay, not asserted against live text.
+                assert!(expect.lines.is_empty());
+                assert!(expect.page_path.is_none());
+                assert!(!expect.changed);
+            }
+            other => panic!("unexpected third step: {other:?}"),
+        }
     }
 }
