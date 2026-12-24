@@ -376,8 +376,8 @@ Step 2，入口见 Step 6）：
 |---|---|---|---|
 | 结构上限（EOCD/条目数/4 MiB 遍历/ZIP64/多盘） | `read_and_verify` lib.rs:136 | 无更外层（CLI 入口） | p4 `big-cd-lie`/`under-cdsize`/`entry-count`（fixture `too-many-entries.hap`）；`eocd.rs` 单测 |
 | `take(declared+1)` 尺寸重查 | `read_text` lib.rs:563 | `check_declared_metadata_size` lib.rs:114（1 MiB） | 单测 `oversize_metadata_entry_is_too_large_before_inflating`；p4 `huge`/`bomb`（fixture `huge-entry.hap`/`zip-bomb.hap`）；p6d `lie_usize_*` |
-| 64 MiB 总量（声明） | `preflight_bytes` lib.rs:242 | 无 | p4 `total`（fixture `total-too-large.hap`）；p6d `total_sum_lie` |
-| 64 MiB 总量（实际写出） | `extract_to` lib.rs:457 | 预检声明总量上限 lib.rs:242（拷贝长度必须等于声明，实际=声明） | **依赖 lib.rs:439（原 :431）的 `copied != declared` 唯一等式**：拷贝长度必须等于声明，故实际写出总量=声明总量；若该等式失效，本“按构造不可达”结论同时失效。构造需真写 64 MiB，未加用例（记录）。P6-H（4f6845b）只改 metadata 解析，未改 `extract_to`，该依赖仍成立 |
+| 64 MiB 总量（声明） | `preflight_bytes`：累加语句 `total_uncompressed` lib.rs:242（`checked_add` 到 `total_uncompressed`）；上限判据 `MAX_TOTAL_UNCOMPRESSED_BYTES` lib.rs:251（`if total_uncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES`） | 无 | p4 `total`（fixture `total-too-large.hap`）；p6d `total_sum_lie` |
+| 64 MiB 总量（实际写出） | `extract_to` lib.rs:457 | 预检声明总量上限（判据 `MAX_TOTAL_UNCOMPRESSED_BYTES` lib.rs:251；拷贝长度必须等于声明，实际=声明） | **依赖 lib.rs:439（原 :431）的 `copied != declared` 唯一等式**：拷贝长度必须等于声明，故实际写出总量=声明总量；若该等式失效，本“按构造不可达”结论同时失效。构造需真写 64 MiB，未加用例（记录）。P6-H（4f6845b）只改 metadata 解析，未改 `extract_to`，该依赖仍成立 |
 | `enclosed_name()` 逃逸重查 | preflight lib.rs:224 / `extract_to` lib.rs:407 | `validate_name` lib.rs:621 先拒 `..`/绝对/盘符/反斜杠/NUL/空 | p4 `zip-slip`/`absolute`（fixture `absolute-path.hap`）/`empty-name`（detail 断言）；extract_to 侧按构造不可达（`validate_name` 判据覆盖同一输入） |
 | 名称/符号链接重检查 | `extract_to` lib.rs:396/397 | preflight lib.rs:223/231 | 新增单测 `package_extraction_rechecks_unsafe_names_without_preflight`、`package_extraction_rechecks_symlink_entries`；P4-B `symlink` 安装用例（两层文本相同，不能钉层；零残留） |
 | 复制长度 `copied != declared` | `extract_to` lib.rs:439（唯一看守） | 预检**不**检查非元数据条目的声明尺寸（lib.rs:258-264 仅 `module.json`/`config.json`） | 单测 `package_extraction_rejects_an_over_declared_size`；P4-B `installable-v1-size-lie`（exit 2、`hap-zip-invalid`、`produced 26 bytes but declares 27`、未激活版本、无 `.tmp-*`/`.old-*`）；CLI 可达。Err 时 dest 内容未定义（可能是已复制前缀），调用方必须丢弃；install 侧 `remove_dir_all` 丢弃临时树（`crates/hapsim-install/src/lib.rs:80/:95`） |
@@ -2483,6 +2483,16 @@ P1–P3 已实现）：
 | `wm-show-failed` | 2 | **P5-D2**：本地 `Window::Show` 内的 D1 sink 失败（`detail` 即 §7.13 D1 的帧失败 detail 集合，如 `exists`/`outside-instance`/`write`）。事件 `HAPSIM-WM-FAIL reason=wm-show-failed detail=<d> appStarted=false`，之后仍 `Destroy` 清理；无 `FRAME-WRITE`/`PAGE-OK` |
 | `surface-unavailable` | 2 | **P5-D2**：surface 是 D1 frame sink 句柄，不是 `RSSurfaceNode`。engine 未提供 sink 句柄（或 facade 拿不到 `HapsimFrameConfig`）时 fail-closed：`HAPSIM-WM-FAIL reason=surface-unavailable detail=sink-handle-missing appStarted=false`。`GetSurfaceNode()` 恒返回 null 并发 `HAPSIM-WM-SURFACE surface=none detail=rs-surface-not-provided`，绝不伪造 RS 对象；engine 路径正常不会触发（由 `wm_probe` 验收） |
 | `wm-destroy-failed` | 2 | **P5-D2**：`Window::Destroy` 清理失败。当前本地实现不会产生（防御性类型化分支）；一旦出现仍然 exit 2、`appStarted=false` |
+
+**P5-D/P5-D0 补充事件（不是 reason token）**。下面三个事件已由代码发射，
+但不在上面的 reason 表或首批事件清单里；字段与触发如下（`path=` 均为
+消毒后的单字段显示形式）：
+
+| 事件 | 责任层 | 触发条件 | 退出/终态 |
+|---|---|---|---|
+| `HAPSIM-ETSSTDLIB-OK path=<display>` | `native/runtime-shim`（engine，stderr） | `etsstdlib_abc` 非空、panda 1.1 预检通过、`Execute` 返回 true 且无 pending | 继续 bootstrap；成功路径 exit 0、`appStarted=false bootstrapOnly=true`（`reason=ok` 或 `bootstrap-unverified`） |
+| `HAPSIM-ETSSTDLIB-FAIL reason=<missing/not-panda/incompatible-version/execute-failed/missing-symbol> [format=0x…] [runtime=1.1] [symbol=Execute] [path=<display>]` | `native/runtime-shim`（engine，stderr） | 预检或 `Execute` 失败：文件不存在/不可读、非 panda、版本高字节非 0（1.1 运行时拒绝 static 1.2）、`Execute` 返回 false 或有 pending、`Execute` 符号缺失 | exit 2、fd 3 `reason=etsstdlib-unloadable`、`bootstrapOnly=false`；不打印 `HAPSIM-BOOTSTRAP-OK` |
+| `HAPSIM-ARKUI-FAIL reason=<page-missing/page-invalid/page-entry-missing/page-unverified/page-failed/facade-init/unbalanced-pop/pop-mismatch/open-tree/empty-tree/sink-call> [detail=<d>] [path=…] [module=…] [entry=…] appStarted=false` | `native/engine/launcher.c`（入口预检）与 `native/runtime-shim`（页面执行）；`arkts/bootstrap/bootstrap.js`（bootstrap 内 facade/tree/sink） | `--with-arkui` 页面 abc 缺失/非法、entry 不在构建期 manifest、页面执行失败、facade 初始化或 sink 调用失败 | `page-*`（入口/页面执行）exit 2、fd 3 `reason=arkui-page-*`；`facade-init`/tree/`sink-call`（bootstrap 内）归 `bootstrap-failed` exit 1。均 `appStarted=false`，不发 `HAPSIM-ARKUI-PAGE-OK` |
 
 **P5-D1 软件帧 sink 契约**（`--frame-out`，默认关闭；完整说明见
 §18.1 第 24 项）：绘制数据由页面 `arkuiRender()` 在 flush 结果里以

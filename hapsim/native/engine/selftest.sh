@@ -368,24 +368,67 @@ grep -q 'HAPSIM-BOOTSTRAP-OK instance=selftest' "$run_stdout" \
 # one fixed `path=` field, never a forged field (e.g. appStarted=true) or a
 # second physical line.  This is the end-to-end counterpart of the shims'
 # sanitize_test (which drives hapsim_sanitize_event_path directly).
-ets_sp="$tmp/fake x appStarted=yes.abc"
+ets_sp="$tmp/fake x appStarted=true.abc"
 printf 'PANDA\000\000\000\001\000\000\000\030\000\000\000' >"$ets_sp"
 sed "/^classpath_abc/a etsstdlib_abc = $ets_sp" "$tmp/live-ok.conf" >"$tmp/ets-space.conf"
 HAPSIM_STUB_TRACE_FILE=$trace run_runtime etssp "$tmp/ets-space.conf" --bundle com.example --headless
 [ "$run_code" -eq 0 ] || fail "etsstdlib-space run: expected exit 0, got $run_code"
-grep -qx "HAPSIM-ETSSTDLIB-OK path=$tmp/fake_x_appStarted_yes.abc" "$run_stderr" \
+grep -qx "HAPSIM-ETSSTDLIB-OK path=$tmp/fake_x_appStarted_true.abc" "$run_stderr" \
     || fail "etsstdlib-space run: path was not sanitized into one fixed-field line"
 # The raw conf value is echoed by launcher's `engine: etsstdlib_abc` diagnostic
 # (line-safe but space-preserving by design); only the machine-readable
 # HAPSIM- event line must never carry it raw.
-if grep -Eq '^HAPSIM-.*fake x appStarted=yes' "$run_stderr"; then
+if grep -Eq '^HAPSIM-.*fake x appStarted=true' "$run_stderr"; then
     fail "etsstdlib-space run: raw space/\"=\" path leaked into a HAPSIM- event line"
 fi
+# The fixture's own name tries to forge `appStarted=true`; the sanitizer turns
+# the space and "=" into "_", so this literal must only appear if an event line
+# emitted the raw conf path (or another field genuinely forged it).
 if grep -Eq '^HAPSIM-.*appStarted=true' "$run_stderr"; then
     fail "etsstdlib-space run: path forged an appStarted field"
 fi
 [ "$(grep -c '^HAPSIM-ETSSTDLIB' "$run_stderr")" -eq 1 ] \
     || fail "etsstdlib-space run: expected exactly one ETSSTDLIB line"
+
+# Each FAIL branch uses the same space/"=" path shape and pins the whole
+# HAPSIM-ETSSTDLIB-FAIL line: a revert of that branch's `path_display` to the
+# raw `path` turns exactly that line red (the OK-site mutation is covered
+# above).  The sanitized display form is the asserted value; the raw value is
+# what the branch must never print.
+ets_missing="$tmp/m x=a.abc"   # never created
+sed "/^classpath_abc/a etsstdlib_abc = $ets_missing" "$tmp/live-ok.conf" >"$tmp/ets-missing.conf"
+run_runtime etsmissing "$tmp/ets-missing.conf" --bundle com.example --headless
+[ "$run_code" -eq 2 ] || fail "etsstdlib-missing run: expected exit 2, got $run_code"
+grep -qx "HAPSIM-ETSSTDLIB-FAIL reason=missing path=$tmp/m_x_a.abc" "$run_stderr" \
+    || fail "etsstdlib-missing run: path was not sanitized into one fixed-field line"
+
+ets_short="$tmp/short x=a.abc"
+printf 'SHORT' >"$ets_short"   # < 16 bytes: not a panda file
+sed "/^classpath_abc/a etsstdlib_abc = $ets_short" "$tmp/live-ok.conf" >"$tmp/ets-short.conf"
+run_runtime etsshort "$tmp/ets-short.conf" --bundle com.example --headless
+[ "$run_code" -eq 2 ] || fail "etsstdlib-short run: expected exit 2, got $run_code"
+grep -qx "HAPSIM-ETSSTDLIB-FAIL reason=not-panda path=$tmp/short_x_a.abc" "$run_stderr" \
+    || fail "etsstdlib-short run: path was not sanitized into one fixed-field line"
+
+# 16-byte header (magic + 1.1-era prefix) whose 4-byte version field is
+# 0x00010000: high bits set, so it is refused like the image's static 1.2.
+ets_old="$tmp/old 1.2=x.abc"
+printf 'PANDA\000\000\000\001\000\000\000\000\000\001\000' >"$ets_old"
+sed "/^classpath_abc/a etsstdlib_abc = $ets_old" "$tmp/live-ok.conf" >"$tmp/ets-old.conf"
+run_runtime etsold "$tmp/ets-old.conf" --bundle com.example --headless
+[ "$run_code" -eq 2 ] || fail "etsstdlib-old run: expected exit 2, got $run_code"
+grep -qx "HAPSIM-ETSSTDLIB-FAIL reason=incompatible-version format=0x00010000 runtime=1.1 path=$tmp/old_1.2_x.abc" \
+    "$run_stderr" || fail "etsstdlib-old run: path was not sanitized into one fixed-field line"
+
+# A valid 1.1 header, but Execute reports false via the stub's fault hook: the
+# branch must fail closed and print the sanitized path.
+ets_exec="$tmp/exec x=a.abc"
+printf 'PANDA\000\000\000\001\000\000\000\030\000\000\000' >"$ets_exec"
+sed "/^classpath_abc/a etsstdlib_abc = $ets_exec" "$tmp/live-ok.conf" >"$tmp/ets-exec.conf"
+HAPSIM_STUB_EXEC_RC=0 run_runtime etsexec "$tmp/ets-exec.conf" --bundle com.example --headless
+[ "$run_code" -eq 2 ] || fail "etsstdlib-exec run: expected exit 2, got $run_code"
+grep -qx "HAPSIM-ETSSTDLIB-FAIL reason=execute-failed path=$tmp/exec_x_a.abc" "$run_stderr" \
+    || fail "etsstdlib-exec run: path was not sanitized into one fixed-field line"
 
 # On, with the image's static 1.2 header (0x07000100): refused before
 # libpandafile runs, so the engine reports it instead of aborting.

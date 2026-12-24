@@ -175,7 +175,15 @@ fn dispatch(args: &[String]) -> Result<u8> {
         Some("path") => path_cmd(&args[1..]),
         Some("completion") => completion_cmd(&args[1..]),
         Some(other) if other.starts_with('-') => {
-            Err(Error::usage(format!("unknown option '{other}'")))
+            // `--hap` is only valid after `run`; the top-level form is a
+            // common mistake, so point at the positional form.  Text only:
+            // the error kind and exit code are unchanged.
+            let hint = if other == "--hap" {
+                " (did you mean 'hapsim <hap>'? '--hap' is only valid after 'run')"
+            } else {
+                ""
+            };
+            Err(Error::usage(format!("unknown option '{other}'{hint}")))
         }
         Some(other) if other.ends_with(".hap") || Path::new(other).is_file() => hap_cmd(&args),
         Some(other) => Err(Error::usage(format!(

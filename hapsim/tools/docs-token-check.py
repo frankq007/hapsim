@@ -5,16 +5,18 @@ This is a documentation audit helper, not a gate: it is deliberately not part
 of tests/integration/run-all.sh (P6-I convention).  It uses only the Python
 standard library and reads the checked-out tree.
 
-Outputs three lists:
+Outputs these lists:
   * doc-only     -- tokens the design names but the code never produces;
   * code-only    -- tokens the code produces but the design never mentions
                     (events are listed for review; reason tokens are errors);
   * mismatches   -- reason tokens whose design exit code differs from the
-                    exit code statically visible in the engine source.
+                    exit code statically visible in the engine source;
+  * anchor-symbol mismatches -- `symbol` file:line refs whose line or
+                    enclosing definition lacks `symbol` (informational).
 
 Exit status: 0 when there is no doc-only token, no reason token missing from
-the design, and no exit-code mismatch; 1 otherwise (code-only *events* are
-informational and do not fail the run).
+the design, and no exit-code mismatch; 1 otherwise (code-only *events* and
+anchor-symbol mismatches are informational and do not fail the run).
 
 Usage:
   python3 tools/docs-token-check.py [--root DIR] [--design FILE] [-v]
@@ -226,6 +228,72 @@ def code_event_tokens(root: Path) -> set[str]:
     return tokens
 
 
+# `symbol` file:line references (`` `xxx` lib.rs:423 ``, optional `（`/backtick
+# before the path).  Qualified names (`Type::method`) do not match: they are not
+# declarations.  Ranges (`file:717-723`) are checked at both endpoints.  Loose
+# "inside this function" anchors pass when the line is in the symbol's
+# definition region; ambiguous basenames (several lib.rs) pass on any candidate.
+ANCHOR_RE = re.compile(
+    r"`([A-Za-z_][A-Za-z0-9_]*)`\s*(?:[（(]\s*`?)?"
+    r"((?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:rs|c|h|cpp|sh|py)):(\d+)(?:-(\d+))?"
+)
+ANCHOR_DIRS = ("crates", "native", "tools", "tests", "arkts", "spikes")
+DEF_RE = re.compile(
+    r"^(\s*)(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?"
+    r"(?:fn|struct|enum|const|static|mod)\s+(\w+)"
+)
+
+
+def anchor_candidates(root: Path, name: str) -> list[Path]:
+    if "/" in name:
+        return [root / name] if (root / name).is_file() else []
+    found: list[Path] = []
+    for top in ANCHOR_DIRS:
+        if (root / top).is_dir():
+            found.extend(
+                p for p in (root / top).rglob(name)
+                if p.is_file() and "target" not in p.parts
+            )
+    return found
+
+
+def anchor_holds(lines: list[str], symbol: str, line_no: int) -> bool:
+    if not 1 <= line_no <= len(lines):
+        return False
+    if re.search(rf"(?<![A-Za-z0-9_]){re.escape(symbol)}(?![A-Za-z0-9_])",
+                 lines[line_no - 1]):
+        return True
+    defs = [(i, len(m.group(1)), m.group(2))
+            for i, line in enumerate(lines, 1) if (m := DEF_RE.match(line))]
+    for start, indent, name in defs:
+        if name != symbol or start > line_no:
+            continue
+        end = next((p for p in range(start + 1, len(lines) + 1)
+                    if ((m := DEF_RE.match(lines[p - 1])) and len(m.group(1)) <= indent)
+                    or (lines[p - 1].strip() == "}"
+                        and len(lines[p - 1]) - len(lines[p - 1].lstrip()) <= indent)),
+                   len(lines))
+        if start <= line_no <= end:
+            return True
+    return False
+
+
+def anchor_mismatches(root: Path, design: str) -> list[str]:
+    out: list[str] = []
+    for doc_line, line in enumerate(design.splitlines(), 1):
+        for m in ANCHOR_RE.finditer(line):
+            symbol, name = m.group(1), m.group(2)
+            points = [int(m.group(3))] + ([int(m.group(4))] if m.group(4) else [])
+            where = f"{name}:{m.group(3)}" + (f"-{m.group(4)}" if m.group(4) else "")
+            candidates = anchor_candidates(root, name)
+            if not candidates:
+                out.append(f"DESIGN.md:{doc_line} `{symbol}` {where} (no such file)")
+            elif not any(all(anchor_holds(read(p).splitlines(), symbol, n)
+                             for n in points) for p in candidates):
+                out.append(f"DESIGN.md:{doc_line} `{symbol}` {where}")
+    return out
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default=str(Path(__file__).resolve().parents[1]))
@@ -258,6 +326,7 @@ def main() -> int:
     )
     doc_only_events = sorted(doc_events - code_events)
     code_only_events = sorted(code_events - doc_events)
+    anchor_bad = anchor_mismatches(root, design)
 
     def show(title: str, items: list) -> None:
         print(f"{title} ({len(items)}):")
@@ -281,6 +350,8 @@ def main() -> int:
     show("DOC-ONLY event tokens (design names, no code/script emits)", doc_only_events)
     print()
     show("CODE-ONLY event tokens (informational; prefixes/selftest/gate tokens)", code_only_events)
+    print()
+    show("ANCHOR-SYMBOL MISMATCHES (informational; line/region lacks the symbol)", anchor_bad)
 
     failed = bool(doc_only_reasons or code_only_reasons or mismatch or doc_only_events)
     print()
