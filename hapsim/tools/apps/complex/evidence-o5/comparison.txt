@@ -4,11 +4,13 @@
 #
 # Format: current `repro.sh full` layout (tools/apps/complex/evidence-o5/repro.sh @ b48ffe5).
 # This snapshot's session recorded run3/run4 and replayed into out3/out4; a fresh
-# repro.sh names the first/second side run1/run2.  Frames, canonical UITrees,
-# input/events.json and the replay-side SHA256SUMS/replay.json are deterministic
-# assets and should reproduce byte-for-byte.  The manifest.json row is THIS
-# session's recording identity (re-signing the HAP or a different tool/image
-# environment changes it): do not compare manifest rows across sessions.
+# repro.sh names the first/second side run1/run2.  Frames, canonical UITrees and
+# input/events.json are deterministic assets and should reproduce byte-for-byte.
+# The manifest.json row is THIS session's recording identity (re-signing the HAP
+# or a different tool/image environment changes it): do not compare manifest
+# rows across sessions.  replay.json embeds manifestSha256 and SHA256SUMS chains
+# to replay.json, so those two are byte-identical between the two replays of one
+# session but change with the manifest identity across sessions.
 # The concrete step assertions this session checked are enforced by repro.sh's
 # assert_chain, not repeated in this file.
 

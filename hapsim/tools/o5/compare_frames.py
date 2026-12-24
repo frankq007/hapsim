@@ -12,8 +12,9 @@ itself (stdlib only) and writes:
 
 Every input is untrusted: the tool refuses symlinks, non-regular files,
 oversized frames (the D1 caps: 2 MiB per file, 4096 px per side, 2,097,152
-pixels total) and any PNG/PAM variant outside the documented profile.  It
-never executes input content.
+pixels total; the max(w) x max(h) diff canvas is held to the same side/pixel
+caps) and any PNG/PAM variant outside the documented profile.  It never
+executes input content.
 
 Metrics (both defined on the decoded RGBA8 raster):
   common  -- the intersection of the two visible rectangles, anchored at
@@ -25,14 +26,15 @@ Metrics (both defined on the decoded RGBA8 raster):
 The D1 facade and real ACE use different fonts and layout rules, so a
 non-zero difference is expected even for the same page; see the P7-B notes.
 
-Diff image colours: red = exact difference (both sides present), orange =
-present on one side only, grey = equal, dark grey = outside the common area.
-With --significant-only, sub-threshold differences are drawn yellow instead.
+Diff image colours: red = significant difference (max channel delta above the
+threshold, both sides present), yellow = exact but sub-threshold difference,
+orange = present on one side only, grey = equal, dark grey = outside the
+common area.  Sub-threshold differences are always drawn yellow.
 
 Usage:
   compare_frames.py --ace DIR --d1 DIR --out DIR [--json]
                     [--pixel-threshold N] [--rate-threshold PERCENT]
-                    [--significant-only] [--note TEXT]
+                    [--note TEXT]
 
 Exit codes: 0 report written, 2 usage/input/limit failure.  A non-zero
 difference is not an error.
@@ -322,6 +324,10 @@ def diff_pair(
     bw, bh, bpx = decode_frame(d1_path)
     cw, ch = min(aw, bw), min(ah, bh)
     ww, wh = max(aw, bw), max(ah, bh)
+    # Each side passed check_side, but max(w) x max(h) can still exceed the
+    # pixel cap (e.g. 4096x512 and 1x4096 -> 4096x4096).  The diff canvas is
+    # bounded by the same rule before it is allocated or encoded.
+    check_side(ww, wh)
 
     common_diff = 0
     common_sig = 0
@@ -482,11 +488,6 @@ def main(argv: list[str]) -> int:
         default=1.0,
         metavar="PERCENT",
         help="whole-image significant-rate label threshold (default 1.0)",
-    )
-    parser.add_argument(
-        "--significant-only",
-        action="store_true",
-        help="(documentation flag; diff images already colour sub-threshold yellow)",
     )
     parser.add_argument("--note", default="", help="free-form provenance note")
     parser.add_argument(

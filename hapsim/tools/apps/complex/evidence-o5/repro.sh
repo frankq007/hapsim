@@ -36,7 +36,6 @@ CLT="${HAPSIM_CLT_ROOT:-/opt/command-line-tools}"
 HDC="${HAPSIM_HDC:-$CLT/sdk/default/openharmony/toolchains/hdc}"
 EMULATOR="${HAPSIM_EMULATOR:-$CLT/bin/Emulator}"
 CLI="$REPO/target/debug/hapsim"
-HAP="$HERE/../dist/entry-default-signed.hap"
 PROFILE="$REPO/config/profiles/phone.json"
 FIXTURE="$REPO/tests/fixtures/o5"
 COMPARE="$REPO/tools/o5/compare_frames.py"
@@ -49,6 +48,13 @@ case "${1:-}" in
   --fidelity) mode=fidelity; shift ;;
 esac
 WORK="${1:-/tmp/hapsim-o5-evidence}"
+# Build/sign into an app-local scratch directory.  The committed dist/ HAP is
+# referenced by the P6 evidence (evidence/run1/run.json, dist/*.sha256); a repro
+# run must never overwrite it in place.  The scratch directory has to stay
+# under tools/apps because record refuses an entry HAP whose realpath is
+# outside it (record-app-not-allowed); .work/ is gitignored at every level.
+HAP_DIR="$HERE/../.work/dist"
+HAP="$HAP_DIR/entry-default-signed.hap"
 
 fail() { echo "o5-repro: $*" >&2; exit 1; }
 
@@ -155,8 +161,9 @@ start_device() {
   started=1
   UDID=$("$HDC" shell bm get -u | tr -d '\r' | grep -E '^[0-9A-Fa-f]{32,}$')
   [ -n "$UDID" ] || fail "no guest UDID"
-  "$HERE/../build.sh" --device-id "$UDID" >"$WORK/build.log" 2>&1 \
+  "$HERE/../build.sh" --device-id "$UDID" --out "$HAP_DIR" >"$WORK/build.log" 2>&1 \
     || { tail -20 "$WORK/build.log" >&2; fail "build/sign failed"; }
+  [ -f "$HAP" ] || fail "build did not produce $HAP"
 }
 
 assert_chain() {
@@ -269,6 +276,13 @@ fidelity() {
   "$EMU/stop.sh" >/dev/null 2>&1 || true
   started=0
 
+  # Fidelity.ets carries inspector ids, so its canonical tree is no longer
+  # empty and the stable window actually waits; prove the frame is the loaded
+  # page rather than the start window before comparing pixels.
+  grep -q 'HAPSIM_P6_FIDELITY_LOADED' \
+    "$WORK/fidelity-ace1/logs/0001-01-initial.hilog.txt" \
+    || fail "fidelity recording did not log HAPSIM_P6_FIDELITY_LOADED"
+
   cmp "$WORK/fidelity-ace1/manifest.json" "$WORK/fidelity-ace2/manifest.json" \
     || fail "fidelity manifests differ between recordings"
   cmp "$WORK/fidelity-ace1/frames/0001-01-initial.png" \
@@ -288,9 +302,9 @@ fidelity() {
   cp "$WORK/fidelity-d1-1.png" "$WORK/fidelity/d1/0001-fidelity.png"
   python3 -I "$COMPARE" --ace "$WORK/fidelity/ace" --d1 "$WORK/fidelity/d1" \
     --out "$WORK/fidelity-compare" \
-    --ace-label "phone7 real ACE, record --steps none --ability FidelityAbility" \
-    --d1-label "host D1 engine, evidence-o5/d1_frame.sh --size 418x920" \
-    --note "same Column/Text Fidelity page, same 418x920 normalized app window" \
+    --ace-label "phone7 real ACE, record --steps none --ability FidelityAbility (frame not committed; see evidence-o5/README.md)" \
+    --d1-label "host D1 engine, evidence-o5/d1_frame.sh --size 418x920 (frame not committed)" \
+    --note "same page (tools/apps/complex pages/Fidelity + fidelity/page.js), same 418x920 normalized app window" \
     >/dev/null || fail "compare_frames.py failed"
 
   echo "HAPSIM-O5-FIDELITY-OK work=$WORK report=$WORK/fidelity-compare/report.md"

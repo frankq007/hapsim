@@ -18,11 +18,11 @@
 struct Fidelity {
   build() {
     Column({ space: 10 }) {
-      Text('HAPSIM FIDELITY').fontSize(24)
-      Text('COLUMN TEXT ONLY').fontSize(16)
-      Text('ROW A').fontSize(14)
-      Text('ROW B').fontSize(14)
-      Text('TAIL MARK').fontSize(14)
+      Text('HAPSIM FIDELITY').fontSize(24).id('fid_title')
+      Text('COLUMN TEXT ONLY').fontSize(16).id('fid_subtitle')
+      Text('ROW A').fontSize(14).id('fid_row_a')
+      Text('ROW B').fontSize(14).id('fid_row_b')
+      Text('TAIL MARK').fontSize(14).id('fid_tail')
     }
     .width('100%')
     .height('100%')
