@@ -108,7 +108,7 @@ hapsim run com.hapsim.p6multi \
 stdout: { "appStarted": false, "exitCode": 1,
           "failureReason": "install-failed", "failureDetail": "hdc install rc=0", ... }
 stderr: HAPSIM-EMU-FAIL reason=install-failed detail=hdc_install_rc_0
-rc=1，evidenceDir 为空，无证据文件
+rc=1，`evidence` 为空对象（无证据文件）；`evidenceDir` 只是计划路径（目录里没有采集产物）
 ```
 
 底层 `hdc install`（`evidence/device/01-entry-only-install.txt`）：
