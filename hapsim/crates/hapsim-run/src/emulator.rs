@@ -12,9 +12,10 @@
 //! * every child process is an argv array (`std::process::Command`), never a
 //!   host shell string;
 //! * the one hdc remote-shell argument is built only from fixed constants and
-//!   tokens that matched [`is_app_token`] (`[A-Za-z0-9_.]+`) or
-//!   [`is_hilog_tag`] (`[A-Za-z0-9_.-]+`), so no user text can reach the
-//!   guest shell;
+//!   tokens that matched [`is_app_token`] (`[A-Za-z0-9_.]+`); the hilog tag is
+//!   checked with [`is_hilog_tag`] (same alphabet, plus a no-leading-`-` rule)
+//!   by the CLI before it enters [`EmulatorRequest`], so no user text can
+//!   reach the guest shell;
 //! * evidence files are `O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW`, mode 0600, in a
 //!   directory that must stay inside the instance root, owned by us, and not
 //!   group/other writable;
@@ -98,8 +99,8 @@ pub struct EmulatorRequest {
     pub device_id: Option<String>,
     pub emulator_dir: PathBuf,
     pub hdc: Option<PathBuf>,
-    /// Already validated with [`is_hilog_tag`]; the only user token in the
-    /// hilog remote-shell argument.
+    /// Validated by the CLI with [`is_hilog_tag`] before it enters this
+    /// request; the only user token in the hilog remote-shell argument.
     pub hilog_tag: String,
     pub evidence_dir: Option<PathBuf>,
     pub data_root: PathBuf,
@@ -1187,11 +1188,16 @@ pub fn is_device_token(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
 }
 
-/// `^[A-Za-z0-9_.-]+$`: a hilog tag.  It travels inside the one remote-shell
-/// argument, so it gets its own alphabet (tags commonly contain `-`) and an
-/// empty tag is invalid.
+/// `^[A-Za-z0-9_.-]+$` with no leading `-`: a hilog tag.  It travels inside
+/// the one remote-shell argument, so it gets its own alphabet (tags commonly
+/// contain `-`) and an empty tag is invalid.  A leading `-` is refused because
+/// the guest's hilog parses `-r`/`-x`/`--help` as its own options, which would
+/// capture the wrong content rather than a log for that tag.
 pub fn is_hilog_tag(value: &str) -> bool {
-    !value.is_empty()
+    let Some(first) = value.as_bytes().first() else {
+        return false;
+    };
+    *first != b'-'
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
@@ -1288,7 +1294,9 @@ mod tests {
         for good in ["HAPSIM_O4", "HAPSIM_P6", "a-b.c_1", "A0f001"] {
             assert!(is_hilog_tag(good), "{good}");
         }
-        for bad in ["", "a b", "a;id", "$(id)", "a\"b", "a'b", "a`id`", "a\nb"] {
+        for bad in [
+            "", "a b", "a;id", "$(id)", "a\"b", "a'b", "a`id`", "a\nb", "-r", "-x", "--help",
+        ] {
             assert!(!is_hilog_tag(bad), "{bad:?}");
         }
         assert_eq!(hilog_command("HAPSIM_O4"), "hilog -x -T HAPSIM_O4");

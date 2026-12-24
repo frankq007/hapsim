@@ -116,8 +116,11 @@ hapsim run com.hapsim.p6complex \
 | 07 settings-scrolled | 多次 `uitest uiInput swipe` 至出现尾部，再多滑 2 次触底 | `P6-SETTINGS-TAIL` 可读、`P6-SETTINGS-STATE: on` | `runN/07-settings-scrolled/…` |
 
 产品路径现在用 `--hilog-tag HAPSIM_P6` 采本应用的 tag（`runN/hapsim/hilog.txt`，
-`hilogLines>0`）。在此之外 e2e 仍保留早期/晚期两次快照并合并，避免 guest
-日志环被系统日志冲掉而丢失启动/异步/interaction marker：
+`hilogLines>0`）。该文件是 collect 时刻 `hilog -x` 的日志环快照，**不清空
+缓冲**，因此 run2 可能含上一轮进程的残留行；两条断言（非空、含
+`HAPSIM_P6_ABILITY_CREATE`）不依赖“只含本轮”。在此之外 e2e 仍保留早期/
+晚期两次快照并合并，避免 guest 日志环被系统日志冲掉而丢失启动/异步/
+interaction marker：
 
 ```bash
 $HDC shell "hilog -x -T HAPSIM_P6"    # 早期（run 返回后）+ 晚期（交互结束）
@@ -147,7 +150,8 @@ evidence/
   run1|run2/
     run.json run.stderr                # hapsim run 的 JSON 与事件
     hapsim/{screenshot.png,uitree.json,hilog.txt}  # 产品路径自采的三件套副本
-                                                    # （hilog.txt 用 --hilog-tag HAPSIM_P6）
+                                                    # hilog.txt 是 collect 时刻快照
+                                                    # （hilog -x 不清缓冲，可能含上一轮残留）
     01-home-initial … 07-settings-scrolled/{screenshot.png,uitree.json,uitree-canon.txt}
     hilog.txt                          # HAPSIM_P6 早期+晚期快照（另抓，兜底）
     SHA256SUMS
@@ -174,7 +178,7 @@ evidence/
 | 长页面滚动后 UITree | 正常：swipe 后可见行集合与 `P6-SETTINGS-TAIL` 更新；触底后集合稳定 | 无需改 |
 | media / 多语言资源加载 | 正常：image 中心像素 `#1E88E5`；locale 解析为 `Hapsim English (en_US)`（base/zh_CN/en_US 均在源码） | 无需改 |
 | **就绪等待依赖框架回显的 bundleName 属性** | **真缺口（依赖实现细节）**：`wait_for_app` 旧判据把“dump 里出现 bundle 字符串”当成窗口存在；实际是 `uitest dumpLayout -b` 在 `children[0].attributes.bundleName` 回显了 bundle（框架行为，不是应用文本）——该回显是 incidental 的，且真实 dump 的带 type 节点在 `children[0]` 而不是顶层 | **小修**：改为“dump 描述真实窗口（任意节点 `attributes.type` 非空）”。默认关闭语义不变，JSON/事件/权限契约不变；`p5d3e.sh` fake 改成真实形状且不含 bundle 的窗口树并保留 `ready-missing` 用例，旧判据回退即红（见 §7） |
-| `hilog.txt` 曾固定 `-T HAPSIM_O4` | 原限制：非 O4 应用该 tag 为空，`hilogLines=0`（合法） | **P6-2A 已修**：产品新增 `--hilog-tag`（默认 `HAPSIM_O4` 保持兼容），`e2e.sh` 传 `HAPSIM_P6`，产品自采 `runN/hapsim/hilog.txt` 非空且含启动 marker；早/晚期另抓仍保留作交互 marker 与日志环兜底。见 `docs/O4-EMULATOR.md` §7.7 |
+| `hilog.txt` 曾固定 `-T HAPSIM_O4` | 原限制：非 O4 应用该 tag 为空，`hilogLines=0`（合法） | **P6-2A 已修**：产品新增 `--hilog-tag`（默认 `HAPSIM_O4` 保持兼容），`e2e.sh` 传 `HAPSIM_P6`，产品自采 `runN/hapsim/hilog.txt` 非空且含启动 marker。该文件是 collect 时刻的日志环快照（`hilog -x` 不清缓冲），run2 可能含上一轮残留；早/晚期另抓仍保留作交互 marker 与日志环兜底。见 `docs/O4-EMULATOR.md` §7.7 |
 | `aa force-stop` + 立即 `aa start` 的竞态 | 开发中观察到一次失败轮询中应用不在前台；修复就绪判据后两遍均未再需要额外 start 重试 | 未单独改；`launch` 已有“缺成功标记最多重试 3 次”的既有处理 |
 
 ## 7. `--via-emulator` 小修：就绪判据（含突变自证）

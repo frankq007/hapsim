@@ -358,7 +358,7 @@ cmp -s "$tmp/expected-hilog-tag.txt" "$log_path" \
 # hdc call, and the error names both flags.
 echo "== --hilog-tag: hostile and empty tags are usage errors before hdc"
 n=0
-for bad in 'evil tag' 'x;id' '$(id)' ''; do
+for bad in 'evil tag' 'x;id' '$(id)' '' '-r'; do
     n=$((n + 1))
     data=$(new_data "hilog-bad$n")
     invoke ok "$tmp/targets-one" run com.example.app --hap "$hap" --via-emulator \
@@ -371,6 +371,7 @@ for bad in 'evil tag' 'x;id' '$(id)' ''; do
     grep -q -- '--via-emulator' "$tmp/err.log" \
         || fail "hostile tag '$bad' error did not name --via-emulator"
     [ "$(calls_of)" -eq 0 ] || fail "hdc ran for hostile tag '$bad'"
+    [ -e "$data/run" ] && fail "hostile tag '$bad' created a run/ tree" || true
     [ -s "$tmp/out.json" ] && fail "hostile tag '$bad' wrote a stdout document" || true
 done
 # The inline empty form is rejected the same way.
@@ -509,6 +510,10 @@ expect_reason collect-failed 1
 data=$(new_data badpng)
 run_emu shot-badpng "$tmp/targets-one" "$data"
 expect_reason collect-failed 1
+# A failure document still names the tag that was requested, even though no
+# evidence is claimed.
+[ "$(json_get "$tmp/out.json" hilogTag)" = HAPSIM_O4 ] \
+    || fail "a collect-failed document lost the default hilogTag"
 [ -z "$(ls -A "$data/run/t/evidence" 2>/dev/null)" ] \
     || fail "a non-PNG screenshot left claimed-good files"
 
