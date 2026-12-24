@@ -507,6 +507,11 @@ mod tests {
         assert_eq!(frame.rgba, px);
         // Re-encoding the decoded pixels reproduces the same bytes.
         assert_eq!(encode_d1_png(37, 21, &frame.rgba).unwrap(), png);
+        // The total-decode allowance is judged before inflating.
+        let mut exhausted = 1usize;
+        let err = decode_d1_png(&png, &mut exhausted).unwrap_err();
+        assert_eq!(err.reason, FRAME_DECODE_FAILED);
+        assert!(err.detail.contains("total decoded budget"), "{}", err.detail);
     }
 
     #[test]

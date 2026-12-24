@@ -9,9 +9,14 @@
 #     byte-identical;
 #   - secondary positive: tests/fixtures/o5-synthetic (48x32) covers the D1
 #     PAM/RGBA formats and the size boundary;
-#   - negative (on the real fixture): tampered sha -> 1; missing/extra/order/
-#     unsafe/oversized/bundle/out-exists -> 2, each fail-closed with no
-#     partial output.
+#   - negative (on the real fixture, 21 cases): tampered sha / manifest not
+#     covered by SHA256SUMS -> 1; missing/extra/order/unsafe (symlink, `../`,
+#     absolute, backslash, drive, NUL)/oversized manifest/oversized PNG/
+#     over-2M-pixels/bad IDAT/oversized or aggregate SHA256SUMS/root file
+#     over the asset cap/dangling input reference/bundle/out-exists -> 2,
+#     each fail-closed with no partial output.  Shared reasons pin a
+#     `failureDetail` substring, and the case count is asserted.
+#   - the primary positive also asserts frames 1 and 2 differ (sha + pixels).
 # The budget is 5 s for the body; the CLI build is cached and runs outside it
 # (the same split as p6d/p6e/p6h).  A missing cargo is a failure, never a skip.
 set -eu

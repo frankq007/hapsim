@@ -120,6 +120,13 @@ pub const LOG_MAX_BYTES: usize = 4 * 1024 * 1024;
 pub const LOG_MAX_LINES: usize = 20_000;
 pub const MAX_DECODED_BYTES: usize = 256 * 1024 * 1024;
 pub const TREE_MAX_BYTES: usize = 1024 * 1024;
+/// `SHA256SUMS` itself: 1 MiB and 4096 lines, refused before it is parsed.
+pub const SHA256SUMS_MAX_BYTES: usize = 1024 * 1024;
+pub const SHA256SUMS_MAX_LINES: usize = 4096;
+/// A listed path the manifest does not declare is bounded generically; the
+/// whole list is also bounded in aggregate, both judged before any read.
+pub const ASSET_MAX_BYTES: usize = 16 * 1024 * 1024;
+pub const SHA256SUMS_MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 
 const MANIFEST_KIND: &str = "hapsim-o5-recording";
 const INPUT_KIND: &str = "hapsim-o5-input";
@@ -420,6 +427,13 @@ impl Manifest {
                 ("maxDecodedBytes", MAX_DECODED_BYTES as u64),
                 ("frameMaxPngBytes", crate::png::FRAME_MAX_PNG_BYTES as u64),
                 ("frameMaxPixels", crate::png::FRAME_MAX_PIXELS),
+                ("sha256sumsBytes", SHA256SUMS_MAX_BYTES as u64),
+                ("sha256sumsLines", SHA256SUMS_MAX_LINES as u64),
+                ("assetMaxBytes", ASSET_MAX_BYTES as u64),
+                (
+                    "sha256sumsAggregateBytes",
+                    SHA256SUMS_MAX_TOTAL_BYTES as u64,
+                ),
             ] {
                 if let Some(value) = limits.get(key) {
                     let n = value
@@ -607,6 +621,22 @@ impl Manifest {
         limits.insert(
             "maxDecodedBytes".to_string(),
             Json::Num(MAX_DECODED_BYTES as f64),
+        );
+        limits.insert(
+            "sha256sumsBytes".to_string(),
+            Json::Num(SHA256SUMS_MAX_BYTES as f64),
+        );
+        limits.insert(
+            "sha256sumsLines".to_string(),
+            Json::Num(SHA256SUMS_MAX_LINES as f64),
+        );
+        limits.insert(
+            "assetMaxBytes".to_string(),
+            Json::Num(ASSET_MAX_BYTES as f64),
+        );
+        limits.insert(
+            "sha256sumsAggregateBytes".to_string(),
+            Json::Num(SHA256SUMS_MAX_TOTAL_BYTES as f64),
         );
         root.insert("limits".to_string(), Json::Obj(limits));
 

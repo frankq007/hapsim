@@ -18,30 +18,82 @@ const H0: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
-pub fn sha256_hex(data: &[u8]) -> String {
-    let mut state = H0;
-    let mut blocks = data.chunks_exact(64);
-    for block in &mut blocks {
-        compress(&mut state, block);
+/// Incremental SHA-256 so callers can hash a file in bounded-size chunks
+/// instead of reading it whole (replay's untrusted assets).
+pub struct Sha256 {
+    state: [u32; 8],
+    buffer: [u8; 64],
+    buffered: usize,
+    length: u64,
+}
+
+impl Default for Sha256 {
+    fn default() -> Sha256 {
+        Sha256::new()
+    }
+}
+
+impl Sha256 {
+    pub fn new() -> Sha256 {
+        Sha256 {
+            state: H0,
+            buffer: [0u8; 64],
+            buffered: 0,
+            length: 0,
+        }
     }
 
-    // Padding: 0x80, zeros, then the 64-bit big-endian bit length.
-    let tail = blocks.remainder();
-    let mut buffer = [0u8; 128];
-    buffer[..tail.len()].copy_from_slice(tail);
-    buffer[tail.len()] = 0x80;
-    let padded = if tail.len() < 56 { 64 } else { 128 };
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    buffer[padded - 8..padded].copy_from_slice(&bit_len.to_be_bytes());
-    for block in buffer[..padded].chunks_exact(64) {
-        compress(&mut state, block);
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.length = self.length.wrapping_add(data.len() as u64);
+        if self.buffered > 0 {
+            let take = (64 - self.buffered).min(data.len());
+            self.buffer[self.buffered..self.buffered + take].copy_from_slice(&data[..take]);
+            self.buffered += take;
+            data = &data[take..];
+            if self.buffered == 64 {
+                let block = self.buffer;
+                compress(&mut self.state, &block);
+                self.buffered = 0;
+            }
+        }
+        let mut blocks = data.chunks_exact(64);
+        for block in &mut blocks {
+            compress(&mut self.state, block);
+        }
+        let tail = blocks.remainder();
+        if !tail.is_empty() {
+            self.buffer[..tail.len()].copy_from_slice(tail);
+            self.buffered = tail.len();
+        }
     }
 
+    pub fn finish_hex(self) -> String {
+        let mut state = self.state;
+        let mut buffer = [0u8; 128];
+        buffer[..self.buffered].copy_from_slice(&self.buffer[..self.buffered]);
+        buffer[self.buffered] = 0x80;
+        let padded = if self.buffered < 56 { 64 } else { 128 };
+        let bit_len = self.length.wrapping_mul(8);
+        buffer[padded - 8..padded].copy_from_slice(&bit_len.to_be_bytes());
+        for block in buffer[..padded].chunks_exact(64) {
+            compress(&mut state, block);
+        }
+        hex_digest(&state)
+    }
+}
+
+fn hex_digest(state: &[u32; 8]) -> String {
     let mut hex = String::with_capacity(64);
     for word in state {
         hex.push_str(&format!("{word:08x}"));
     }
     hex
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hasher.finish_hex()
 }
 
 fn compress(state: &mut [u32; 8], block: &[u8]) {
@@ -91,7 +143,20 @@ fn compress(state: &mut [u32; 8], block: &[u8]) {
 
 #[cfg(test)]
 mod tests {
-    use super::sha256_hex;
+    use super::{sha256_hex, Sha256};
+
+    #[test]
+    fn incremental_matches_one_shot_across_chunk_boundaries() {
+        let data: Vec<u8> = (0..4096u32).map(|i| (i * 31 + 7) as u8).collect();
+        let want = sha256_hex(&data);
+        for chunk in [1usize, 7, 55, 56, 63, 64, 65, 127, 1024] {
+            let mut hasher = Sha256::new();
+            for piece in data.chunks(chunk) {
+                hasher.update(piece);
+            }
+            assert_eq!(hasher.finish_hex(), want, "chunk {chunk}");
+        }
+    }
 
     #[test]
     fn fips_vectors_match() {

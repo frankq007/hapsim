@@ -13,23 +13,25 @@ use std::io::Read;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use hapsim_install::sha256::sha256_hex;
+use hapsim_install::sha256::{sha256_hex, Sha256};
 use hapsim_plan::FrameFormat;
 use hapsim_profile::json::{self, Json};
 
 use crate::canon::canonical_capped;
 use crate::manifest::{
-    to_bytes, InputEvents, Manifest, MAX_DECODED_BYTES, MANIFEST_MAX_BYTES, TREE_MAX_BYTES,
+    to_bytes, InputEvents, Manifest, ASSET_MAX_BYTES, LOG_MAX_BYTES, MAX_DECODED_BYTES,
+    MANIFEST_MAX_BYTES, SHA256SUMS_MAX_BYTES, SHA256SUMS_MAX_LINES, SHA256SUMS_MAX_TOTAL_BYTES,
+    TREE_MAX_BYTES,
 };
 use crate::png::{
     decode_d1_png, encode_d1_png, encode_pam_file, encode_rgba_file, FRAME_MAX_PNG_BYTES,
 };
 use crate::{
     sanitize_event_value, O5Error, ASSET_EXTRA, ASSET_MISSING, ASSET_SHA_MISMATCH,
-    ASSET_UNSAFE_PATH, BUNDLE_MISMATCH, CANON_MISMATCH, FINAL_STATE_MISMATCH, FRAME_DECODE_FAILED,
-    FRAME_ORDER, FRAME_SHA_MISMATCH, FRAME_SIZE_INVALID, INPUT_INVALID, LOG_INVALID,
-    MANIFEST_INVALID, MANIFEST_MISSING, OUT_EXISTS, SHA256SUMS_INVALID, UITREE_INVALID,
-    UITREE_SHA_MISMATCH, WRITE_FAILED,
+    ASSET_TOO_LARGE, ASSET_UNSAFE_PATH, BUNDLE_MISMATCH, CANON_MISMATCH, FINAL_STATE_MISMATCH,
+    FRAME_DECODE_FAILED, FRAME_ORDER, FRAME_SHA_MISMATCH, FRAME_SIZE_INVALID, INPUT_INVALID,
+    LOG_INVALID, MANIFEST_INVALID, MANIFEST_MISSING, OUT_EXISTS, SHA256SUMS_INVALID,
+    SHA256SUMS_TOO_LARGE, UITREE_INVALID, UITREE_SHA_MISMATCH, WRITE_FAILED,
 };
 
 const O_NOFOLLOW: i32 = 0o400000;
@@ -132,7 +134,7 @@ fn replay_inner(request: &ReplayRequest) -> Result<Json, O5Error> {
         referenced: std::collections::BTreeSet::new(),
         budget: MAX_DECODED_BYTES,
     };
-    verify_sha256sums(&ctx.base)?;
+    verify_sha256sums(&ctx.base, &manifest)?;
 
     // Output existence is a usage/input refusal; checking it before parsing
     // frames keeps a doomed run from doing any decode work.
@@ -318,23 +320,51 @@ fn read_capped(path: &Path, rel: &str, cap: usize, reason: &'static str) -> Resu
     Ok(bytes)
 }
 
-fn verify_sha256sums(base: &Path) -> Result<(), O5Error> {
+fn verify_sha256sums(base: &Path, manifest: &Manifest) -> Result<(), O5Error> {
     let path = base.join("SHA256SUMS");
-    let bytes = match fs::symlink_metadata(&path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.is_file() {
-                return Err(invalid(
-                    ASSET_UNSAFE_PATH,
-                    "SHA256SUMS is not a regular file",
-                ));
-            }
-            fs::read(&path).map_err(|err| invalid(ASSET_MISSING, format!("SHA256SUMS: {err}")))?
-        }
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(invalid(ASSET_MISSING, format!("SHA256SUMS: {err}"))),
     };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(invalid(
+            ASSET_UNSAFE_PATH,
+            "SHA256SUMS is not a regular file",
+        ));
+    }
+    // The list itself is bounded before it is read; a huge list is refused
+    // rather than parsed and then acted on.
+    if meta.len() > SHA256SUMS_MAX_BYTES as u64 {
+        return Err(invalid(
+            SHA256SUMS_TOO_LARGE,
+            format!(
+                "SHA256SUMS is {} bytes (limit {SHA256SUMS_MAX_BYTES}), rejected before reading",
+                meta.len()
+            ),
+        ));
+    }
+    let bytes = read_capped(
+        &path,
+        "SHA256SUMS",
+        SHA256SUMS_MAX_BYTES,
+        SHA256SUMS_TOO_LARGE,
+    )?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| invalid(SHA256SUMS_INVALID, "SHA256SUMS is not UTF-8"))?;
+    if text.lines().count() > SHA256SUMS_MAX_LINES {
+        return Err(invalid(
+            SHA256SUMS_TOO_LARGE,
+            format!(
+                "SHA256SUMS has {} lines (limit {SHA256SUMS_MAX_LINES})",
+                text.lines().count()
+            ),
+        ));
+    }
+    // Pass 1: resolve and stat every listed path, judging both the per-asset
+    // cap and the aggregate before any asset is read.
+    let mut checked: Vec<(String, String, PathBuf, usize, &'static str)> = Vec::new();
+    let mut total: usize = bytes.len();
     for (number, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
@@ -356,11 +386,40 @@ fn verify_sha256sums(base: &Path) -> Result<(), O5Error> {
                 format!("SHA256SUMS line {} has a bad digest", number + 1),
             ));
         }
-        if rel == "manifest.json" {
-            continue;
-        }
+        let (cap, reason) = declared_cap(manifest, rel);
         let asset = resolve_asset(base, rel)?;
-        let actual = sha256_of(&asset, rel)?;
+        let size = match fs::symlink_metadata(&asset) {
+            Ok(meta) if meta.is_file() => meta.len(),
+            Ok(_) => {
+                return Err(invalid(
+                    ASSET_MISSING,
+                    format!("{rel} is not a regular file"),
+                ))
+            }
+            Err(err) => return Err(invalid(ASSET_MISSING, format!("{rel}: {err}"))),
+        };
+        if size > cap as u64 {
+            return Err(invalid(
+                reason,
+                format!(
+                    "{rel} is {size} bytes (limit {cap}), rejected before reading"
+                ),
+            ));
+        }
+        total = total.saturating_add(size as usize);
+        if total > SHA256SUMS_MAX_TOTAL_BYTES {
+            return Err(invalid(
+                SHA256SUMS_TOO_LARGE,
+                format!(
+                    "SHA256SUMS lists more than {SHA256SUMS_MAX_TOTAL_BYTES} bytes of assets"
+                ),
+            ));
+        }
+        checked.push((hex.to_string(), rel.to_string(), asset, cap, reason));
+    }
+    // Pass 2: stream each digest now that every size is bounded.
+    for (hex, rel, asset, cap, reason) in checked {
+        let actual = sha256_of(&asset, &rel, cap, reason)?;
         if actual != hex {
             return Err(mismatch(
                 ASSET_SHA_MISMATCH,
@@ -371,9 +430,67 @@ fn verify_sha256sums(base: &Path) -> Result<(), O5Error> {
     Ok(())
 }
 
-fn sha256_of(path: &Path, rel: &str) -> Result<String, O5Error> {
-    let bytes = fs::read(path).map_err(|err| invalid(ASSET_MISSING, format!("{rel}: {err}")))?;
-    Ok(sha256_hex(&bytes))
+/// The cap and refusal reason for a path named in `SHA256SUMS`.  Paths the
+/// manifest declares use the cap of their asset kind; anything else is
+/// recording evidence (logs are exempt from the manifest, `emulator/` is
+/// provenance) and is still bounded by the generic asset cap.
+fn declared_cap(manifest: &Manifest, rel: &str) -> (usize, &'static str) {
+    if rel == "manifest.json" {
+        return (MANIFEST_MAX_BYTES, MANIFEST_INVALID);
+    }
+    for step in &manifest.steps {
+        if rel == step.frame.path {
+            return (FRAME_MAX_PNG_BYTES, FRAME_SIZE_INVALID);
+        }
+        if rel == step.uitree.raw {
+            return (TREE_MAX_BYTES, UITREE_INVALID);
+        }
+        if rel == step.uitree.canon {
+            return (TREE_MAX_BYTES, CANON_MISMATCH);
+        }
+        if step.log.as_ref().is_some_and(|log| rel == log.path) {
+            return (LOG_MAX_BYTES, LOG_INVALID);
+        }
+    }
+    if rel == manifest.inputs_path {
+        return (MANIFEST_MAX_BYTES, INPUT_INVALID);
+    }
+    (ASSET_MAX_BYTES, ASSET_TOO_LARGE)
+}
+
+/// Stream a file's SHA-256 in fixed-size chunks.  `cap` is the cap already
+/// judged from the file's metadata; the read count guards against growth.
+fn sha256_of(
+    path: &Path,
+    rel: &str,
+    cap: usize,
+    reason: &'static str,
+) -> Result<String, O5Error> {
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW)
+        .open(path)
+        .map_err(|err| invalid(ASSET_MISSING, format!("{rel}: {err}")))?;
+    let mut hasher = Sha256::new();
+    let mut chunk = [0u8; 64 * 1024];
+    let mut read = 0usize;
+    loop {
+        let n = file
+            .read(&mut chunk)
+            .map_err(|err| invalid(ASSET_MISSING, format!("{rel}: {err}")))?;
+        if n == 0 {
+            break;
+        }
+        read += n;
+        if read > cap {
+            return Err(invalid(
+                reason,
+                format!("{rel} grew past {cap} bytes while reading"),
+            ));
+        }
+        hasher.update(&chunk[..n]);
+    }
+    Ok(hasher.finish_hex())
 }
 
 /// Validate the output location before any materialization.
@@ -620,21 +737,21 @@ fn materialize(
             ctx.referenced.insert(log.path.clone());
             let log_meta = fs::metadata(&log_path)
                 .map_err(|err| invalid(ASSET_MISSING, format!("{}: {err}", log.path)))?;
-            if log_meta.len() > crate::manifest::LOG_MAX_BYTES as u64 {
+            if log_meta.len() > LOG_MAX_BYTES as u64 {
                 return Err(invalid(
                     LOG_INVALID,
                     format!(
                         "{} is {} bytes (limit {})",
                         log.path,
                         log_meta.len(),
-                        crate::manifest::LOG_MAX_BYTES
+                        LOG_MAX_BYTES
                     ),
                 ));
             }
             let log_bytes = read_capped(
                 &log_path,
                 &log.path,
-                crate::manifest::LOG_MAX_BYTES,
+                LOG_MAX_BYTES,
                 LOG_INVALID,
             )?;
             if sha256_hex(&log_bytes) != log.sha256 {
@@ -707,6 +824,23 @@ fn materialize(
     let inputs = InputEvents::parse(&inputs_bytes)
         .map_err(|err| invalid(INPUT_INVALID, err.detail))?;
     let (width, height) = (manifest.device_size[0], manifest.device_size[1]);
+    // References are one-to-one with events: every event is referenced by a
+    // step, and every `steps[].inputs` entry resolves to an existing event.
+    let event_seqs: std::collections::BTreeSet<u32> =
+        inputs.events.iter().map(|event| event.seq).collect();
+    for step in &manifest.steps {
+        for reference in &step.inputs {
+            if !event_seqs.contains(reference) {
+                return Err(invalid(
+                    INPUT_INVALID,
+                    format!(
+                        "step {} references input event {reference}, which does not exist",
+                        step.seq
+                    ),
+                ));
+            }
+        }
+    }
     for event in &inputs.events {
         if !event_refs.contains(&event.seq) {
             return Err(invalid(

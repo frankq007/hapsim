@@ -12,18 +12,34 @@ Positive cases:
     also covering `--frame-format pam|rgba` and the D1 size boundary.
   Both assert per-frame sha, output PNG == committed frame, canonical UITree,
   `replay.json` manifest/final-state binding, output SHA256SUMS, and two
-  byte-identical replays into different directories.
+  byte-identical replays into different directories.  The primary case also
+  asserts the two frames really differ (sha and pixels), so silently replacing
+  frame 2 with a copy of frame 1 turns the gate red.
 
-Negative matrix (each case clones the fixture into a scratch dir):
-  tampered frame -> frame-sha-mismatch / 1
+Negative matrix (each case clones the fixture into a scratch dir).  A case
+that edits the manifest also rewrites the `manifest.json` line of
+`SHA256SUMS`, because the list must cover the manifest too:
+  tampered frame -> frame-sha-mismatch / 1            (detail)
+  manifest changed, list stale -> asset-sha-mismatch / 1   manifest.json
   missing frame -> asset-missing / 2
-  unreferenced file -> asset-extra / 2
+  unreferenced file under frames/ -> asset-extra / 2
   duplicate/skipped seq -> frame-order / 2
-  symlinked asset -> asset-unsafe-path / 2
-  `../` asset path -> asset-unsafe-path / 2
+  symlinked asset -> asset-unsafe-path / 2            contains a symlink
+  `../` asset path -> asset-unsafe-path / 2           non-normal component
+  absolute asset path -> asset-unsafe-path / 2        is absolute
+  backslash asset path -> asset-unsafe-path / 2       contains a backslash
+  drive-prefixed path -> asset-unsafe-path / 2        drive prefix
+  NUL in an asset path -> asset-unsafe-path / 2       control byte
   oversized manifest -> manifest-invalid / 2
-  oversized PNG file -> frame-size-invalid / 2
+  oversized PNG file -> frame-size-invalid / 2        before reading
+  PNG over 2M pixels -> frame-size-invalid / 2
   IDAT longer than its declaration -> frame-decode-failed / 2
+  SHA256SUMS over 1 MiB -> sha256sums-too-large / 2
+  root file over 16 MiB listed in SHA256SUMS -> asset-too-large / 2
+  listed assets over the 64 MiB aggregate -> sha256sums-too-large / 2
+  dangling `steps[].inputs` -> input-invalid / 2
+  bundle mismatch -> bundle-mismatch / 2
+  existing output without --force -> out-exists / 2
   nonzero exit never leaves a partial output directory behind.
 
 Usage: python3 -I tests/integration/p7a_replay.py --cli target/debug/hapsim \
@@ -48,7 +64,12 @@ from pathlib import Path
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 FRAME_MAX_PNG_BYTES = 2 * 1024 * 1024
+FRAME_MAX_PIXELS = 2_097_152
 MANIFEST_MAX_BYTES = 1024 * 1024
+SUMS_MAX_BYTES = 1024 * 1024
+ASSET_MAX_BYTES = 16 * 1024 * 1024
+SUMS_TOTAL_MAX_BYTES = 64 * 1024 * 1024
+EXPECTED_NEGATIVE_CASES = 21
 
 
 def sha256(data: bytes) -> str:
@@ -123,6 +144,12 @@ def set_sum(fixture: Path, rel: str, digest: str) -> None:
     path.write_text("\n".join(sorted(lines)) + "\n", encoding="utf-8")
 
 
+def set_manifest(fixture: Path, manifest: dict) -> None:
+    """Write an edited manifest and keep SHA256SUMS covering it."""
+    write_manifest(fixture, manifest)
+    set_sum(fixture, "manifest.json", sha256((fixture / "manifest.json").read_bytes()))
+
+
 def chunk(kind: bytes, data: bytes) -> bytes:
     return (
         struct.pack(">I", len(data))
@@ -159,10 +186,53 @@ def png_over_declaration(width: int, height: int) -> bytes:
     )
 
 
+def png_declared(width: int, height: int) -> bytes:
+    """A structurally valid PNG whose IHDR declares the given dimensions."""
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return (
+        PNG_SIGNATURE
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", stored_deflate(b"\x00"))
+        + chunk(b"IEND", b"")
+    )
+
+
+def png_rgba(data: bytes) -> bytes:
+    """Decode a D1-profile PNG (filter None) to RGBA rows for pixel compare."""
+    if data[:8] != PNG_SIGNATURE:
+        fail("fixture frame is not a PNG")
+    at = 8
+    width = height = 0
+    idat = b""
+    while at < len(data):
+        (length,) = struct.unpack(">I", data[at : at + 4])
+        kind = data[at + 4 : at + 8]
+        body = data[at + 8 : at + 8 + length]
+        if kind == b"IHDR":
+            width, height = struct.unpack(">II", body[:8])
+        elif kind == b"IDAT":
+            idat += body
+        elif kind == b"IEND":
+            break
+        at += 12 + length
+    raw = zlib.decompress(idat)
+    row = width * 4
+    if len(raw) != height * (row + 1):
+        fail(f"fixture frame decodes to {len(raw)} bytes, expected D1 rows")
+    return b"".join(
+        raw[y * (row + 1) + 1 : (y + 1) * (row + 1)] for y in range(height)
+    )
+
+
 def clone(fixture: Path, root: Path, name: str) -> Path:
     target = root / name
     shutil.copytree(fixture, target)
     return target
+
+
+def sparse(path: Path, size: int) -> None:
+    with open(path, "wb") as handle:
+        handle.truncate(size)
 
 
 def no_partial_output(out: Path, keep: Path | None = None) -> None:
@@ -185,6 +255,7 @@ def expect_failure(
     out: Path,
     want_reason: str,
     want_exit: int,
+    want_detail: str | None = None,
     keep: Path | None = None,
 ) -> None:
     rc, document, stderr = run(cli, bundle, fixture / "manifest.json", out)
@@ -196,6 +267,13 @@ def expect_failure(
         fail(
             f"{fixture.name}: expected reason {want_reason}, got {document.get('failureReason')}"
         )
+    if want_detail is not None:
+        detail = document.get("failureDetail", "")
+        if want_detail not in detail:
+            fail(
+                f"{fixture.name}: expected failureDetail to contain {want_detail!r}, "
+                f"got {detail!r}"
+            )
     if document.get("exitCode") != want_exit:
         fail(
             f"{fixture.name}: stdout exitCode {document.get('exitCode')} != {want_exit}"
@@ -278,6 +356,17 @@ def positive(
         if sha256((out1 / rel).read_bytes()) != digest:
             fail(f"{label}: output SHA256SUMS does not verify: {rel}")
 
+    # The interaction must stay visible: the two frames cannot collapse into
+    # the same image (sha and pixels both differ), or the evidence the fixture
+    # exists for would silently disappear.
+    if len(steps) >= 2:
+        first = (fixture / steps[0]["frame"]["path"]).read_bytes()
+        second = (fixture / steps[1]["frame"]["path"]).read_bytes()
+        if first == second or steps[0]["frame"]["sha256"] == steps[1]["frame"]["sha256"]:
+            fail(f"{label}: frames 1 and 2 are identical bytes/sha")
+        if png_rgba(first) == png_rgba(second):
+            fail(f"{label}: frames 1 and 2 decode to identical pixels")
+
     if not formats:
         return 0
 
@@ -334,9 +423,9 @@ def positive(
 
 
 def negative(cli: Path, fixture: Path, root: Path) -> int:
-    manifest = load_manifest(fixture)
-    bundle = manifest["bundle"]
-    frame_rel = manifest["steps"][0]["frame"]["path"]
+    base_manifest = load_manifest(fixture)
+    bundle = base_manifest["bundle"]
+    frame_rel = base_manifest["steps"][0]["frame"]["path"]
     cases = 0
 
     # 1. tampered frame bytes, SHA256SUMS updated -> consistency failure (1).
@@ -345,63 +434,192 @@ def negative(cli: Path, fixture: Path, root: Path) -> int:
     frame[-1] ^= 0xFF
     (case / frame_rel).write_bytes(frame)
     set_sum(case, frame_rel, sha256(frame))
-    expect_failure(cli, bundle, case, root / "out-bad-sha", "frame-sha-mismatch", 1)
+    expect_failure(
+        cli, bundle, case, root / "out-bad-sha", "frame-sha-mismatch", 1
+    )
     cases += 1
 
-    # 2. missing frame -> asset-missing (2).
+    # 2. a manifest field the compiler never consumes is still covered by
+    #    SHA256SUMS: editing it without updating the list is a failure (1).
+    case = clone(fixture, root, "manifest-stale")
+    manifest = load_manifest(case)
+    manifest["module"] = "evilmodule"
+    write_manifest(case, manifest)
+    expect_failure(
+        cli,
+        bundle,
+        case,
+        root / "out-manifest-stale",
+        "asset-sha-mismatch",
+        1,
+        want_detail="manifest.json",
+    )
+    cases += 1
+
+    # 3. missing frame -> asset-missing (2).
     case = clone(fixture, root, "missing")
     (case / frame_rel).unlink()
     expect_failure(cli, bundle, case, root / "out-missing", "asset-missing", 2)
     cases += 1
 
-    # 3. unreferenced asset -> asset-extra (2).
+    # 4. unreferenced asset under frames/ -> asset-extra (2).
     case = clone(fixture, root, "extra")
     (case / "frames" / "9999-extra.png").write_bytes(b"not referenced")
     expect_failure(cli, bundle, case, root / "out-extra", "asset-extra", 2)
     cases += 1
 
-    # 4. duplicate/skipped seq -> frame-order (2).
+    # 5. duplicate/skipped seq -> frame-order (2).
     case = clone(fixture, root, "order")
     manifest = load_manifest(case)
     manifest["steps"][1]["seq"] = 3
-    write_manifest(case, manifest)
+    set_manifest(case, manifest)
     expect_failure(cli, bundle, case, root / "out-order", "frame-order", 2)
     cases += 1
 
-    # 5. symlinked asset -> asset-unsafe-path (2).
+    # 6. symlinked asset -> asset-unsafe-path (2), pinned to the symlink layer.
     case = clone(fixture, root, "symlink")
     target = root / "outside.png"
     shutil.copyfile(case / frame_rel, target)
     (case / frame_rel).unlink()
     os.symlink(target, case / frame_rel)
-    expect_failure(cli, bundle, case, root / "out-symlink", "asset-unsafe-path", 2)
+    expect_failure(
+        cli,
+        bundle,
+        case,
+        root / "out-symlink",
+        "asset-unsafe-path",
+        2,
+        want_detail="contains a symlink",
+    )
     cases += 1
 
-    # 6. `../` asset path -> asset-unsafe-path (2).
+    # 7. `../` asset path -> asset-unsafe-path (2), pinned to the component
+    #    layer (deleting this branch would fall through to other checks).
     case = clone(fixture, root, "escape")
     manifest = load_manifest(case)
     manifest["steps"][0]["frame"]["path"] = "../escape.png"
-    write_manifest(case, manifest)
-    expect_failure(cli, bundle, case, root / "out-escape", "asset-unsafe-path", 2)
+    set_manifest(case, manifest)
+    expect_failure(
+        cli,
+        bundle,
+        case,
+        root / "out-escape",
+        "asset-unsafe-path",
+        2,
+        want_detail="non-normal component",
+    )
     cases += 1
 
-    # 7. manifest over the JSON byte limit -> manifest-invalid (2).
+    # 8. absolute asset path -> asset-unsafe-path (2).  Without the absolute
+    #    branch the empty leading component would also be refused, so the
+    #    detail pins the branch that must stay.
+    case = clone(fixture, root, "absolute")
+    manifest = load_manifest(case)
+    manifest["steps"][0]["frame"]["path"] = "/etc/passwd"
+    set_manifest(case, manifest)
+    expect_failure(
+        cli,
+        bundle,
+        case,
+        root / "out-absolute",
+        "asset-unsafe-path",
+        2,
+        want_detail="is absolute",
+    )
+    cases += 1
+
+    # 9. backslash -> asset-unsafe-path (2).
+    case = clone(fixture, root, "backslash")
+    manifest = load_manifest(case)
+    manifest["steps"][0]["frame"]["path"] = "frames\\evil.png"
+    set_manifest(case, manifest)
+    expect_failure(
+        cli,
+        bundle,
+        case,
+        root / "out-backslash",
+        "asset-unsafe-path",
+        2,
+        want_detail="contains a backslash",
+    )
+    cases += 1
+
+    # 10. drive prefix -> asset-unsafe-path (2).
+    case = clone(fixture, root, "drive")
+    manifest = load_manifest(case)
+    manifest["steps"][0]["frame"]["path"] = "C:/evil.png"
+    set_manifest(case, manifest)
+    expect_failure(
+        cli,
+        bundle,
+        case,
+        root / "out-drive",
+        "asset-unsafe-path",
+        2,
+        want_detail="drive prefix",
+    )
+    cases += 1
+
+    # 11. NUL in an asset path -> asset-unsafe-path (2).
+    case = clone(fixture, root, "nul")
+    manifest = load_manifest(case)
+    manifest["steps"][0]["frame"]["path"] = "frames/evil.png\x00"
+    set_manifest(case, manifest)
+    expect_failure(
+        cli,
+        bundle,
+        case,
+        root / "out-nul",
+        "asset-unsafe-path",
+        2,
+        want_detail="control byte",
+    )
+    cases += 1
+
+    # 12. manifest over the JSON byte limit -> manifest-invalid (2).
     case = clone(fixture, root, "big-manifest")
     with open(case / "manifest.json", "ab") as handle:
         handle.write(b" " * MANIFEST_MAX_BYTES)
     expect_failure(cli, bundle, case, root / "out-big-manifest", "manifest-invalid", 2)
     cases += 1
 
-    # 8. PNG file over 2 MiB -> frame-size-invalid (2).  Size is judged before
-    #    the manifest sha, so only SHA256SUMS needs to follow the new bytes.
+    # 13. PNG file over 2 MiB -> frame-size-invalid (2), judged before the
+    #     file is read.  Only SHA256SUMS needs to follow the new bytes.
     case = clone(fixture, root, "big-frame")
     padded = (case / frame_rel).read_bytes() + b"\x00" * FRAME_MAX_PNG_BYTES
     (case / frame_rel).write_bytes(padded)
     set_sum(case, frame_rel, sha256(padded))
-    expect_failure(cli, bundle, case, root / "out-big-frame", "frame-size-invalid", 2)
+    expect_failure(
+        cli,
+        bundle,
+        case,
+        root / "out-big-frame",
+        "frame-size-invalid",
+        2,
+        want_detail="rejected before reading",
+    )
     cases += 1
 
-    # 9. IDAT decompresses to more than H*(W*4+1) -> frame-decode-failed (2).
+    # 14. declared dimensions over 2,097,152 pixels -> frame-size-invalid (2).
+    case = clone(fixture, root, "too-many-pixels")
+    over = png_declared(4096, 513)
+    (case / frame_rel).write_bytes(over)
+    set_sum(case, frame_rel, sha256(over))
+    manifest = load_manifest(case)
+    manifest["steps"][0]["frame"]["sha256"] = sha256(over)
+    set_manifest(case, manifest)
+    expect_failure(
+        cli,
+        bundle,
+        case,
+        root / "out-too-many-pixels",
+        "frame-size-invalid",
+        2,
+        want_detail="pixels",
+    )
+    cases += 1
+
+    # 15. IDAT decompresses to more than H*(W*4+1) -> frame-decode-failed (2).
     case = clone(fixture, root, "idat-over")
     step = load_manifest(case)["steps"][0]
     over = png_over_declaration(step["frame"]["w"], step["frame"]["h"])
@@ -409,18 +627,83 @@ def negative(cli: Path, fixture: Path, root: Path) -> int:
     set_sum(case, frame_rel, sha256(over))
     manifest = load_manifest(case)
     manifest["steps"][0]["frame"]["sha256"] = sha256(over)
-    write_manifest(case, manifest)
+    set_manifest(case, manifest)
     expect_failure(cli, bundle, case, root / "out-idat-over", "frame-decode-failed", 2)
     cases += 1
 
-    # 10. bundle binding -> bundle-mismatch (2).
+    # 16. SHA256SUMS itself over 1 MiB -> sha256sums-too-large (2), before read.
+    case = clone(fixture, root, "big-sums")
+    with open(case / "SHA256SUMS", "ab") as handle:
+        handle.write(b"x" * SUMS_MAX_BYTES)
+    expect_failure(
+        cli,
+        bundle,
+        case,
+        root / "out-big-sums",
+        "sha256sums-too-large",
+        2,
+        want_detail="rejected before reading",
+    )
+    cases += 1
+
+    # 17. a 64 MiB file in the fixture root listed in SHA256SUMS -> rejected
+    #     for size before it is read (asset-too-large, exit 2).
+    case = clone(fixture, root, "big-root")
+    sparse(case / "root-extra.bin", 64 * 1024 * 1024)
+    with open(case / "SHA256SUMS", "a", encoding="utf-8") as handle:
+        handle.write(f"{'0' * 64}  root-extra.bin\n")
+    expect_failure(
+        cli,
+        bundle,
+        case,
+        root / "out-big-root",
+        "asset-too-large",
+        2,
+        want_detail="rejected before reading",
+    )
+    cases += 1
+
+    # 18. individually legal but over the 64 MiB aggregate -> too-large (2).
+    case = clone(fixture, root, "big-aggregate")
+    with open(case / "SHA256SUMS", "a", encoding="utf-8") as handle:
+        for index in range(8):
+            sparse(case / f"blob-{index}.bin", 8 * 1024 * 1024)
+            handle.write(f"{'0' * 64}  blob-{index}.bin\n")
+    expect_failure(
+        cli,
+        bundle,
+        case,
+        root / "out-big-aggregate",
+        "sha256sums-too-large",
+        2,
+        want_detail="lists more than",
+    )
+    cases += 1
+
+    # 19. a `steps[].inputs` reference that resolves to no event -> (2).
+    case = clone(fixture, root, "dangling-input")
+    manifest = load_manifest(case)
+    manifest["steps"][0]["inputs"] = [99]
+    set_manifest(case, manifest)
+    expect_failure(
+        cli,
+        bundle,
+        case,
+        root / "out-dangling-input",
+        "input-invalid",
+        2,
+        want_detail="does not exist",
+    )
+    cases += 1
+
+    # 20. bundle binding -> bundle-mismatch (2).
     case = clone(fixture, root, "bundle")
     expect_failure(
         cli, "com.example.not.this.one", case, root / "out-bundle", "bundle-mismatch", 2
     )
     cases += 1
 
-    # 11. existing output without --force -> out-exists (2), untouched.
+    # 21. existing output without --force -> out-exists (2), untouched.
     case = clone(fixture, root, "out-exists")
     out = root / "out-exists-out"
     out.mkdir()
@@ -429,6 +712,8 @@ def negative(cli: Path, fixture: Path, root: Path) -> int:
     expect_failure(cli, bundle, case, out, "out-exists", 2, keep=keep)
     cases += 1
 
+    if cases != EXPECTED_NEGATIVE_CASES:
+        fail(f"negative matrix drifted: ran {cases}, expected {EXPECTED_NEGATIVE_CASES}")
     return cases
 
 
