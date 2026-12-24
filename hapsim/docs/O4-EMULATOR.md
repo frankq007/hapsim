@@ -6,9 +6,13 @@
 > 点击后的状态变化与 hilog 均已留证。**headless（`-noWindow`）在本机不可行**；
 > 可行路径是窗口 + 强制 Mesa llvmpipe。
 >
-> 本文件只描述 O4 的验证环境、脚本、证据与边界。它**不改变** hapsim 的产品
-> 代码、门禁、`appStarted=false`、D0/D1/D2 契约或 DESIGN。所有脚本都**不会**
-> 被 `tests/integration/run-all.sh` 调用。
+> 本文件描述 O4 的验证环境、脚本、证据与边界。§1–§6、§8–§10 是 O4 的
+> 验证记录，其脚本不会被 `run-all.sh` 调用。**§7 是例外**：它描述已实现的
+> 产品路径 `hapsim run --via-emulator`（默认关闭），其 fake-hdc 硬门禁
+> `tests/integration/p5d3e.sh` 与真模拟器软门禁
+> `tests/integration/p5d3e-real.sh` 已接入 `run-all.sh`。产品路径不改变
+> `appStarted=false`（engine 路径）、D0/D1/D2 契约或既有引擎语义；例外
+> 只在 `--via-emulator` 自己的 JSON/事件契约（DESIGN §19）。
 
 ## 1. 角色分工：hapsim 与模拟器各做什么
 
@@ -238,68 +242,154 @@ python3 -I tools/emulator/png_sample.py evidence/initial/screenshot.png \
 `171,49-230,89`，run1-vs-run3 `201,49-230,88`）。像素断言还确认
 `o4_swatch` 采样为 `#FF3366`、背景为 `#F2F4F8`（容差 2）。
 
-## 7. 未来接口草案：hapsim 调 emulator
+## 7. 已实现的产品路径：`hapsim run --via-emulator`
 
-这是**草案**，本批未实现、未冻结、不被门禁调用。目标是让 hapsim 把“真跑”
-当成一个 typed 的外部 oracle，而不是把模拟器细节散落在各处。
+> 状态：**已实现（2026-12-24）**。本节取代原先的“未来接口草案”；
+> 草案里的步骤、typed error 与“不猜设备/不静默回退”的原则被保留，但
+> 最终契约以本节的 CLI/事件/退出码为准。默认关闭，关闭时既有 engine
+> 路径逐字节不变（`tests/integration/golden/` 的 golden 快照锁住）。
 
-### 7.1 输入
+### 7.1 命令与开关
 
-```text
-hap_path           已签名 HAP 的绝对路径
-hap_sha256         期望 sha256（不匹配即失败，不继续）
-bundle / ability   com.hapsim.o4demo / EntryAbility
-instance           phone7（脚本内部复制，不写原实例）
-expected_image     os/api/abi + system.img/vendor.img/... 的 sha256
-evidence_dir       证据输出目录（必须为空或新建）
-timeout_boot       默认 300 s
-timeout_total      默认 900 s
+```bash
+hapsim run <bundle> --hap <signed.hap> --via-emulator   [--emulator-dir DIR] [--device-id ID] [--evidence-dir DIR] [--hdc PATH]   [--instance NAME] [--data-root DIR] [--profile NAME|FILE] [--timeout SEC]
 ```
 
-### 7.2 前置条件（任一不满足即 fail-closed）
-
-1. `hdc list targets` **恰好一个**；0 个或多个 → `E_TARGET_COUNT`，不猜。
-2. Emulator 与 base image 的 sha256 与 pin 一致；不一致 → `E_IMAGE_MISMATCH`。
-3. `hap_sha256` 与文件一致；不一致 → `E_HAP_MISMATCH`。
-4. 窗口路径有 `DISPLAY` 或 `WAYLAND_DISPLAY`；没有 → `E_NO_DISPLAY`。
-5. 目标实例未被占用；已运行 → `E_ALREADY_RUNNING`。
-
-### 7.3 步骤与输出
-
-```text
-start → boot marker → install → launch → wait_ui
-      → dump UITree → screenshot → hilog
-      → [optional click] → dump again → stop
-```
-
-输出一个证据清单：每步的 rc、耗时、UITree canonical 文件、PNG 路径与 sha、
-hilog 片段路径、以及最终的 typed 结果。成功 = 所有断言通过；否则带具体
-错误码和非零 rc。
-
-### 7.4 失败 → 事件/退出码映射
-
-| 条件 | typed error | 退出码 |
+| 开关 | 默认 | 说明 |
 |---|---|---|
-| 参数非法 | `E_USAGE` | 2 |
-| 缺工具/实例/显示 | `E_ENV` | 3 |
-| 实例已运行 | `E_ALREADY_RUNNING` | 4 |
-| boot 超时 | `E_BOOT_TIMEOUT` | 5 |
-| 进程提前退出 | `E_PROCESS_EXIT` | 6 |
-| hdc target 不是 1 | `E_TARGET_COUNT` | 6 |
-| guest 命令失败 | `E_GUEST_CMD` | 7 |
-| 安装失败 | `E_INSTALL` | 7 |
-| 传输/JSON/PNG 失败 | `E_TRANSFER` | 8 |
-| UITree/像素断言失败 | `E_ASSERT` | 9 |
+| `--via-emulator` | off | 走模拟器执行路径；**不启动 engine** |
+| `--emulator-dir DIR` | `$HOME/Huawei/Emulator` | hdc 推导根；只在 `--via-emulator` 下可用 |
+| `--device-id ID` | 无 | 指定唯一 hdc target；不给时必须恰好一个 |
+| `--evidence-dir DIR` | `<instance>/evidence` | 证据目录；相对路径按实例目录解析，词法规范化后必须留在实例根内 |
+| `--hdc PATH` | 见 7.2 | 测试/产品 hook；只在 `--via-emulator` 下可用 |
 
-**没有 silent fallback**：不允许“换一个设备”“用默认坐标”“失败就跳过截图”
-“空 hilog 也算通过”。要么拿到证据，要么带 typed error 失败。
+`--via-emulator` 与 engine 开关**互斥**（fail closed，exit 2，错误同时
+点名两个 flag）：`--with-arkui`、`--with-wm`、`--with-etsstdlib`、
+`--frame-out`/`--frame-size`/`--frame-format`/`--frame-force`、
+`--trace-sa`、`--config-only`、`--dry-run`。`--hap` 是必需的（预检需要
+真实 HAP）。反向也成立：`--emulator-dir`/`--device-id`/
+`--evidence-dir`/`--hdc` 不带 `--via-emulator` 是显式错误。
 
-### 7.5 与 hapsim 契约的关系
+### 7.2 hdc 解析顺序
 
-- 模拟器结果只作为 oracle 证据；不改变 `appStarted=false`、D0/D1/D2。
-- 门禁不调用这些脚本；O4 是显式验证/诊断路径。
-- 如果未来要接硬门禁，必须先固定镜像 sha、HAP sha、超时与 typed error
-  映射，并单独裁决；本批不预判。
+1. `--hdc PATH`（必须是可执行普通文件；不可用即 `hdc-missing`，不回退）；
+2. `$HAPSIM_HDC`（同样 fail closed）；
+3. `<emulator-dir>/../command-line-tools/sdk/default/openharmony/toolchains/hdc`；
+4. `PATH` 上的 `hdc`。
+
+都没有 → `HAPSIM-EMU-FAIL reason=hdc-missing`（exit 2）。
+
+### 7.3 步骤
+
+```text
+HAP 预检（既有 hapsim_hap::preflight，hap-* 错误契约不变）
+  → data root / 实例目录（与 run 相同的数据根契约）
+  → evidence 目录（创建 0700，逐级 lstat）
+  → hdc 解析
+  → hdc list targets（argv，无 host shell）
+  → [START]
+  → hdc -t <id> install -r <hap>          [INSTALL]
+  → hdc -t <id> shell "aa force-stop <bundle>"              （best-effort 冷启动）
+  → hdc -t <id> shell "aa start -a <ability> -b <bundle>"   [LAUNCH]
+  → 固定 settle（默认 3 s，HAPSIM_EMU_SETTLE_MS 可调，受 --timeout 约束）
+  → 就绪等待：轮询 uitest dumpLayout，直到输出含 DumpLayout saved to 与
+    bundle（默认上限 15 s，HAPSIM_EMU_READY_MS 可调；超时 collect-failed）
+  → snapshot_display + file recv          （screenshot.png）
+  → uitest dumpLayout + file recv         （uitree.json，JSON 必须可解析）
+  → hilog -x -T HAPSIM_O4                 （hilog.txt，允许为空）
+  → 清理 guest 临时文件（best-effort）     [COLLECT]
+```
+
+设备选择与 O4 脚本一致：跳过 `[Empty]` 与整行 `[...]` banner；0 个 →
+`emulator-not-running`；多个且无 `--device-id` → `device-ambiguous`；
+`--device-id` 必须精确命中一个已连接 target，否则
+`emulator-not-running`（0 个）或 `device-ambiguous`（不在列表），**绝不
+猜设备**。安装/启动只认成功标记（`install bundle successfully` /
+`start ability successfully`，大小写不敏感）。启动前对目标 bundle 做
+best-effort `aa force-stop`：`install -r` 可能仍在拆除旧进程，紧接着的
+`aa start` 会丢失启动请求；force-stop 的失败不视为 launch-failed。启动
+成功后必须等到目标应用真正拥有窗口（UITree 报告该 bundle）才采证，避免
+第二次运行时截到 launcher。`aa start` rc≠0 立即 `launch-failed`；rc=0 但
+缺成功标记是 aa 异步 stop/start 的竞态（开机后偶尔丢请求），最多重试
+3 次（每次间隔 0.5 s），仍失败才 `launch-failed`。
+
+### 7.4 stdout / stderr / 退出码
+
+- **stdout 恒为一个 JSON 文档**（无论是否 `--json`），至少含：
+  `schemaVersion: 1`、`viaEmulator: true`、`bundle`、`module`、`ability`、
+  `hap`（绝对路径）、`hapSha256`、`device`、`evidenceDir`、
+  `evidence`（每文件绝对路径 + sha256）、`hilogLines`、`appStarted`、
+  `exitCode`；失败时另有 `failureReason` 与 `failureDetail`。
+- **所有 `HAPSIM-EMU-*` 事件走 stderr**。这与非 `--json` 的 engine 事件
+  流（走 stdout）不同：模拟器模式选择“stdout 纯净”，因为它的结果本身
+  就是给 agent 的单个文档。
+- 成功事件顺序固定：`START` → `INSTALL ok` → `LAUNCH ok` → `COLLECT ok`。
+  任何失败只发一个 `HAPSIM-EMU-FAIL reason=<token> detail=<sanitized>`；
+  已成功的事件保留（例如安装成功后才失败）。
+- 模拟器模式**不打印** engine 的 `HAPSIM-RUN exit` 行（没有 engine，
+  伪造字段会撒谎）。
+
+| reason | exit | 条件 |
+|---|---|---|
+| `hdc-missing` | 2 | hdc 不存在/不可执行 |
+| `evidence-dir-invalid` | 2 | 逃出实例根、符号链接、非本人所有、组/其他可写、已有同名文件 |
+| `config` | 2 | 数据根/实例目录不可用、HAP 读取失败等配置问题 |
+| `emulator-not-running` | 1 | `list targets` 为 0，或指定 id 未连接 |
+| `device-ambiguous` | 1 | 多个 target 且未给 `--device-id`，或指定 id 不在列表 |
+| `install-failed` | 1 | 安装 rc≠0 或缺成功标记 |
+| `launch-failed` | 1 | `aa start` rc≠0 或缺成功标记 |
+| `collect-failed` | 1 | 启动后窗口未就绪（超时）、截图/传输/PNG 校验、UITree 传输/JSON、hilog 任一失败 |
+
+`appStarted=true` 只在“安装 + 启动 + 三项证据采集全部成功”时出现；其余
+一律 false。`aa force-stop` 是启动前的内部固定步骤，不是 CLI 选项。
+
+### 7.5 证据目录与权限
+
+```text
+<instance>/evidence/            0700
+  screenshot.png                0600  PNG（校验 8 字节签名）
+  uitree.json                   0600  可解析 JSON
+  hilog.txt                     0600  可为空（hilogLines=0）
+```
+
+- 文件一律 `O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW`、0600；`umask 000` 也不会
+  放宽（`p5d3e.sh` 断言）。
+- 目录逐级 `lstat`：必须是真实目录、本人所有、非组/其他可写；新建即
+  0700。`file recv` 的目标就是预先 `O_EXCL` 创建的同一路径。
+- 采集是 **all-or-nothing**：任一步失败会删除本次已创建的文件，失败文档
+  `evidence: {}`；证据目录本身保留（可能为空）。已有的同名文件在安装前
+  就被拒绝（`evidence-dir-invalid`），不覆盖。
+- 事件值消毒与 engine 相同（见 DESIGN §7.13 / §19）：控制字符去掉、
+  安全集外替换 `_`、截到 64 UTF-16 code unit；hostile device id/detail
+  不能注入空格、第二行或 `appStarted=`。
+
+### 7.6 验收
+
+| 脚本 | 角色 |
+|---|---|
+| `tests/integration/p5d3e.sh` | **硬门禁**，fake hdc，永远可跑：成功流 + 事件顺序 + JSON/hash/权限、设备 0/多/显式、hostile token 在 hdc 前 exit 2、安装/启动/采集失败矩阵（后续步骤不得发生）、evidence 逃逸/绝对逃逸/符号链接、双向 flag 互斥、off 路径 golden 逐字节、umask 000、消毒 |
+| `tests/integration/p5d3e-real.sh` | **软门禁**，真模拟器：前置（Emulator、hdc、`/dev/kvm`、签名 HAP、DISPLAY/WAYLAND）缺失时 stderr 打 `HAPSIM-EMU-SKIPPED reason=…` 并 exit 2；`run-all.sh` 消费者在 `HAPSIM_ALLOW_EMU_SKIP=1` 时 exit 0，否则 exit 2，**都不打印** `HAPSIM-P1-P3-OK`。前置存在时真跑两次并通过 |
+
+`run-all.sh` 用 `HAPSIM_EMU_FORCE_MISSING=1` 自钻两个分支
+（`HAPSIM-EMU-GATE-DRILL-OK`），所以 skip 断言不依赖本机；没有模拟器的
+机器上 run-all 默认 exit 2 是**预期**的“skip 不是 pass”。P1–P5 的其他
+硬门禁不受影响。
+
+### 7.7 已知限制
+
+- 需要窗口 + 软件 Mesa（`llvmpipe`）；`-noWindow` 在本机不可行（§9）。
+  软门在无显示器的机器上直接 skip。
+- 依赖 OpenHarmony/hdc 语义（`snapshot_display`、`uitest dumpLayout`、
+  `hilog -T`、`aa start`）；不是 Android adb。
+- 启动后有一个固定 settle 加一个有界 UITree 就绪轮询（默认 3 s + 15 s，
+  `HAPSIM_EMU_SETTLE_MS`/`HAPSIM_EMU_READY_MS` 可调）；设备很慢时可以
+  调大，超时按 `collect-failed` 失败。
+- 不点击、不做像素/文本断言（真实脚本只断言 UITree 含应用标题与 bundle、
+  hilog 非空）。截图 SHA 两次运行可能不同（状态栏时钟），这是预期；两次
+  运行的可复现性只锁“结构/权限/字段/UITree 文本”。
+- 原始 deployed 实例不被写：`start.sh` 复制实例到 `$O4_WORK`；e2e 前后
+  比较 `config.ini`/`hardware-qemu.ini`/`huawei-settings.cfg` 的 sha 与
+  qcow2 的 mtime/size。
 
 ## 8. 安全、许可与来源
 
@@ -329,7 +419,7 @@ hilog 片段路径、以及最终的 typed 结果。成功 = 所有断言通过�
 | 状态栏时钟使整图像素不稳定 | 本文 §6.2；排除 `y < 400` |
 | 只有软件光栅，不是硬件加速；boot 约 60 s | `environment/boot-success.txt` |
 | 只验证 x86_64 phone7；Windows/macOS DevEco 的原生 GPU 路径**未在本机验证** | 控制组，不作结论 |
-| 安装后立刻 `aa start` 偶尔 UI 未就绪，需要重试/再启动 | 本批一次观察；脚本以 UITree 断言判定就绪 |
+| 安装后立刻 `aa start` 偶尔 UI 未就绪（第二次运行可能截到 launcher） | 产品路径启动前 best-effort `aa force-stop`，并轮询 UITree 直到 bundle 出现（默认 15 s）；`p5d3e.sh` 有 `ready-missing` 失败用例 |
 
 ## 10. 重建与复核
 

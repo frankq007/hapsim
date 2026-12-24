@@ -3741,3 +3741,57 @@ SURFACE → CREATE → SHOW → FRAME-WRITE → DESTROY → PAGE-OK；失败路�
 `HAPSIM-WM-UNIMPL`；`wm_probe` 直接调 `Hide`/`Resize`，断言打印
 `HAPSIM-WM-UNIMPL method=…` 且返回 `WM_ERROR_DEVICE_NOT_SUPPORT`，把
 `Hide` 或 `Resize` 改成返回 `WM_OK` 会红。
+
+## 19. `hapsim run --via-emulator`（独立执行路径，默认关闭）
+
+`--via-emulator` 是产品特性，不是 spike：一条命令完成既有 HAP 预检 →
+设备选择 → 安装 → 启动 → 采证（截图 / UITree / hilog）→ 结构化事件与
+退出码。默认关闭；关闭时与既有 engine 路径逐字节相同（`--config-only`
+文本、`--dry-run --json` plan 文档、`--dry-run --json` 预检文档与一次
+Launch 的 `HAPSIM-RUN` 行都锁在 `tests/integration/golden/`，由
+`tests/integration/p5d3e.sh` 每次比对）。
+
+**不改变** engine exec、launcher.conf、plan JSON、既有 `HAPSIM-RUN` 事件
+与退出码；P1–P5 的裁决语义不变。开启时**不启动 engine**，也不伪造
+engine 字段。
+
+| 项 | 契约 |
+|---|---|
+| stdout | 恒为一个 JSON 文档（`schemaVersion: 1`、`viaEmulator: true`、`bundle/module/ability/hap/hapSha256/device/evidenceDir/evidence/hilogLines/appStarted/exitCode`，失败时另有 `failureReason`）；无论是否 `--json` |
+| stderr | `HAPSIM-EMU-START/INSTALL/LAUNCH/COLLECT`，失败时单个 `HAPSIM-EMU-FAIL reason=<token> detail=<sanitized>`；不打印伪造的 `HAPSIM-RUN exit` |
+| reason | `hdc-missing` `emulator-not-running` `device-ambiguous` `install-failed` `launch-failed` `collect-failed` `evidence-dir-invalid` `config` |
+| exit | 0 成功；1 设备/安装/启动/采集失败；2 配置/环境（非法组合、hdc 缺失、evidence 目录非法） |
+| `appStarted` | 只有“启动成功且采证成功”才为 true；安装/启动/采集失败恒 false |
+
+**启动与就绪**：launch 先对目标 bundle 做 best-effort `aa force-stop`
+（`install -r` 可能仍在拆除旧进程，紧接着的 `aa start` 会丢失启动请求并
+留下空窗口），再 `aa start`。`aa start` rc≠0 立即 `launch-failed`；rc=0
+但缺 `start ability successfully` 是 aa 异步 stop/start 的竞态，最多
+重试 3 次（间隔 0.5 s）。随后等待目标应用真正拥有窗口：用固定 guest
+路径轮询 `uitest dumpLayout -b <bundle>`，输出同时含 `DumpLayout saved to`
+与 bundle 才继续采证；上限 15 秒（`HAPSIM_EMU_READY_MS` 可覆盖，供 fake
+hdc 门禁压到 0），超时以 `collect-failed` 失败且不创建任何证据文件。因此
+证据（截图与 UITree）一定对应目标应用，而不是启动瞬间的 launcher。
+
+**安全不变量（代码强制，不是约定）**：
+
+- 子进程一律 `std::process::Command` 的 argv 数组，绝不拼 host shell；
+- hdc 唯一的远程 shell 参数只由固定常量与匹配 `^[A-Za-z0-9_.]+$` 的
+  bundle/module/ability 组成；device id 匹配 `^[A-Za-z0-9_.:-]+$`；
+  guest 临时路径是固定常量，用户文本永不进入 guest shell；
+- evidence 目录按词法规范化后必须留在实例根内；逐级 `lstat`，目录须为
+  本人拥有、非符号链接、非组/其他可写；文件
+  `O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW`、0600，目录 0700；同名证据文件已
+  存在即失败（绝不覆盖），采集失败时删除本次已创建的文件（all-or-nothing）；
+- 事件值使用与 `native/engine/event_sanitize.c` 相同的消毒谓词（去
+  C0/C1/U+2028/U+2029，安全集 `[A-Za-z0-9._:@/+\-]` 之外替换 `_`，截到
+  64 个 UTF-16 code unit 后加 `...`），hostile device id / detail 不能
+  新增空格或第二行，也不能伪造 `appStarted=`。
+
+**验收**：`tests/integration/p5d3e.sh`（fake hdc，硬门禁：成功流、设备
+0/多/显式选择、hostile token、安装/启动/采集失败矩阵、evidence 逃逸与
+符号链接、双向 flag 互斥、off 路径 golden、umask 000 权限、消毒）；
+`tests/integration/p5d3e-real.sh`（真模拟器 e2e 软门：前置缺失时
+`HAPSIM-EMU-SKIPPED reason=…` + exit 2，`HAPSIM_ALLOW_EMU_SKIP=1` 才
+exit 0；前置存在时必须真跑通过）。产品细节与限制见
+[docs/O4-EMULATOR.md](docs/O4-EMULATOR.md) §7。

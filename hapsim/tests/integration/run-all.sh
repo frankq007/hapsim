@@ -84,6 +84,80 @@ p5_gate_apply() {
     exit "$rc"
 }
 
+# P5-D3e real-emulator soft gate.  The script itself probes the host and
+# exits 2 with `HAPSIM-EMU-SKIPPED reason=<why>`; this consumer turns a
+# visible skip into rc=2 unless HAPSIM_ALLOW_EMU_SKIP=1.  A skip never prints
+# HAPSIM-P1-P3-OK.  Any other non-zero exit is a real failure and propagates.
+p5d3e_real_apply() {
+    local out err rc
+    out=$(mktemp "${TMPDIR:-/tmp}/hapsim-emu-real-out.XXXXXX")
+    err=$(mktemp "${TMPDIR:-/tmp}/hapsim-emu-real-err.XXXXXX")
+    set +e
+    "$root/tests/integration/p5d3e-real.sh" >"$out" 2>"$err"
+    rc=$?
+    set -e
+    if [ "$rc" -eq 0 ]; then
+        tail -1 "$out"
+        rm -f "$out" "$err"
+        return 0
+    fi
+    if [ "$rc" -eq 2 ] && grep -q '^HAPSIM-EMU-SKIPPED reason=' "$err"; then
+        grep 'HAPSIM-EMU-SKIPPED' "$err" >&2
+        rm -f "$out" "$err"
+        # Mirror p5_gate_apply: an allowed skip exits 0 *without* ever
+        # reaching HAPSIM-P1-P3-OK, because a skip is not a pass.
+        if [ "${HAPSIM_ALLOW_EMU_SKIP:-0}" = "1" ]; then
+            exit 0
+        fi
+        exit 2
+    fi
+    sed -n '1,40p' "$err" >&2
+    tail -20 "$out" >&2
+    rm -f "$out" "$err"
+    exit "$rc"
+}
+
+# Drill both branches deterministically with HAPSIM_EMU_FORCE_MISSING=1, so
+# the skip assertion never depends on what this machine has and no emulator
+# is booted.
+p5d3e_real_drill() {
+    local err rc
+    err=$(mktemp "${TMPDIR:-/tmp}/hapsim-emu-drill.XXXXXX")
+    set +e
+    env -u HAPSIM_ALLOW_EMU_SKIP HAPSIM_EMU_FORCE_MISSING=1 \
+        "$root/tests/integration/p5d3e-real.sh" >/dev/null 2>"$err"
+    rc=$?
+    set -e
+    if [ "$rc" -ne 2 ] || ! grep -q 'HAPSIM-EMU-SKIPPED reason=forced' "$err"; then
+        sed -n '1,20p' "$err" >&2
+        rm -f "$err"
+        echo "run-all: emulator soft-gate drill expected rc=2 + reason=forced, got rc=$rc" >&2
+        exit 1
+    fi
+    set +e
+    ( HAPSIM_EMU_FORCE_MISSING=1 p5d3e_real_apply ) >/dev/null 2>"$err"
+    rc=$?
+    set -e
+    if [ "$rc" -ne 2 ]; then
+        sed -n '1,20p' "$err" >&2
+        rm -f "$err"
+        echo "run-all: forced emulator skip expected rc=2, got rc=$rc" >&2
+        exit 1
+    fi
+    set +e
+    ( HAPSIM_EMU_FORCE_MISSING=1 HAPSIM_ALLOW_EMU_SKIP=1 p5d3e_real_apply ) >/dev/null 2>"$err"
+    rc=$?
+    set -e
+    if [ "$rc" -ne 0 ]; then
+        sed -n '1,20p' "$err" >&2
+        rm -f "$err"
+        echo "run-all: forced emulator skip + ALLOW expected rc=0, got rc=$rc" >&2
+        exit 1
+    fi
+    rm -f "$err"
+    echo "HAPSIM-EMU-GATE-DRILL-OK forced-rc=2 allow-rc=0" >&2
+}
+
 # Gate-only decision mode, used by the drill: exercise the shared decision
 # without running the chain.  p5_gate_apply owns the exit semantics.
 if [ "${HAPSIM_P5_GATE_SELFTEST:-0}" = "1" ]; then
@@ -422,5 +496,13 @@ fi
 
 echo "== P5 gate"
 p5_gate_apply run
+
+# P5-D3e real-emulator soft gate.  The drill first proves both branches with a
+# forced skip; the real call then either runs the e2e (prerequisites present),
+# skips visibly (rc=2 unless HAPSIM_ALLOW_EMU_SKIP=1), or fails.  A skip never
+# reaches HAPSIM-P1-P3-OK.
+echo "== P5-D3e emulator soft gate"
+p5d3e_real_drill
+p5d3e_real_apply
 
 echo "HAPSIM-P1-P3-OK"
