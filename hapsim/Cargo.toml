@@ -6,6 +6,7 @@ members = [
     "crates/hapsim-hap",
     "crates/hapsim-install",
     "crates/hapsim-launch",
+    "crates/hapsim-o5",
     "crates/hapsim-plan",
     "crates/hapsim-profile",
     "crates/hapsim-run",
@@ -22,6 +23,7 @@ hapsim-dscore = { path = "crates/hapsim-dscore" }
 hapsim-hap = { path = "crates/hapsim-hap" }
 hapsim-install = { path = "crates/hapsim-install" }
 hapsim-launch = { path = "crates/hapsim-launch" }
+hapsim-o5 = { path = "crates/hapsim-o5" }
 hapsim-plan = { path = "crates/hapsim-plan" }
 hapsim-profile = { path = "crates/hapsim-profile" }
 hapsim-run = { path = "crates/hapsim-run" }

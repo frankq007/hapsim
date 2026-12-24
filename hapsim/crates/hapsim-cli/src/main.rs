@@ -170,6 +170,8 @@ fn dispatch(args: &[String]) -> Result<u8> {
             Ok(0)
         }
         Some("run") => run_cmd(&args[1..]),
+        Some("record") => record_cmd(&args[1..]),
+        Some("replay") => replay_cmd(&args[1..]),
         Some("profiles") => profiles_cmd(&args[1..]),
         Some("instances") => instances_cmd(&args[1..]),
         Some("path") => path_cmd(&args[1..]),
@@ -187,7 +189,7 @@ fn dispatch(args: &[String]) -> Result<u8> {
         }
         Some(other) if other.ends_with(".hap") || Path::new(other).is_file() => hap_cmd(&args),
         Some(other) => Err(Error::usage(format!(
-            "unknown command '{other}' (supported: run, profiles, instances, path, completion, version, help)"
+            "unknown command '{other}' (supported: run, record, replay, profiles, instances, path, completion, version, help)"
         ))),
     }
 }
@@ -200,6 +202,8 @@ hapsim {} — run one HarmonyOS HAP on the host
 USAGE
   hapsim <hap> [--json]             preflight metadata; never installs/runs
   hapsim run <bundleName> [options] [-- want-params]
+  hapsim record --via-emulator --out DIR [options]
+  hapsim replay --bundle NAME --manifest FILE [--out DIR] [options]
   hapsim profiles [--names|NAME] [--json]
   hapsim instances [--json]
   hapsim path [--instance NAME] [--data-root DIR]
@@ -289,6 +293,28 @@ RUN OPTIONS
   --renderer auto|software   (gpu rejected: exit 2; auto resolves to software)
   --audio auto|null          (host rejected: exit 2)
   --verify-signature         rejected (exit 2): HAP signatures are never verified
+
+RECORD OPTIONS (real emulator; O5)
+  --via-emulator        required: recording needs a real device
+  --out DIR             required: a NEW evidence directory (refused if it exists)
+  --bundle NAME         entry bundle; defaults to the entry HAP's app.bundleName
+  --hap FILE            repeatable, install order (same rules as run --via-emulator)
+  --hdc PATH            hdc binary (same resolution as run --via-emulator)
+  --device-id ID        exact hdc target
+  --emulator-dir DIR    emulator install root for hdc discovery
+  --hilog-tag TAG       hilog tag collected per step (default HAPSIM_O4)
+  --profile NAME|FILE   recorded profile identity (default phone)
+  --steps default|none  fixed built-in step script (default for com.hapsim.p6complex)
+  --timeout SEC         overall device-command timeout (record never uses exit 3)
+
+REPLAY OPTIONS (host only; no emulator/hdc/uitest/engine/sysroot)
+  --bundle NAME         must equal manifest.bundle
+  --manifest FILE       recording manifest.json (the only input)
+  --out DIR             output directory (default <manifest dir>/replay)
+  --frame-format FMT    png (default), rgba or pam; png is byte-identical to
+                        the recording frames and matches the D1 sink profile
+  --force               replace an existing empty/replay output directory
+  --json                accepted (replay always prints one JSON document)
 
 WANT PARAMETERS (after --)
   --ps KEY VALUE     string        --pi KEY N        int
@@ -768,7 +794,250 @@ fn print_preflight(preflight: &HapPreflight, as_json: bool) {
 }
 
 // ---------------------------------------------------------------------------
-// run
+// O5: record (real emulator) and replay (host only)
+
+fn replay_cmd(args: &[String]) -> Result<u8> {
+    let mut bundle: Option<String> = None;
+    let mut manifest: Option<PathBuf> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut frame_format = FrameFormat::Png;
+    let mut force = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].clone();
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => (flag.to_string(), Some(value)),
+            _ => (arg.clone(), None),
+        };
+        match flag.as_str() {
+            "--bundle" => bundle = Some(take_value(args, &mut i, "--bundle", inline)?),
+            "--manifest" => {
+                manifest = Some(PathBuf::from(take_value(
+                    args,
+                    &mut i,
+                    "--manifest",
+                    inline,
+                )?))
+            }
+            "--out" => {
+                out = Some(PathBuf::from(take_value(args, &mut i, "--out", inline)?))
+            }
+            "--frame-format" => {
+                frame_format = FrameFormat::parse(&take_value(
+                    args,
+                    &mut i,
+                    "--frame-format",
+                    inline,
+                )?)?
+            }
+            "--force" => force = true,
+            "--json" => {}
+            other if other.starts_with('-') => {
+                return Err(Error::usage(format!("replay: unknown option '{other}'")))
+            }
+            _ => {
+                return Err(Error::usage(format!(
+                    "replay: unexpected argument '{arg}' (use --bundle/--manifest)"
+                )))
+            }
+        }
+        i += 1;
+    }
+    let bundle = bundle.ok_or_else(|| Error::usage("replay: missing --bundle"))?;
+    let manifest =
+        manifest.ok_or_else(|| Error::usage("replay: missing --manifest <file>"))?;
+    let result = hapsim_o5::replay::replay(&hapsim_o5::replay::ReplayRequest {
+        bundle,
+        manifest,
+        out,
+        frame_format,
+        force,
+    });
+    // stdout is exactly one JSON document, with or without --json.
+    println!("{}", json::to_string(&result.document));
+    Ok(result.exit)
+}
+
+fn record_cmd(args: &[String]) -> Result<u8> {
+    use hapsim_run::o5record::RecordSteps;
+    let mut via_emulator = false;
+    let mut out: Option<PathBuf> = None;
+    let mut bundle: Option<String> = None;
+    let mut haps: Vec<PathBuf> = Vec::new();
+    let mut hdc: Option<PathBuf> = None;
+    let mut device_id: Option<String> = None;
+    let mut emulator_dir: Option<PathBuf> = None;
+    let mut hilog_tag: Option<String> = None;
+    let mut profile = "phone".to_string();
+    let mut timeout_ms: Option<u64> = None;
+    let mut steps = RecordSteps::Default;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].clone();
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => (flag.to_string(), Some(value)),
+            _ => (arg.clone(), None),
+        };
+        match flag.as_str() {
+            "--via-emulator" => via_emulator = true,
+            "--out" => out = Some(PathBuf::from(take_value(args, &mut i, "--out", inline)?)),
+            "--bundle" => bundle = Some(take_value(args, &mut i, "--bundle", inline)?),
+            "--hap" => haps.push(PathBuf::from(take_value(args, &mut i, "--hap", inline)?)),
+            "--hdc" => hdc = Some(PathBuf::from(take_value(args, &mut i, "--hdc", inline)?)),
+            "--device-id" => {
+                device_id = Some(take_value(args, &mut i, "--device-id", inline)?)
+            }
+            "--emulator-dir" => {
+                emulator_dir = Some(PathBuf::from(take_value(
+                    args,
+                    &mut i,
+                    "--emulator-dir",
+                    inline,
+                )?))
+            }
+            "--hilog-tag" => {
+                hilog_tag = Some(take_value(args, &mut i, "--hilog-tag", inline)?)
+            }
+            "--profile" => profile = take_value(args, &mut i, "--profile", inline)?,
+            "--timeout" => {
+                let secs = take_value(args, &mut i, "--timeout", inline)?;
+                timeout_ms = Some(parse_seconds(&secs, "--timeout")?);
+            }
+            "--steps" => {
+                let value = take_value(args, &mut i, "--steps", inline)?;
+                steps = match value.as_str() {
+                    "default" => RecordSteps::Default,
+                    "none" => RecordSteps::None,
+                    other => {
+                        return Err(Error::usage(format!(
+                            "record: --steps '{other}' is not supported yet \
+                             (only 'default' or 'none' in P7-A)"
+                        )))
+                    }
+                };
+            }
+            "--json" => {}
+            other if other.starts_with('-') => {
+                return Err(Error::usage(format!("record: unknown option '{other}'")))
+            }
+            _ => {
+                return Err(Error::usage(format!(
+                    "record: unexpected argument '{arg}' (recording is configured by flags)"
+                )))
+            }
+        }
+        i += 1;
+    }
+    if !via_emulator {
+        return Err(Error::usage(
+            "record: --via-emulator is required (recording needs a real device)",
+        ));
+    }
+    let out = out.ok_or_else(|| Error::usage("record: missing --out <new dir>"))?;
+    if haps.is_empty() {
+        return Err(Error::usage("record: at least one --hap is required"));
+    }
+    if let Some(tag) = &hilog_tag {
+        if !hapsim_run::emulator::is_hilog_tag(tag) {
+            return Err(Error::usage(format!(
+                "record: --hilog-tag '{tag}' must match [A-Za-z0-9_.-]+ \
+                 and must not start with '-'"
+            )));
+        }
+    }
+    if let Some(device) = &device_id {
+        if !hapsim_run::emulator::is_device_token(device) {
+            return Err(Error::usage(format!(
+                "record: --device-id '{device}' must match [A-Za-z0-9_.:-]+"
+            )));
+        }
+    }
+
+    let mut metas = Vec::with_capacity(haps.len());
+    let mut preflights = Vec::with_capacity(haps.len());
+    for hap in &haps {
+        let preflight =
+            hapsim_hap::preflight_with(hap, hapsim_hap::PreflightMode::EmulatorPackage)?;
+        metas.push(hapsim_run::emulator::PackageMeta {
+            hap: hap.clone(),
+            bundle: preflight.bundle_name.clone(),
+            module: preflight.module_name.clone(),
+            module_type: preflight.module_type.clone(),
+        });
+        preflights.push(preflight);
+    }
+    let roles = match hapsim_run::emulator::assign_roles(&metas) {
+        Ok(roles) => roles,
+        Err(problem) => return Err(package_problem(&metas, problem)),
+    };
+    let entry = roles
+        .iter()
+        .position(|role| *role == hapsim_run::emulator::PackageRole::Entry)
+        .expect("assign_roles returns exactly one entry");
+    let entry_bundle = metas[entry].bundle.clone();
+    let bundle = match bundle {
+        Some(value) => {
+            if value != entry_bundle {
+                return Err(Error::hap(
+                    metas[entry].hap.clone(),
+                    reason::HAP_BUNDLE_MISMATCH,
+                    format!(
+                        "record --bundle {value:?} does not match HAP app.bundleName {entry_bundle:?}"
+                    ),
+                ));
+            }
+            value
+        }
+        None => entry_bundle,
+    };
+    let ability = preflights[entry].ability.clone().ok_or_else(|| {
+        Error::usage("record: the HAP has no entry ability; P7-A has no --ability flag")
+    })?;
+    let module = preflights[entry].module_name.clone();
+    for (name, value) in [
+        ("bundle", bundle.as_str()),
+        ("module", module.as_str()),
+        ("ability", ability.as_str()),
+    ] {
+        if !hapsim_run::emulator::is_app_token(value) {
+            return Err(Error::usage(format!(
+                "record: {name} '{value}' must match [A-Za-z0-9_.]+"
+            )));
+        }
+    }
+    let emulator_dir = emulator_dir.unwrap_or_else(|| match std::env::var_os("HOME") {
+        Some(home) if !home.is_empty() => PathBuf::from(home).join("Huawei").join("Emulator"),
+        _ => PathBuf::new(),
+    });
+    let packages = metas
+        .into_iter()
+        .zip(roles)
+        .map(|(meta, role)| hapsim_run::emulator::EmulatorPackage {
+            hap: meta.hap,
+            role,
+            module: meta.module,
+        })
+        .collect();
+    let request = hapsim_run::o5record::RecordRequest {
+        packages,
+        entry,
+        bundle,
+        module,
+        ability,
+        device_id,
+        emulator_dir,
+        hdc,
+        hilog_tag: hilog_tag
+            .unwrap_or_else(|| hapsim_run::emulator::DEFAULT_HILOG_TAG.to_string()),
+        out,
+        profile,
+        timeout_ms,
+        steps,
+    };
+    let result = hapsim_run::o5record::record(&request);
+    println!("{}", json::to_string(&result.document));
+    Ok(result.exit)
+}
 
 #[derive(Debug)]
 struct ParsedRun {

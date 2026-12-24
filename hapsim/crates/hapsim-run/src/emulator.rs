@@ -343,10 +343,10 @@ impl EmulatorReport {
 }
 
 #[derive(Debug)]
-struct Failure {
-    reason: &'static str,
-    detail: String,
-    exit: u8,
+pub(crate) struct Failure {
+    pub(crate) reason: &'static str,
+    pub(crate) detail: String,
+    pub(crate) exit: u8,
 }
 
 impl Failure {
@@ -558,7 +558,7 @@ fn run_inner(request: &EmulatorRequest, report: &mut EmulatorReport) -> Result<(
 /// `--hdc`, then `$HAPSIM_HDC`, then the SDK path under `--emulator-dir`,
 /// then `hdc` on PATH.  A set-but-unusable source fails closed; it never
 /// silently falls through to the next one.
-fn resolve_hdc(explicit: Option<&Path>, emulator_dir: &Path) -> Result<PathBuf, Failure> {
+pub(crate) fn resolve_hdc(explicit: Option<&Path>, emulator_dir: &Path) -> Result<PathBuf, Failure> {
     if let Some(path) = explicit {
         return executable_path(path).ok_or_else(|| {
             Failure::config(
@@ -629,7 +629,7 @@ fn command_timeout(timeout_ms: Option<u64>) -> Duration {
     Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_HDC_TIMEOUT_MS).max(1))
 }
 
-fn settle(timeout_ms: Option<u64>) {
+pub(crate) fn settle(timeout_ms: Option<u64>) {
     let mut ms = env::var("HAPSIM_EMU_SETTLE_MS")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
@@ -657,7 +657,7 @@ fn settle(timeout_ms: Option<u64>) {
 /// already-validated bundle token; it writes a fixed guest path and echoes it
 /// back, so no evidence file is created and nothing user-controlled reaches
 /// the guest shell.
-fn wait_for_app(
+pub(crate) fn wait_for_app(
     hdc: &Path,
     device: &str,
     bundle: &str,
@@ -725,7 +725,7 @@ pub fn parse_targets(text: &str) -> Vec<String> {
     targets
 }
 
-fn select_device(hdc: &Path, wanted: Option<&str>, timeout: Duration) -> Result<String, Failure> {
+pub(crate) fn select_device(hdc: &Path, wanted: Option<&str>, timeout: Duration) -> Result<String, Failure> {
     let out = run_command(hdc, &["list".to_string(), "targets".to_string()], timeout);
     if let Some(err) = out.spawn_error {
         return Err(Failure::config(
@@ -768,7 +768,7 @@ fn select_device(hdc: &Path, wanted: Option<&str>, timeout: Duration) -> Result<
 // ---------------------------------------------------------------------------
 // install / launch
 
-enum InstallOutcome {
+pub(crate) enum InstallOutcome {
     Ok,
     /// The process could not be started at all.
     Spawn,
@@ -781,7 +781,7 @@ enum InstallOutcome {
     },
 }
 
-fn install(hdc: &Path, device: &str, hap: &Path, timeout: Duration) -> InstallOutcome {
+pub(crate) fn install(hdc: &Path, device: &str, hap: &Path, timeout: Duration) -> InstallOutcome {
     let args = vec![
         "-t".to_string(),
         device.to_string(),
@@ -904,7 +904,7 @@ fn output_summary(text: &str) -> String {
     format!("{}...", &joined[..end])
 }
 
-fn launch(
+pub(crate) fn launch(
     hdc: &Path,
     device: &str,
     bundle: &str,
@@ -1187,7 +1187,7 @@ fn hilog_command(tag: &str) -> String {
     format!("hilog -x -T {tag}")
 }
 
-fn hdc_shell(hdc: &Path, device: &str, command: &str, timeout: Duration) -> CmdOutput {
+pub(crate) fn hdc_shell(hdc: &Path, device: &str, command: &str, timeout: Duration) -> CmdOutput {
     run_command(
         hdc,
         &[
@@ -1200,7 +1200,7 @@ fn hdc_shell(hdc: &Path, device: &str, command: &str, timeout: Duration) -> CmdO
     )
 }
 
-fn hdc_recv(hdc: &Path, device: &str, guest: &str, local: &Path, timeout: Duration) -> CmdOutput {
+pub(crate) fn hdc_recv(hdc: &Path, device: &str, guest: &str, local: &Path, timeout: Duration) -> CmdOutput {
     run_command(
         hdc,
         &[
@@ -1384,17 +1384,17 @@ fn check_private_dir(path: &Path, meta: &fs::Metadata) -> Result<(), Failure> {
 // ---------------------------------------------------------------------------
 // process execution (argv only, bounded)
 
-struct CmdOutput {
-    ok: bool,
-    timed_out: bool,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-    spawn_error: Option<io::Error>,
-    code: Option<i32>,
+pub(crate) struct CmdOutput {
+    pub(crate) ok: bool,
+    pub(crate) timed_out: bool,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
+    pub(crate) spawn_error: Option<io::Error>,
+    pub(crate) code: Option<i32>,
 }
 
 impl CmdOutput {
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         let mut text = String::from_utf8_lossy(&self.stdout).into_owned();
         if !self.stderr.is_empty() {
             text.push('\n');
@@ -1403,7 +1403,7 @@ impl CmdOutput {
         text
     }
 
-    fn exit_label(&self) -> String {
+    pub(crate) fn exit_label(&self) -> String {
         match self.code {
             Some(code) => code.to_string(),
             None => "?".to_string(),
@@ -1411,7 +1411,7 @@ impl CmdOutput {
     }
 }
 
-fn run_command(program: &Path, args: &[String], timeout: Duration) -> CmdOutput {
+pub(crate) fn run_command(program: &Path, args: &[String], timeout: Duration) -> CmdOutput {
     let mut child = match Command::new(program)
         .args(args)
         .stdin(Stdio::null())

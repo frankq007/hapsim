@@ -89,6 +89,7 @@ dependencies = [
  "hapsim-dscore",
  "hapsim-hap",
  "hapsim-launch",
+ "hapsim-o5",
  "hapsim-plan",
  "hapsim-profile",
  "hapsim-run",
@@ -129,6 +130,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hapsim-o5"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "hapsim-install",
+ "hapsim-plan",
+ "hapsim-profile",
+]
+
+[[package]]
 name = "hapsim-plan"
 version = "0.1.0"
 dependencies = [
@@ -151,6 +163,7 @@ dependencies = [
  "hapsim-hap",
  "hapsim-install",
  "hapsim-launch",
+ "hapsim-o5",
  "hapsim-plan",
  "hapsim-profile",
 ]

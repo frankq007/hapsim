@@ -11,5 +11,6 @@ hapsim-dscore = { workspace = true }
 hapsim-hap = { workspace = true }
 hapsim-install = { workspace = true }
 hapsim-launch = { workspace = true }
+hapsim-o5 = { workspace = true }
 hapsim-plan = { workspace = true }
 hapsim-profile = { workspace = true }

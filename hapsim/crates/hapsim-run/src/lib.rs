@@ -36,6 +36,9 @@ const MAX_ENGINE_STDOUT: usize = 8 * 1024 * 1024;
 /// evidence.  It never launches the engine (DESIGN §19).
 pub mod emulator;
 
+/// O5 recording (P7-A): a real-device capture layered on the emulator path.
+pub mod o5record;
+
 mod sys {
     //! The few libc calls std does not wrap: `pipe` for the status channel and
     //! `dup2` (in `pre_exec`) to move its write end to fd 3.
