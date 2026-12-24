@@ -200,8 +200,9 @@ ACE Column 默认居中且内容从状态栏下方开始、系统字体 vs 8×8 
   设备、不自动起停、不自动卸载）。
 - **schema 一致**：无人值守复用同一个 `record_inner`；manifest、
   `record-info.json`、`input/events.json` 与手动 record 逐字段一致。
-  `uninstall.json` 是额外证据，写入后刷新 `SHA256SUMS` 并再做一次主机回放
-  （两次 replay report sha 相同）。
+  `uninstall.json` 是额外证据：录制后先做一次自检回放；**卸载成功路径**在
+  写入并刷新 `SHA256SUMS` 后再做第二次（两次 replay report sha 相同）。
+  清理失败路径在报告 `uninstall-failed` 前已返回，那棵树只有第一次回放。
 - **缺环境显式跳过**：无显示 / 无可读 `/dev/kvm` / 缺工具 / 缺实例 /
   缺 start.sh 时只在 stderr 打印单行
   `HAPSIM-O5-SKIPPED reason=<missing-display|missing-kvm|missing-tools|missing-instance|missing-emulator>`
@@ -210,19 +211,29 @@ ACE Column 默认居中且内容从状态栏下方开始、系统字体 vs 8×8 
   `skipReason`、`exitCode`）。两种情况都不打印 `HAPSIM-RECORD-DONE` 或任何
   OK 事件，也不创建输出目录。该 2/0 由
   `tests/integration/p7b-unattended.sh` 看守。
-- **启动失败**：`start.sh` 退出 5/6/7（已拉起后失败：boot 超时/进程早退/
-  已 boot 但 target 数不为 1）→ `emulator-start-failed`（detail 带退出码）
-  exit 2，并先尽力 `stop.sh`（start.sh 自己在 exit 5/7 前也调 stop.sh；
-  Rust 侧再停一次幂等），stop 失败只发 `HAPSIM-RECORD-WARN`；退出 2/3
-  发生在拉起前/时，不 stop；退出 4（已运行）按成功继续但**不接管停止**。
-  启动的实例在成功或失败后都停。
+- **启动失败**：spawn 成功之后一律先尽力 `stop.sh`，**唯一例外是 exit 4**
+  （已运行：按成功继续但**不接管停止**）。判据是“本次 run 可能留下实例”，
+  不是 `start.sh` 的退出码白名单：超时/信号不带退出码，`--emulator-start`
+  也允许替换脚本。`start.sh` 退出 5/6/7（已拉起后失败）、超时、信号终止，
+  以及 2/3（拉起前/时；真 `stop.sh` 无实例时 exit 0，是无害 no-op）都 →
+  `emulator-start-failed` exit 2（detail 带 `rc=N`/`timed out`/`rc=?`）；
+  stop 失败只发 `HAPSIM-RECORD-WARN` 且不改结果（start.sh 自己在 exit 5/7
+  前也调 stop.sh，Rust 侧再停一次幂等）。因此“启动的实例在成功或失败后都停”
+  在新判据下成立。模拟器是 start.sh `nohup timeout -k 10 … &` 的孙进程，
+  `stop.sh` 按 `emulator/Emulator -start <instance>` pgrep 定位，pgrep 匹配
+  不到 `O4_EMULATOR` 实际路径时回退到 start.sh 记录的 pidfile。
 - **卸载证明**：只卸载本次命令成功执行 `install` 的前缀（`install -r`
   无法区分预装副本，需干净基线，见 `P6-MULTI-MODULE.md` §6.2）。
   `bm dump -n <bundle>` 只有探测成功（`ok` 且未超时）**且**命中已登记的
   not-found 文案（`error: failed to get information…`，按原始合并输出判定，
   不按 240 字符的 `probeSummary`）才算 `absent=true`；rc≠0、信号终止、超时、
   空输出、离线/`connect-key` 文案（rc 也为 0）都算失败，`uninstall.json`
-  会记录 `probeRc`（信号终止为 `null`）/`probeVerdict`/`probeSummary`。卸载或复查失败 →
+  会记录 `probeRc`（信号终止为 `null`）/`probeVerdict`/`probeSummary`。
+  判据**故意窄于**“输出不含 bundle 名”：空输出、`{"hapModuleInfos":[]}`、
+  `[Empty]`、以及任何未登记的 error 文案都记 `unproven` 并按
+  `uninstall-failed` 失败。这是在“已卸报成失败”与“未卸报成已卸”之间故意
+  选前者；设备若真的用这些形状回“包不在”，正确做法是把该形状登记进
+  `BM_DUMP_NOT_FOUND`（随真机观测增补），而不是放宽判据。卸载或复查失败 →
   `uninstall-failed` exit 1；**录制已写出时（失败清理同样）先落盘
   `emulator/uninstall.json` 并刷新 `SHA256SUMS`**，再保留输出、报告路径
   （“录制已出、清理失败”）。若录制本身失败，既有 all-or-nothing Drop 会

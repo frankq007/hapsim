@@ -4309,19 +4309,32 @@ manifest → 自检回放 → 反序卸载本次命令成功安装的前缀 → 
   （`skipped=true`、`skipReason`、`exitCode`）。两种情况都不打印 DONE/OK，
   也不创建输出目录。`tests/integration/p7b-unattended.sh`（fake hdc、无显示）
   机器看守 display 支的 2,0 与 stderr/stdout 形状；probe 链五支 reason token
-  与判定顺序由 `probe_environment` 的可注入路径参数化单测覆盖（不新增产品开关；
+  与判定顺序由 `probe_environment` 的可注入路径参数化单测覆盖（不新增产品开关）。
   `missing-tools`/`missing-emulator` 另各有一处同值出口在 `unattended_inner`
-  （hdc 解析失败 / start 脚本路径无法解析；stop 由 start 派生，无第二个出口）；
-  start 路径那处有注入参数单测，hdc 解析那处见 §19 行注（仅 probe 链有单测）。
-  `record_skipped` 是五支共用的唯一出口，退出码维度由该集成用例统一看守。
+  （hdc 解析失败 / start 脚本路径无法解析；stop 由 start 派生，无第二个出口），
+  两处都有**映射层**单测（断言返回的 `Skipped` 值，不是裸 helper 值）：
+  `choose_unattended_hdc` → `unattended_hdc_end` 在全不可用时返回
+  `Skipped(missing-tools)`，而 `--hdc`/`HAPSIM_HDC` 设了却不可用时返回
+  `Error(hdc-missing)` exit 2（`HAPSIM_ALLOW_EMU_SKIP` 不放行 config 错误）；
+  `emulator_scripts_end` 在无显式 `--emulator-start` 且无 checkout root 时返回
+  `Skipped(missing-emulator)`。`record_skipped` 是五支共用的唯一出口，退出码
+  维度由该集成用例统一看守。
 - **启动/停止**：`--emulator-start FILE` 覆盖 `tools/emulator/start.sh`；
   沿用 `O4_*` 环境（hdc 解析也回退 `O4_HDC`/`$O4_CLT_ROOT`），启动上限用
   `--boot-timeout`/`HAPSIM_EMU_READY_MS`，停止用同目录 `stop.sh`。`start.sh`
-  退出 5/6/7（已拉起后失败：boot 超时/进程早退/已 boot 但 target 数不为 1）
-  → `emulator-start-failed` exit 2（detail 带退出码），先尽力 stop
-  （`start.sh` 自己在 exit 5/7 前也调 `stop.sh`；Rust 侧再停一次幂等），
-  stop 失败只发 `HAPSIM-RECORD-WARN`；退出 2/3 发生在拉起前/时，不 stop；
-  退出 4（已运行）视为成功但不接管停止。启动前已存在的实例不动。
+  **spawn 成功之后一律 best-effort stop，唯一例外是 exit 4**（已确认是别人的
+  实例：按成功继续，但不接管停止）。判据是“本次 run 可能在设备上留下东西”，
+  不是 `start.sh` 的退出码白名单——超时/信号根本不带退出码，且
+  `--emulator-start` 允许替换成任意脚本。退出 5/6/7（已拉起后失败：boot
+  超时/进程早退/已 boot 但 target 数不为 1）、超时、信号终止，以及 2/3
+  （发生在拉起前/时；真 `stop.sh` 无实例时 exit 0，是无害 no-op）都 →
+  `emulator-start-failed` exit 2（detail 带 `rc=N`、`timed out` 或 `rc=?`），
+  并先尽力 stop（`start.sh` 自己在 exit 5/7 前也调 `stop.sh`；Rust 侧再停一次
+  幂等）。stop 失败只发 `HAPSIM-RECORD-WARN`，不改结果。停止链路：模拟器是
+  `start.sh` 里 `nohup timeout -k 10 … &` 的孙进程、不是 recorder 的直接子进程，
+  `stop.sh` 按 `emulator/Emulator -start <instance>` pgrep 定位它；pgrep 匹配不到
+  `O4_EMULATOR` 的实际路径时回退到 start.sh 写下的 pidfile。启动前已存在的
+  实例不动。
 - **卸载与证明**：只卸载本次命令成功执行 `install` 的前缀，按反序逐包
   `bm uninstall -n <bundle> -m <module>`。`hdc install -r` 无法区分本次新装
   与设备上原有的同 bundle 安装，因此**要求干净基线**（见
@@ -4345,8 +4358,10 @@ manifest → 自检回放 → 反序卸载本次命令成功安装的前缀 → 
   SIGKILL/断电不做崩溃级保证。
 - **schema 一致**：无人值守复用同一个 `record_inner`，manifest、
   `record-info.json`、`input/events.json` 与手动 record 逐字段一致；
-  `uninstall.json` 只是额外证据。录制后与刷新 `SHA256SUMS` 后各跑一次主机
-  回放，证明无人值守产物仍可 replay。
+  `uninstall.json` 只是额外证据。录制后跑一次主机回放自检；卸载成功路径在
+  `uninstall.json` 落盘并刷新 `SHA256SUMS` 后再跑第二次（两次 `report_sha256`
+  相同）。清理失败的路径在报告 `uninstall-failed` 前已返回，因此那棵树只有
+  第一次自检回放。
 
 **步骤脚本（`--steps-file` 与非 complex app 的 `o5-steps.txt`）**
 
@@ -4411,6 +4426,8 @@ HAPSIM-RECORD-INPUT seq=2 kind=click id=p6_home_tap x=628 y=885 duration_ms=0
 HAPSIM-RECORD-INPUT seq=3 kind=key id=Back duration_ms=0
 HAPSIM-RECORD-INPUT seq=4 kind=swipe id=p6_settings_rows x=628 y=2328 x2=628 y2=854 velocity=20000
 HAPSIM-RECORD-LOG seq=1 lines=42 truncated=0
+HAPSIM-O5-UNINSTALL ok|failed packages=<n> absent=<true|false>
+HAPSIM-O5-EMULATOR-STOP ok detail=<stopped|not-running>
 HAPSIM-RECORD-DONE steps=2 frames=2 out= manifest_sha256=<hex>
 HAPSIM-RECORD-FAIL reason=<token> detail=<sanitized>
 HAPSIM-REPLAY-START bundle= manifest= manifest_sha256=<hex>
@@ -4447,8 +4464,8 @@ UITree 的 bounds 现算（跨趟可能差 1 px，例如同一 swipe 在
 | record | `record-steps-invalid` | 2 | **P7-B ③**：步骤脚本坏行/坏 token/超限、realpath 越出 `tools/apps/`、或动作坐标越出当步屏幕 |
 | record | `record-timeout` | 1 | **P7-B ③**：无人值守整轮 `--max-runtime` 用尽 |
 | record | `uninstall-failed` | 1 | **P7-B ③**：反序卸载或 `bm dump -n` 复查失败（录制已写出时保留并报告路径） |
-| record | `emulator-start-failed` | 2 | **P7-B ③**：`start.sh` 非 0 退出（4=已运行按成功处理但不接管停止） |
-| record | `missing-display` / `missing-kvm` / `missing-tools` / `missing-instance` / `missing-emulator` | 2,0 | **P7-B ③**：`HAPSIM-O5-SKIPPED reason=...` 的五个值（stderr 单行；stdout 仍输出 `skipped=true` 的 `hapsim-o5-record` JSON）；默认 exit 2，仅 `HAPSIM_ALLOW_EMU_SKIP=1` 时 exit 0。probe 链五支由注入路径参数化单测覆盖；`missing-tools`/`missing-emulator` 另有 `unattended_inner` 的注入参数单测（hdc 解析失败 / start 脚本路径无法解析；stop 派生自 start）；2,0 由 `tests/integration/p7b-unattended.sh` 看守 |
+| record | `emulator-start-failed` | 2 | **P7-B ③**：`start.sh` spawn 成功后非 0 退出、超时或被信号终止（4=已运行按成功处理但不接管停止；其余先 best-effort stop） |
+| record | `missing-display` / `missing-kvm` / `missing-tools` / `missing-instance` / `missing-emulator` | 2,0 | **P7-B ③**：`HAPSIM-O5-SKIPPED reason=...` 的五个值（stderr 单行；stdout 仍输出 `skipped=true` 的 `hapsim-o5-record` JSON）；默认 exit 2，仅 `HAPSIM_ALLOW_EMU_SKIP=1` 时 exit 0。probe 链五支由注入路径参数化单测覆盖；`missing-tools`/`missing-emulator` 的另外两个产地（hdc 解析失败 / start 脚本路径无法解析；stop 派生自 start）由 `unattended_inner` 实际调用的映射函数单测覆盖（断言返回的 `Skipped` 值）；`--hdc` 或 `HAPSIM_HDC` 设了却不可用是 `hdc-missing` exit 2，不是 skip，也不受 `HAPSIM_ALLOW_EMU_SKIP` 影响；2,0 由 `tests/integration/p7b-unattended.sh` 看守 |
 | replay | `manifest-missing` / `manifest-invalid` | 2 | 缺失 / JSON、schema 或上限失败 |
 | replay | `bundle-mismatch` | 2 | `--bundle` 与 manifest 不符 |
 | replay | `asset-missing` / `asset-extra` | 2 | 缺失 / 多出未被引用资产 |

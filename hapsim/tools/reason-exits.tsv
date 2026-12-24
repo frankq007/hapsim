@@ -86,9 +86,9 @@ uninstall-failed	o5-record	1	DESIGN 19 P7-B 3: unattended uninstall or bm dump a
 emulator-start-failed	o5-record	2	DESIGN 19 P7-B 3: start.sh exited non-zero (4 already-running excluded)
 missing-display	o5-record-skip	2,0	DESIGN 19 P7-B 3: HAPSIM-O5-SKIPPED value; 2 default, 0 with HAPSIM_ALLOW_EMU_SKIP=1
 missing-kvm	o5-record-skip	2,0	DESIGN 19 P7-B 3: HAPSIM-O5-SKIPPED value; 2 default, 0 with HAPSIM_ALLOW_EMU_SKIP=1
-missing-tools	o5-record-skip	2,0	DESIGN 19 P7-B 3: HAPSIM-O5-SKIPPED value; 2 default, 0 with HAPSIM_ALLOW_EMU_SKIP=1. Value from the probe chain (emulator/hdc not executable) and from unattended_inner when hdc resolution fails without an explicit --hdc; the unit test covers the probe chain
+missing-tools	o5-record-skip	2,0	DESIGN 19 P7-B 3: HAPSIM-O5-SKIPPED value; 2 default, 0 with HAPSIM_ALLOW_EMU_SKIP=1. Value from the probe chain (emulator/hdc not executable) and from unattended_inner when no hdc source exists without an explicit --hdc; both producers are unit-tested (the probe chain by injected paths, the second at the mapping layer). A set-but-unusable --hdc/HAPSIM_HDC is hdc-missing exit 2, never this skip
 missing-instance	o5-record-skip	2,0	DESIGN 19 P7-B 3: HAPSIM-O5-SKIPPED value; 2 default, 0 with HAPSIM_ALLOW_EMU_SKIP=1
-missing-emulator	o5-record-skip	2,0	DESIGN 19 P7-B 3: HAPSIM-O5-SKIPPED value; 2 default, 0 with HAPSIM_ALLOW_EMU_SKIP=1. Value from the probe chain (start/stop not executable) and from unattended_inner when no start script can be resolved (no --emulator-start and no checkout root; stop derives from start, no second exit); the unit test covers both producers
+missing-emulator	o5-record-skip	2,0	DESIGN 19 P7-B 3: HAPSIM-O5-SKIPPED value; 2 default, 0 with HAPSIM_ALLOW_EMU_SKIP=1. Value from the probe chain (start/stop not executable) and from unattended_inner when no start script can be resolved (no --emulator-start and no checkout root; stop derives from start, no second exit); both producers are unit-tested, the second at the mapping layer (emulator_scripts_end -> Skipped)
 manifest-missing	o5-replay	2	DESIGN 19 P7-A: manifest or fixture dir unreadable
 manifest-invalid	o5-replay	2	DESIGN 19 P7-A: manifest JSON/schema/limits invalid
 bundle-mismatch	o5-replay	2	DESIGN 19 P7-A: --bundle does not match the manifest

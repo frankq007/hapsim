@@ -20,7 +20,13 @@
 #   * HAPSIM_ALLOW_EMU_SKIP=1: same stderr line, rc=0, exitCode=0, still no
 #     output directory.
 #
-# It is wired into run-all.sh as a hard gate.
+# It is wired into run-all.sh as a hard gate.  The gate needs the tree it runs
+# from to resolve a checkout root (an ancestor with Cargo.toml and
+# config/profiles); a shallow snapshot or an installed tree has no such
+# anchor, so `dev_repo_root` is None and the run reds as
+# `HAPSIM-O5-SKIPPED reason=missing-emulator` (the missing-display branch is
+# never reached).  That is an environment difference, not a product
+# regression.
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -111,10 +117,9 @@ run_case() {
         sed -n '1,20p' "$stderr" >&2
         fail "$label: unexpected skip line"
     }
-    # A skip is not a pass: no DONE/OK and no cleanup event.
-    if grep -Eq 'HAPSIM-RECORD-DONE|HAPSIM-RECORD-OK|HAPSIM-O5-UNINSTALL|HAPSIM-O5-EMULATOR-STOP' "$stderr"; then
-        fail "$label: a skip must not print DONE/OK/cleanup events"
-    fi
+    # A skip is not a pass: no DONE/OK and no cleanup event.  The byte-for-byte
+    # equality above already forbids every other line, so this is not a second
+    # independent check; no grep is needed to make the property hold.
     [ ! -e "$out" ] || fail "$label: a skip must not create the output directory"
     # stdout still carries the record document, with the skip fields (L1).
     grep -q '"kind": "hapsim-o5-record"' "$stdout" || fail "$label: stdout is not a record document"

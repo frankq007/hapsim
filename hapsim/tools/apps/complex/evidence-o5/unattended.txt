@@ -26,7 +26,7 @@ Event sample (stderr):
   HAPSIM-RECORD-STEP seq=1 id=01-home-initial frame=1 w=418 h=920 sha256=926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c ui_sha256=4ab707af7a55ac9eee66eeec59794bbc30dc9f8167afbd670bef64ceac2845ea
   HAPSIM-RECORD-INPUT seq=1 kind=click id=p6_item_0 x=628 y=1388 duration_ms=0
   HAPSIM-O5-UNINSTALL ok packages=1 absent=true
-  HAPSIM-O5-EMULATOR-STOP ok
+  HAPSIM-O5-EMULATOR-STOP ok detail=stopped
   HAPSIM-RECORD-DONE steps=6 frames=6 out=WORK/run1 manifest_sha256=b4d569abc1d84abaec85373732a16b5231939da29601fc5968a05b2ce98ec5e7
 
 Uninstall proof (emulator/uninstall.json, also listed in SHA256SUMS):
@@ -73,7 +73,7 @@ sha256=631eefaf8125e3eba85fe00843d9aac9040592218fa593cc041f74932591f31a.
 Packages were uninstalled in reverse install order (entry, then library) and
 the bundle was absent afterwards:
   HAPSIM-O5-UNINSTALL ok packages=2 absent=true
-  HAPSIM-O5-EMULATOR-STOP ok
+  HAPSIM-O5-EMULATOR-STOP ok detail=stopped
   HAPSIM-RECORD-DONE steps=1 frames=1 out=WORK/multi2 manifest_sha256=6bd1a3387193b8127394a84acd390dcc45d9828ffb6dfe5ff5b31436e03e07a5
 
 3. Whole-run timeout
@@ -81,7 +81,7 @@ the bundle was absent afterwards:
 With --max-runtime 0 the recorder stops at the first boundary after start,
 removes the partial output directory, stops the emulator, and reports the typed
 reason (never 124/3):
-  HAPSIM-O5-EMULATOR-STOP ok
+  HAPSIM-O5-EMULATOR-STOP ok detail=stopped
   HAPSIM-RECORD-FAIL reason=record-timeout detail=whole_run_exceeded_--max-runtime_0_ms
   exit=1, WORK/timeout1 does not exist
 
