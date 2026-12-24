@@ -24,6 +24,11 @@ Examples:
         --closure /system/lib64/libarkruntime.so \\
         --include /system/bin/hilog
 
+`extract` fails closed when it selects zero entries: exit 2 with
+`reason=extract-empty`.  A deployment directory holding only qcow2
+overlays has no raw `system.img`, so it used to look like a successful
+0-entry extraction.
+
 The script never executes anything from the image.  Files are copied
 byte-for-byte; symlinks inside the image are recreated as symlinks.
 """
@@ -549,6 +554,17 @@ def cmd_extract(args: argparse.Namespace) -> int:
             for p, x in index.entries.items():
                 if p == e.path or p.startswith(e.path + "/"):
                     wanted[p] = x
+    # A zero-entry extraction is a failure, not a silent no-op: the caller
+    # asked for a sysroot and got an empty directory.  This is the normal
+    # shape of pointing --images at a deploy dir with only qcow2 overlays.
+    if not wanted:
+        print(
+            "error: extracted 0 entries (reason=extract-empty): "
+            "--closure/--include selected nothing; --images must contain "
+            "raw system.img (a qcow2-only deploy dir has none)",
+            file=sys.stderr,
+        )
+        return 2
     out = Path(args.out).expanduser()
     extract(index, out, wanted)
     print(f"extracted {len(wanted)} entries -> {out}")

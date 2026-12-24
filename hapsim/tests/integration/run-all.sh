@@ -416,6 +416,12 @@ if [ "$total" -ne "$doc_total" ] || [ "$unit" -ne "$doc_unit" ] || [ "$cli" -ne 
 fi
 echo "== test counts: $total = $unit unit + $cli CLI contract (matches README)"
 
+# Tool hard gate: extract_sysroot.py must not report a zero-entry extraction as
+# success.  Uses synthetic ext2 images only (mke2fs/debugfs, no emulator and no
+# image package); a qcow2-only deploy dir is the documented 0-entry input.
+echo "== extract_sysroot.py empty-extract gate"
+"$root/tests/integration/p6i-extract.sh" | tail -1
+
 echo "== engine selftest"
 "$root/native/engine/selftest.sh" | tail -1
 

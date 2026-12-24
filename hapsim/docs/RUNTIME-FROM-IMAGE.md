@@ -127,7 +127,12 @@ python3 -I tools/image/extract_sysroot.py manifest \
 ```
 
 结果：**54 个条目 / 23 MB**（含 loader、libc++、ArkVM 及其依赖）。
-工具会保留镜像内相对符号链接，并自动把 `deployed/` 目录解析到 SDK 的
+`extract` 解出 **0 项**时以 **exit 2** 失败，stderr 打印
+`reason=extract-empty`（典型输入是 `--images` 只有 qcow2 overlay、没有
+raw `system.img`；修前会以 0 退出并打印 `extracted 0 entries`，是假成功）。
+解出 1 项及以上仍 exit 0；`--include` 路径不存在仍是 exit 1
+（`error: not found: ...`）。工具会保留镜像内相对符号链接，并自动把
+`deployed/` 目录解析到 SDK 的
 base image。`vendor.img` / `sys_prod.img` 从各自内部根 `/` 遍历后加上
 `/vendor`、`/sys_prod` 前缀；`system.img` 中的同名空挂载点会被跳过。
 （修复前索引只问 debugfs 要 vendor.img 里的 `/vendor`，静默得到 0 个
