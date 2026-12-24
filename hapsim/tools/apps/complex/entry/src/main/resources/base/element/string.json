@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "P6-1B complex entry module"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "P6-1B complex validation ability"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Hapsim P6 Complex"
+    },
+    {
+      "name": "p6_locale_greeting",
+      "value": "Hapsim base locale"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+# canonical UITree per step (id|type|text; bounds/clock excluded)
+# steps: 01-home-initial 02-home-tap 03-detail 04-home-return 05-settings 06-settings-toggle 07-settings-scrolled
+OK   01-home-initial identical
+OK   02-home-tap identical
+OK   03-detail identical
+OK   04-home-return identical
+OK   05-settings identical
+OK   06-settings-toggle identical
+OK   07-settings-scrolled identical

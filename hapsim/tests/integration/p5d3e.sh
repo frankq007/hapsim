@@ -120,11 +120,17 @@ case "$1" in
                     uitest*)
                         [ "$mode" = uitree-rc ] && exit 1
                         echo "DumpLayout saved to /data/local/tmp/x.json"
-                        # The readiness probe echoes the dump; the app is
-                        # "ready" only when its bundle appears in it.
-                        [ "$mode" = ready-missing ] && exit 0
-                        bundle=$(printf '%s\n' "$shell_cmd" | sed -n 's/.* -b \([A-Za-z0-9_.]*\).*/\1/p')
-                        printf '{"bundleName":"%s"}\n' "$bundle"
+                        # The readiness probe echoes the dump. A real window
+                        # tree has a typed root; `ready-missing` models a
+                        # hollow dump (no matching window) and must not count
+                        # as ready. The tree deliberately omits the bundle
+                        # string: readiness must not depend on app content
+                        # (mutation lock for the old bundle-substring probe).
+                        if [ "$mode" = ready-missing ]; then
+                            printf '{"attributes":{"type":""},"children":[]}\n'
+                        else
+                            printf '{"attributes":{"type":"root"},"children":[{"attributes":{"type":"Text"},"children":[]}]}\n'
+                        fi
                         exit 0
                         ;;
                     hilog*)

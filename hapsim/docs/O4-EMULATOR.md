@@ -292,8 +292,10 @@ HAP 预检（既有 hapsim_hap::preflight，hap-* 错误契约不变）
   → hdc -t <id> shell "aa force-stop <bundle>"              （best-effort 冷启动）
   → hdc -t <id> shell "aa start -a <ability> -b <bundle>"   [LAUNCH]
   → 固定 settle（默认 3 s，HAPSIM_EMU_SETTLE_MS 可调，受 --timeout 约束）
-  → 就绪等待：轮询 uitest dumpLayout，直到输出含 DumpLayout saved to 与
-    bundle（默认上限 15 s，HAPSIM_EMU_READY_MS 可调；超时 collect-failed）
+  → 就绪等待：轮询 uitest dumpLayout，直到输出含 DumpLayout saved to 且
+    dump 描述一个真实窗口（至少一个 attributes.type 非空的节点；不再要求
+    应用内容里出现 bundle 字样）（默认上限 15 s，HAPSIM_EMU_READY_MS 可调；
+    超时 collect-failed）
   → snapshot_display + file recv          （screenshot.png）
   → uitest dumpLayout + file recv         （uitree.json，JSON 必须可解析）
   → hilog -x -T HAPSIM_O4                 （hilog.txt，允许为空）
@@ -391,7 +393,13 @@ best-effort `aa force-stop`：`install -r` 可能仍在拆除旧进程，紧接�
   `hilog -T`、`aa start`）；不是 Android adb。
 - 启动后有一个固定 settle 加一个有界 UITree 就绪轮询（默认 3 s + 15 s，
   `HAPSIM_EMU_SETTLE_MS`/`HAPSIM_EMU_READY_MS` 可调）；设备很慢时可以
-  调大，超时按 `collect-failed` 失败。
+  调大，超时按 `collect-failed` 失败。就绪判据是“dump 含至少一个带 type
+  的节点（窗口存在）”，**不看**应用是否在自己的文本里显示 bundle 名——
+  正常应用不会显示（O4 demo 显示了，掩盖了旧判据的误拒）；P6-1B 修复。
+- `hilog.txt` 固定用 `hilog -x -T HAPSIM_O4` 采集（O4 demo 的 tag）。非 O4
+  应用不会产生该 tag，文件为空但合法（`hilogLines=0`）。需要应用自有
+  hilog 时由上层脚本另行抓取（例：`tools/apps/complex/e2e.sh` 抓
+  `HAPSIM_P6`）。这是已知限制，未改产品契约。
 - 不点击、不做像素/文本断言（真实脚本只断言 UITree 含应用标题与 bundle、
   hilog 非空）。截图 SHA 两次运行可能不同（状态栏时钟），这是预期；两次
   运行的可复现性只锁“结构/权限/字段/UITree 文本”。
@@ -427,7 +435,7 @@ best-effort `aa force-stop`：`install -r` 可能仍在拆除旧进程，紧接�
 | 状态栏时钟使整图像素不稳定 | 本文 §6.2；排除 `y < 400` |
 | 只有软件光栅，不是硬件加速；boot 约 60 s | `environment/boot-success.txt` |
 | 只验证 x86_64 phone7；Windows/macOS DevEco 的原生 GPU 路径**未在本机验证** | 控制组，不作结论 |
-| 安装后立刻 `aa start` 偶尔 UI 未就绪（第二次运行可能截到 launcher） | 产品路径启动前 best-effort `aa force-stop`，并轮询 UITree 直到 bundle 出现（默认 15 s）；`p5d3e.sh` 有 `ready-missing` 失败用例 |
+| 安装后立刻 `aa start` 偶尔 UI 未就绪（第二次运行可能截到 launcher） | 产品路径启动前 best-effort `aa force-stop`，并轮询 UITree 直到窗口就绪（dump 含带 type 的节点，默认 15 s）；`p5d3e.sh` 有 `ready-missing` 失败用例 |
 
 ## 10. 重建与复核
 

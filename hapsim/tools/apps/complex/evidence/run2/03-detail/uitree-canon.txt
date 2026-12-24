@@ -1,0 +1,6 @@
+node_count=5
+p6_detail_title|Text|P6 DETAIL
+p6_detail_item|Text|P6-DETAIL-ITEM: alpha
+p6_detail_field|Text|P6-DETAIL-FIELD: region=east
+p6_detail_field2|Text|P6-DETAIL-FIELD: status=ready
+p6_detail_back|Button|BACK

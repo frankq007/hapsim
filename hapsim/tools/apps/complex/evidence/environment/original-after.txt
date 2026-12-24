@@ -1,0 +1,9 @@
+239f3c87a08e4481a979c8b475662fc9e460d0fcfbd37f904ff4408f1fa562b5  /home/frankq/.Huawei/Emulator/deployed/phone7/config.ini
+a77b2ce2355cb0837d94d34560172932e0052a61d6e4debfbd9235c77fe418a6  /home/frankq/.Huawei/Emulator/deployed/phone7/hardware-qemu.ini
+e2f869404b7cb39f0800b222155a9d6e7e0fb6723f85a75dc3ee2168335cdaa8  /home/frankq/.Huawei/Emulator/deployed/phone7/huawei-settings.cfg
+1797686238 196616 /home/frankq/.Huawei/Emulator/deployed/phone7/cache.img.qcow2
+1797686292 1507328 /home/frankq/.Huawei/Emulator/deployed/phone7/sys_prod.img.qcow2
+1797686238 196664 /home/frankq/.Huawei/Emulator/deployed/phone7/system.img.qcow2
+1797729112 937820160 /home/frankq/.Huawei/Emulator/deployed/phone7/userdata.img.qcow2
+1797729113 196704 /home/frankq/.Huawei/Emulator/deployed/phone7/userdata.tmp.img.qcow2
+1797686238 196616 /home/frankq/.Huawei/Emulator/deployed/phone7/vendor.img.qcow2

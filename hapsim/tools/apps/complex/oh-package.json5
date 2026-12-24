@@ -1,0 +1,6 @@
+{
+  "modelVersion": "26.0.0",
+  "description": "P6-1B complex validation app: a multi-page ArkTS HAP (router navigation, List/ForEach, media, i18n, async state).",
+  "dependencies": {},
+  "devDependencies": {}
+}

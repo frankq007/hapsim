@@ -1,0 +1,15 @@
+node_count=14
+p6_home_title|Text|P6 COMPLEX HOME
+p6_home_locale_label|Text|P6-LOCALE:
+p6_home_locale|Text|Hapsim English (en_US)
+p6_home_async|Text|P6-ASYNC: done
+p6_home_image|Image|
+p6_home_count|Text|P6-COUNT: 0
+p6_home_tap|Button|TAP (0)
+p6_home_list|List|
+p6_item_0|Button|OPEN alpha
+p6_item_1|Button|OPEN bravo
+p6_item_2|Button|OPEN charlie
+p6_item_3|Button|OPEN delta
+p6_item_4|Button|OPEN echo
+p6_home_settings|Button|SETTINGS

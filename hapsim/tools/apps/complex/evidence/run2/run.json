@@ -1,0 +1,28 @@
+{
+  "ability": "EntryAbility",
+  "appStarted": true,
+  "bundle": "com.hapsim.p6complex",
+  "device": "127.0.0.1:5555",
+  "evidence": {
+    "hilog": {
+      "path": "/tmp/hapsim-p6-e2e.nMK3JC/data-run2/run/p6/evidence/hilog.txt",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "screenshot": {
+      "path": "/tmp/hapsim-p6-e2e.nMK3JC/data-run2/run/p6/evidence/screenshot.png",
+      "sha256": "ea49539625dbad52291d304426d36e30ade4c98e94dd4b64d465eeb1da64d732"
+    },
+    "uitree": {
+      "path": "/tmp/hapsim-p6-e2e.nMK3JC/data-run2/run/p6/evidence/uitree.json",
+      "sha256": "84fc260207379ea568c6f6c746486b140841deda81635139d2f24650e517510c"
+    }
+  },
+  "evidenceDir": "/tmp/hapsim-p6-e2e.nMK3JC/data-run2/run/p6/evidence",
+  "exitCode": 0,
+  "hap": "/home/frankq/myapksim/hapsim/tools/apps/complex/dist/entry-default-signed.hap",
+  "hapSha256": "65a8b31def5e1296128f453a6f3494ab0074d28fcdbbd0cbb8f21e7e37b9bc6c",
+  "hilogLines": 0,
+  "module": "entry",
+  "schemaVersion": 1,
+  "viaEmulator": true
+}

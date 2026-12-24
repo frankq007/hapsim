@@ -424,7 +424,10 @@ fn wait_for_app(
             break Err(Failure::config(HDC_MISSING, "cannot execute hdc"));
         }
         let text = out.text();
-        if !out.timed_out && out.ok && text.contains("DumpLayout saved to") && text.contains(bundle)
+        if !out.timed_out
+            && out.ok
+            && text.contains("DumpLayout saved to")
+            && ready_dump_is_populated(&text)
         {
             break Ok(());
         }
@@ -588,6 +591,43 @@ fn start_command(ability: &str, bundle: &str) -> String {
 
 fn ready_command(bundle: &str) -> String {
     format!("uitest dumpLayout -p {GUEST_READY} -b {bundle} -m false; cat {GUEST_READY}")
+}
+
+/// Decide whether a readiness probe's output describes a real app window.
+///
+/// The probe prints `DumpLayout saved to:...` and then the JSON file.  A
+/// window that exists always contains at least one typed node (`root`, then
+/// `Column`/`Text`/...); when no window matches `-b <bundle>` the dump is a
+/// single hollow root whose `attributes.type` is empty.  We deliberately do
+/// **not** look for the bundle string in the tree: a normal app does not
+/// display its own bundle name (the O4 demo did, which hid this gap), so
+/// matching on app content would refuse to launch every realistic app.
+fn ready_dump_is_populated(text: &str) -> bool {
+    let Some(saved) = text.find("DumpLayout saved to") else {
+        return false;
+    };
+    let Some(brace) = text[saved..].find('{').map(|i| i + saved) else {
+        return false;
+    };
+    match json::parse(&text[brace..]) {
+        Ok(tree) => tree_has_typed_node(&tree),
+        Err(_) => false,
+    }
+}
+
+fn tree_has_typed_node(node: &Json) -> bool {
+    let typed = node
+        .get("attributes")
+        .and_then(|attributes| attributes.get("type"))
+        .and_then(Json::as_str)
+        .is_some_and(|kind| !kind.is_empty());
+    if typed {
+        return true;
+    }
+    if let Some(Json::Arr(children)) = node.get("children") {
+        return children.iter().any(tree_has_typed_node);
+    }
+    false
 }
 
 // ---------------------------------------------------------------------------
@@ -1282,6 +1322,30 @@ mod tests {
             Some(HDC_MISSING)
         );
         assert_eq!(document.get("appStarted").unwrap().as_bool(), Some(false));
+    }
+
+    #[test]
+    fn readiness_needs_a_real_window_not_the_bundle_string() {
+        // A real app window: the root and its children carry a type, and the
+        // tree does not mention the bundle anywhere.
+        let populated = "DumpLayout saved to:/data/local/tmp/x.json\n\
+            {\"attributes\":{\"type\":\"root\",\"bounds\":\"[0,0][1256,2760]\"},\
+             \"children\":[{\"attributes\":{\"type\":\"Text\",\"text\":\"hi\"},\"children\":[]}]}";
+        assert!(ready_dump_is_populated(populated));
+        // No matching window: a single hollow root with an empty type.
+        let hollow = "DumpLayout saved to:/data/local/tmp/x.json\n\
+            {\"attributes\":{\"type\":\"\",\"bounds\":\"[0,0][0,0]\"},\"children\":[]}";
+        assert!(!ready_dump_is_populated(hollow));
+        // The old content-based probe (a bundle name in the JSON) must not be
+        // enough: this is exactly what broke realistic apps.
+        let bundle_only = "DumpLayout saved to:/data/local/tmp/x.json\n\
+            {\"bundleName\":\"com.example.app\"}";
+        assert!(!ready_dump_is_populated(bundle_only));
+        // No saved marker, or malformed JSON, is never ready.
+        assert!(!ready_dump_is_populated("{\"attributes\":{\"type\":\"root\"}}"));
+        assert!(!ready_dump_is_populated(
+            "DumpLayout saved to:/x.json\n{not json"
+        ));
     }
 
     #[test]

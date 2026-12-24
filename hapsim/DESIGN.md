@@ -3768,10 +3768,13 @@ engine 字段。
 留下空窗口），再 `aa start`。`aa start` rc≠0 立即 `launch-failed`；rc=0
 但缺 `start ability successfully` 是 aa 异步 stop/start 的竞态，最多
 重试 3 次（间隔 0.5 s）。随后等待目标应用真正拥有窗口：用固定 guest
-路径轮询 `uitest dumpLayout -b <bundle>`，输出同时含 `DumpLayout saved to`
-与 bundle 才继续采证；上限 15 秒（`HAPSIM_EMU_READY_MS` 可覆盖，供 fake
-hdc 门禁压到 0），超时以 `collect-failed` 失败且不创建任何证据文件。因此
-证据（截图与 UITree）一定对应目标应用，而不是启动瞬间的 launcher。
+路径轮询 `uitest dumpLayout -b <bundle>`，输出含 `DumpLayout saved to`
+且 dump 描述一个真实窗口（至少一个 `attributes.type` 非空的节点）才继续
+采证；判据不依赖应用内容里是否出现 bundle 字样（正常应用不显示自己的
+bundle，O4 demo 显示了，旧判据会误拒这类应用）。上限 15 秒
+（`HAPSIM_EMU_READY_MS` 可覆盖，供 fake hdc 门禁压到 0），超时以
+`collect-failed` 失败且不创建任何证据文件。因此证据（截图与 UITree）一定
+对应目标应用，而不是启动瞬间的 launcher。
 
 **安全不变量（代码强制，不是约定）**：
 

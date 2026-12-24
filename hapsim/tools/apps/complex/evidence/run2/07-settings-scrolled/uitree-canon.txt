@@ -1,0 +1,20 @@
+node_count=19
+p6_settings_title|Text|P6 SETTINGS
+p6_settings_toggle_label|Text|P6-SETTINGS-TOGGLE:
+p6_settings_toggle|Toggle|
+p6_settings_state|Text|P6-SETTINGS-STATE: on
+p6_settings_locale|Text|Hapsim English (en_US)
+p6_settings_rows|List|
+p6_settings_row_13|Text|P6-SETTING-ROW-13
+p6_settings_row_14|Text|P6-SETTING-ROW-14
+p6_settings_row_15|Text|P6-SETTING-ROW-15
+p6_settings_row_16|Text|P6-SETTING-ROW-16
+p6_settings_row_17|Text|P6-SETTING-ROW-17
+p6_settings_row_18|Text|P6-SETTING-ROW-18
+p6_settings_row_19|Text|P6-SETTING-ROW-19
+p6_settings_row_20|Text|P6-SETTING-ROW-20
+p6_settings_row_21|Text|P6-SETTING-ROW-21
+p6_settings_row_22|Text|P6-SETTING-ROW-22
+p6_settings_row_23|Text|P6-SETTING-ROW-23
+p6_settings_tail|Text|P6-SETTINGS-TAIL
+p6_settings_back|Button|BACK

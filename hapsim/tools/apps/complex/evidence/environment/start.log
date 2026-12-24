@@ -1,0 +1,9 @@
+starting: /opt/command-line-tools/bin/Emulator -start phone7 -instancePath /tmp/o4/deployed -imageRoot /home/frankq/Library/Huawei/Sdk
+logs: /tmp/o4/deployed/phone7/Log
+boot completed in 27s
+o4: hdc has no connected target (raw: [Empty] )
+o4: hdc has no connected target (raw: [Empty] )
+hdc_target=127.0.0.1:5555
+boot_seconds=27
+gpu_mode=llvmpipe
+gpu_evidence=2026-12-24 11:39:12.921133866631173696 I [express_gpu_render.c(static_value_prepare:685)] gl renderer:llvmpipe (LLVM 15.0.7, 256 bits)

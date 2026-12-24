@@ -1,0 +1,4 @@
+HAPSIM-EMU-START hap=/home/frankq/myapksim/hapsim/tools/apps/complex/dist/entry-defau... device=127.0.0.1:5555
+HAPSIM-EMU-INSTALL ok device=127.0.0.1:5555
+HAPSIM-EMU-LAUNCH ok device=127.0.0.1:5555 bundle=com.hapsim.p6complex ability=EntryAbility
+HAPSIM-EMU-COLLECT ok dir=/tmp/hapsim-p6-e2e.nMK3JC/data-run2/run/p6/evidence files=screenshot,uitree,hilog
