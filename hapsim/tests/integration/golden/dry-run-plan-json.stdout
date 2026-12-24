@@ -1,0 +1,32 @@
+{
+  "appStarted": false,
+  "audio": "auto",
+  "bootstrapOnly": false,
+  "bundle": "com.example.app",
+  "engine": "/tmp/hapsim-p5d3e-golden/engine",
+  "engineArgs": [
+    "--instance",
+    "golden",
+    "--bundle",
+    "com.example.app",
+    "--module",
+    "entry"
+  ],
+  "exitCode": 0,
+  "failureReason": null,
+  "fresh": false,
+  "headless": false,
+  "instance": "golden",
+  "instanceDir": "/tmp/hapsim-p5d3e-golden/data3/run/golden",
+  "instanceRoot": "/tmp/hapsim-p5d3e-golden/data3/run",
+  "instanceRunning": false,
+  "launcherConf": "/tmp/hapsim-p5d3e-golden/data3/run/golden/launcher.conf",
+  "launcherConfWritten": true,
+  "mode": "dry-run",
+  "module": "entry",
+  "profile": "phone",
+  "renderer": "software",
+  "runtime": "none",
+  "schemaVersion": 1,
+  "systemBars": false
+}

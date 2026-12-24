@@ -1,0 +1,1 @@
+HAPSIM-HAP-PREFLIGHT-OK bundle=com.example.app module=entry ability=EntryAbility entry=module.json

@@ -148,6 +148,7 @@ name = "hapsim-run"
 version = "0.1.0"
 dependencies = [
  "hapsim-dscore",
+ "hapsim-hap",
  "hapsim-install",
  "hapsim-launch",
  "hapsim-plan",

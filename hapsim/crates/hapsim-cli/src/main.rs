@@ -201,6 +201,25 @@ RUN OPTIONS
                         shim's Window ABI is self-consistent with our own
                         caller only; it is not the image libwm and carries no
                         ACE/AbilityRuntime compatibility promise
+  --via-emulator        install/launch the HAP on a running HarmonyOS
+                        emulator over hdc and collect screenshot, UITree and
+                        hilog.  Default off; no engine is launched.  Cannot be
+                        combined with --with-arkui, --with-wm, --with-etsstdlib,
+                        --frame-out/--frame-size/--frame-format/--frame-force,
+                        --trace-sa, --config-only or --dry-run; --hap is
+                        required.  stdout is one JSON document (also without
+                        --json); HAPSIM-EMU-* events go to stderr
+  --emulator-dir DIR    emulator install root for hdc discovery (default
+                        $HOME/Huawei/Emulator; requires --via-emulator)
+  --device-id ID        exact hdc target to use; without it exactly one
+                        target is required (requires --via-emulator)
+  --evidence-dir DIR    evidence output; default <instance>/evidence.  A
+                        relative DIR is under the instance dir and must stay
+                        inside it (requires --via-emulator)
+  --hdc PATH            hdc binary; default $HAPSIM_HDC, then
+                        <emulator-dir>/../command-line-tools/sdk/default/
+                        openharmony/toolchains/hdc, then hdc on PATH
+                        (requires --via-emulator)
   --renderer auto|software   (gpu rejected: exit 2; auto resolves to software)
   --audio auto|null          (host rejected: exit 2)
   --verify-signature         rejected (exit 2): HAP signatures are never verified
@@ -685,6 +704,7 @@ fn print_preflight(preflight: &HapPreflight, as_json: bool) {
 // ---------------------------------------------------------------------------
 // run
 
+#[derive(Debug)]
 struct ParsedRun {
     bundle: String,
     profile: String,
@@ -716,6 +736,12 @@ struct ParsedRun {
     frame_format: Option<FrameFormat>,
     frame_force: bool,
     with_wm: bool,
+    // --via-emulator (default off): a separate execution path over hdc.
+    via_emulator: bool,
+    emulator_dir: Option<PathBuf>,
+    device_id: Option<String>,
+    evidence_dir: Option<PathBuf>,
+    hdc: Option<PathBuf>,
 }
 
 fn split_want(args: &[String]) -> (&[String], Vec<String>) {
@@ -863,6 +889,11 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
         frame_format: None,
         frame_force: false,
         with_wm: false,
+        via_emulator: false,
+        emulator_dir: None,
+        device_id: None,
+        evidence_dir: None,
+        hdc: None,
     };
 
     let mut i = 0;
@@ -931,6 +962,29 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
             }
             "--frame-force" => parsed.frame_force = true,
             "--with-wm" => parsed.with_wm = true,
+            "--via-emulator" => parsed.via_emulator = true,
+            "--emulator-dir" => {
+                parsed.emulator_dir = Some(PathBuf::from(take_value(
+                    head,
+                    &mut i,
+                    "--emulator-dir",
+                    inline,
+                )?))
+            }
+            "--device-id" => {
+                parsed.device_id = Some(take_value(head, &mut i, "--device-id", inline)?)
+            }
+            "--evidence-dir" => {
+                parsed.evidence_dir = Some(PathBuf::from(take_value(
+                    head,
+                    &mut i,
+                    "--evidence-dir",
+                    inline,
+                )?))
+            }
+            "--hdc" => {
+                parsed.hdc = Some(PathBuf::from(take_value(head, &mut i, "--hdc", inline)?))
+            }
             "--config-only" => parsed.config_only = true,
             "--dry-run" => parsed.dry_run = true,
             "--json" => parsed.json = true,
@@ -986,12 +1040,94 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
             "run: --config-only and --dry-run are mutually exclusive",
         ));
     }
+    validate_emulator_flags(&parsed)?;
     parsed.want = hapsim_plan::parse_want(&want_tokens)?;
     Ok(parsed)
 }
 
+/// `--via-emulator` is a separate execution path: every engine-only switch and
+/// every emulator-only switch is rejected rather than silently ignored.  A
+/// flag that only makes sense with the other form names both flags in its
+/// error, so the message cannot be mistaken for a typo.
+fn validate_emulator_flags(parsed: &ParsedRun) -> Result<()> {
+    let emulator_only = [
+        ("--emulator-dir", parsed.emulator_dir.is_some()),
+        ("--device-id", parsed.device_id.is_some()),
+        ("--evidence-dir", parsed.evidence_dir.is_some()),
+        ("--hdc", parsed.hdc.is_some()),
+    ];
+    if !parsed.via_emulator {
+        for (flag, set) in emulator_only {
+            if set {
+                return Err(Error::usage(format!(
+                    "{flag} requires --via-emulator"
+                )));
+            }
+        }
+        return Ok(());
+    }
+    let conflicts = [
+        ("--with-arkui", parsed.with_arkui),
+        ("--with-wm", parsed.with_wm),
+        ("--with-etsstdlib", parsed.with_etsstdlib),
+        ("--frame-out", parsed.frame_out.is_some()),
+        ("--frame-size", parsed.frame_size.is_some()),
+        ("--frame-format", parsed.frame_format.is_some()),
+        ("--frame-force", parsed.frame_force),
+        (
+            "--trace-sa",
+            parsed.trace_sa.is_some() || parsed.trace_sa_file.is_some(),
+        ),
+        ("--config-only", parsed.config_only),
+        ("--dry-run", parsed.dry_run),
+    ];
+    for (flag, set) in conflicts {
+        if set {
+            return Err(Error::usage(format!(
+                "--via-emulator and {flag} are mutually exclusive \
+                 (the emulator path never launches the engine)"
+            )));
+        }
+    }
+    if parsed.hap.is_none() {
+        return Err(Error::usage(
+            "--via-emulator requires --hap (preflight needs a real HAP)",
+        ));
+    }
+    // The bundle, module and ability end up inside hdc's one remote-shell
+    // argument, so they are restricted to a token alphabet that no shell can
+    // expand.  This runs before any HAP read or hdc call.
+    for (flag, value) in [
+        ("bundle", Some(parsed.bundle.as_str())),
+        ("--module", Some(parsed.module.as_str())),
+        ("--ability", parsed.ability.as_deref()),
+    ] {
+        if let Some(value) = value {
+            if !hapsim_run::emulator::is_app_token(value) {
+                return Err(Error::usage(format!(
+                    "--via-emulator: {flag} '{value}' must match [A-Za-z0-9_.]+"
+                )));
+            }
+        }
+    }
+    if let Some(device) = &parsed.device_id {
+        if !hapsim_run::emulator::is_device_token(device) {
+            return Err(Error::usage(format!(
+                "--via-emulator: --device-id '{device}' must match [A-Za-z0-9_.:-]+"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn run_cmd(args: &[String]) -> Result<u8> {
     let parsed = parse_run(args)?;
+    // `--via-emulator` is a separate execution path: preflight, then hdc
+    // install/launch/collect.  The engine is never launched and no plan,
+    // launcher.conf or HAPSIM-RUN line is produced.
+    if parsed.via_emulator {
+        return run_emulator(&parsed);
+    }
     // P4-A: `--hap` always starts with preflight, before any profile
     // resolution, path derivation, data-root check or write.  With
     // `--dry-run`/`--config-only` that is the whole command; a real run
@@ -1185,6 +1321,107 @@ fn run_cmd(args: &[String]) -> Result<u8> {
         hapsim_run::Mode::Launch => println!("{}", run_exit_line(&outcome)),
     }
     Ok(outcome.exit_code as u8)
+}
+
+/// `run --via-emulator`: the HAP preflight contract is the same as the
+/// engine path (a refusal is the usual `hap-*` error document/exit), then the
+/// emulator module owns device selection, install, launch and evidence.  The
+/// plan is used only for `--instance`/`--data-root` resolution, so profile and
+/// instance naming keep their current meaning without building a launcher
+/// conf or touching the engine.
+fn run_emulator(parsed: &ParsedRun) -> Result<u8> {
+    let hap = parsed
+        .hap
+        .as_ref()
+        .expect("parse_run requires --hap with --via-emulator");
+    let preflight = hapsim_hap::preflight(hap)?;
+    if preflight.bundle_name != parsed.bundle {
+        return Err(Error::hap(
+            hap.clone(),
+            reason::HAP_BUNDLE_MISMATCH,
+            format!(
+                "run bundle '{}' does not match HAP app.bundleName '{}'",
+                parsed.bundle, preflight.bundle_name
+            ),
+        ));
+    }
+    let ability = match parsed.ability.clone().or_else(|| preflight.ability.clone()) {
+        Some(ability) => ability,
+        None => {
+            return Err(Error::usage(
+                "--via-emulator: the HAP has no entry ability; pass --ability",
+            ))
+        }
+    };
+    if !hapsim_run::emulator::is_app_token(&ability) {
+        return Err(Error::usage(format!(
+            "--via-emulator: ability '{ability}' must match [A-Za-z0-9_.]+"
+        )));
+    }
+    if !hapsim_profile::spec_is_path(&parsed.profile) {
+        warn_skipped_profile_sources();
+        warn_sticky_listing_sources(&hapsim_profile::sticky_listing_sources());
+    }
+    let profile = Profile::load(&parsed.profile)?;
+    let data_root = match &parsed.data_root {
+        Some(root) => root.clone(),
+        None => hapsim_dscore::data_root()?,
+    };
+    let options = Options {
+        bundle: parsed.bundle.clone(),
+        module: parsed.module.clone(),
+        ability: Some(ability.clone()),
+        profile,
+        instance: parsed.instance.clone(),
+        hap: parsed.hap.clone(),
+        headless: parsed.headless,
+        fresh: parsed.fresh,
+        system_bars: parsed.system_bars,
+        renderer: parsed.renderer,
+        audio: parsed.audio,
+        timeout_ms: parsed.timeout_ms,
+        data_root,
+        want: parsed.want.clone(),
+        // The emulator installs the HAP itself, so no engine install step.
+        install: None,
+        trace_sa: None,
+        trace_sa_file: None,
+        with_etsstdlib: false,
+        with_arkui: false,
+        frame_out: None,
+        frame_size: None,
+        frame_format: None,
+        frame_force: false,
+        with_wm: false,
+    };
+    let plan = options.plan()?;
+    let emulator_dir = match &parsed.emulator_dir {
+        Some(dir) => dir.clone(),
+        None => match std::env::var_os("HOME") {
+            Some(home) if !home.is_empty() => PathBuf::from(home)
+                .join("Huawei")
+                .join("Emulator"),
+            _ => PathBuf::new(),
+        },
+    };
+    let request = hapsim_run::emulator::EmulatorRequest {
+        hap: hap.clone(),
+        bundle: parsed.bundle.clone(),
+        module: parsed.module.clone(),
+        ability,
+        device_id: parsed.device_id.clone(),
+        emulator_dir,
+        hdc: parsed.hdc.clone(),
+        evidence_dir: parsed.evidence_dir.clone(),
+        data_root: plan.data_root.clone(),
+        instance_dir: plan.instance_dir(),
+        timeout_ms: parsed.timeout_ms,
+    };
+    let report = hapsim_run::emulator::run(&request);
+    // stdout is exactly one JSON document, with or without --json; every
+    // HAPSIM-EMU-* line went to stderr.
+    println!("{}", json::to_string(&report.to_json()));
+    Ok(report.exit_code)
 }
 
 /// The failure token worth reporting.  `ok`/`config-check` are internal
@@ -1488,6 +1725,104 @@ mod tests {
             Ok(_) => panic!("4096x4096 must not parse"),
         };
         assert!(err.to_string().contains("frame-size-invalid"));
+    }
+
+    /// --via-emulator: off by default; every engine-only flag is an explicit
+    /// usage error naming both flags, and the emulator path itself requires
+    /// --hap and a token-safe bundle/module/ability.
+    #[test]
+    fn via_emulator_is_off_by_default_and_rejects_engine_flags() {
+        let parsed = parse_run(&["com.example.app".to_string()]).unwrap();
+        assert!(!parsed.via_emulator);
+        assert!(parsed.emulator_dir.is_none());
+        assert!(parsed.device_id.is_none());
+        assert!(parsed.evidence_dir.is_none());
+        assert!(parsed.hdc.is_none());
+
+        for (flag, value) in [
+            ("--emulator-dir", "dir"),
+            ("--device-id", "127.0.0.1:5555"),
+            ("--evidence-dir", "ev"),
+            ("--hdc", "/bin/hdc"),
+        ] {
+            let args: Vec<String> = ["com.example.app", flag, value]
+                .iter()
+                .map(|arg| arg.to_string())
+                .collect();
+            let err = parse_run(&args).unwrap_err();
+            assert!(matches!(err, Error::Usage(_)), "{flag}: {err}");
+            assert!(err.to_string().contains(flag), "{flag}: {err}");
+            assert!(err.to_string().contains("--via-emulator"), "{flag}: {err}");
+            assert_eq!(err.exit_code(), 2);
+        }
+
+        for conflict in [
+            "--with-arkui",
+            "--with-wm",
+            "--with-etsstdlib",
+            "--frame-out",
+            "--trace-sa",
+            "--config-only",
+            "--dry-run",
+        ] {
+            let mut args: Vec<String> = [
+                "com.example.app",
+                "--via-emulator",
+                "--hap",
+                "tests/hap/good-both.hap",
+            ]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+            args.push(if conflict == "--trace-sa" {
+                "--trace-sa=all".to_string()
+            } else {
+                conflict.to_string()
+            });
+            if conflict == "--frame-out" {
+                args.push("x".to_string());
+            }
+            let err = parse_run(&args).unwrap_err();
+            assert!(matches!(err, Error::Usage(_)), "{conflict}: {err}");
+            assert!(
+                err.to_string().contains(conflict),
+                "{conflict}: {err}"
+            );
+            assert!(
+                err.to_string().contains("--via-emulator"),
+                "{conflict}: {err}"
+            );
+        }
+
+        // --hap is required before any HAP read or hdc call.
+        let args: Vec<String> = ["com.example.app", "--via-emulator"]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+        let err = parse_run(&args).unwrap_err();
+        assert!(err.to_string().contains("--hap"), "{err}");
+
+        // A bundle/ability that could reach hdc's remote shell is rejected.
+        for args in [
+            vec![
+                "com.example;id".to_string(),
+                "--via-emulator".to_string(),
+                "--hap".to_string(),
+                "tests/hap/good-both.hap".to_string(),
+            ],
+            vec![
+                "com.example.app".to_string(),
+                "--via-emulator".to_string(),
+                "--hap".to_string(),
+                "tests/hap/good-both.hap".to_string(),
+                "--ability".to_string(),
+                "$(id)".to_string(),
+            ],
+        ] {
+            let err = parse_run(&args).unwrap_err();
+            assert!(matches!(err, Error::Usage(_)), "{args:?}: {err}");
+            assert_eq!(err.exit_code(), 2);
+        }
     }
 
     /// P5-D2 --with-wm: off by default, on sets the switch, and the plan

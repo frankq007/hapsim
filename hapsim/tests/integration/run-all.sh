@@ -339,6 +339,12 @@ echo "== P4 (profiles trust + HAP preflight/signature boundary)"
 echo "== P1/P2 integration"
 "$root/tests/integration/p1.sh" | tail -1
 
+# Hard gate: fake hdc only, so it runs on every host (no emulator, no
+# network, no KVM).  It also asserts the off path is byte-identical to the
+# pre-change golden snapshots.
+echo "== P5-D3e emulator orchestration (fake hdc)"
+"$root/tests/integration/p5d3e.sh" | tail -1
+
 sysroot=${HAPSIM_IMAGE_SYSROOT:-$root/.work/sysroot}
 if [ -f "$sysroot/system/lib/ld-musl-x86_64.so.1" ] &&
     [ -f "$sysroot/system/lib64/platformsdk/libark_jsruntime.so" ]; then

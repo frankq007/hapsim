@@ -758,7 +758,7 @@ fn push_skipped(list: &mut Vec<SkippedSource>, dir: &Path, reason: &'static str)
 /// Effective uid of this process, or `None` when it cannot be determined.
 /// Reads `/proc/self/status` so the crate stays dependency-free.
 #[cfg(unix)]
-fn effective_uid() -> Option<u32> {
+pub fn effective_uid() -> Option<u32> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     let line = status.lines().find(|line| line.starts_with("Uid:"))?;
     // Uid: real effective saved fs
@@ -766,7 +766,7 @@ fn effective_uid() -> Option<u32> {
 }
 
 #[cfg(not(unix))]
-fn effective_uid() -> Option<u32> {
+pub fn effective_uid() -> Option<u32> {
     None
 }
 

@@ -17,7 +17,7 @@
 //! [`hapsim_hap::HapPackage`], so extraction, `base.hap` and `hapSha256` all
 //! come from the bytes that were just verified.
 
-mod sha256;
+pub mod sha256;
 
 use std::fs;
 use std::io::Write;

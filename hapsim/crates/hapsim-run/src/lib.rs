@@ -31,6 +31,11 @@ const STATUS_FD: RawFd = 3;
 const MAX_EVENT_LINE: usize = 64 * 1024;
 const MAX_ENGINE_STDOUT: usize = 8 * 1024 * 1024;
 
+/// `hapsim run --via-emulator`: the separate, default-off execution path that
+/// installs/launches a HAP on a running emulator over `hdc` and collects
+/// evidence.  It never launches the engine (DESIGN §19).
+pub mod emulator;
+
 mod sys {
     //! The few libc calls std does not wrap: `pipe` for the status channel and
     //! `dup2` (in `pre_exec`) to move its write end to fd 3.
