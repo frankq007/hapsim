@@ -74,14 +74,30 @@ click/key 不得携带它们。旧 fixture（只有 click）字节不变。
 `.work/dist` 重新签名，gitignored；sha256 见当趟 `WORK/build.log`，
 不入库），然后**停模拟器**做两次主机回放：
 
-- manifest、6 张帧、6 份 canonical、`input/events.json`：两遍录制逐字节
-  一致（`cmp_rc=0`）；
+- manifest、6 张帧、6 份 canonical、`input/events.json`：**当次观测**两遍
+  录制逐字节一致（`cmp_rc=0`）；
 - 两次回放输出树逐字节一致，回放 PNG 与录制帧逐字节相同；
 - 日志、原始 UITree（含易变 window id）、`record-info.json` 属豁免项，
   仍列出两侧 sha。
 
 完整 sha/cmp 见
 [tools/apps/complex/evidence-o5/comparison.txt](../tools/apps/complex/evidence-o5/comparison.txt)。
+
+### 1.5 确定性口径：record→replay，不是重跑模拟器
+
+- O5 的逐字节保证是 **record→replay**：同一份录制产物在主机 `replay` 时
+  逐字节复现（manifest、帧、canonical UITree、`input/events.json` 的 sha
+  逐项校验，回放的 `report_sha256` 亦然）；`p7a-replay.sh` 硬门禁看守
+  这条。
+- 它**不**保证重跑模拟器得到逐字节相同的截图：真实 ACE 渲染受时序/
+  抗锯齿/状态栏时钟影响，跨趟截图可能不同。§1.4/§2.2 的“两遍录制逐字节
+  一致”是 **2026-12-24 在 phone7 参考环境上的当次观测**，不是判据，也不
+  是对将来重跑的承诺。
+- `P5D3E-REAL-OK runs=2` 打印的两个 `screenshot_sha_runN` 同样只是**某次
+  观测值**：`tests/integration/p5d3e-real.sh` 只逐文件校验 json 里的 sha
+  与文件一致（180-181），末尾只是取值打印（199-222），不跨趟比较两图。
+  既有口径相同：截图含状态栏时钟，两次运行 SHA 可能不同
+  （`docs/P5-SUMMARY.md:248`、`docs/O4-EMULATOR.md:465`）。
 
 ---
 
@@ -108,7 +124,7 @@ Column/Text** 的极简页面（真 ACE 侧 `entry/src/main/ets/pages/Fidelity.e
 
 | 侧 | 生成方式 | 结果 |
 |---|---|---|
-| 真 ACE | `record --steps none --ability FidelityAbility`（phone7，同一启动姿势） | 418×920 归一化应用窗口帧，D1 PNG 剖面；两遍录制字节一致 |
+| 真 ACE | `record --steps none --ability FidelityAbility`（phone7，同一启动姿势） | 418×920 归一化应用窗口帧，D1 PNG 剖面；**当次观测**两遍录制字节一致（见 §1.5 口径） |
 | D1 | `evidence-o5/d1_frame.sh --size 418x920`：`HAPSIM_PAGE_SOURCE=fidelity/page.js` 构建 abc → `hapsim run --with-arkui --frame-out` conf → host engine | 418×920 PNG；两次运行字节一致 |
 
 对齐方式：两侧都取**同一个归一化应用窗口**（record 的 `crop`+最近邻缩放

@@ -17,12 +17,14 @@
 - 脚本：`--steps default`，即 `builtin:complex-chain-v1`
   （home → detail → Back → settings → toggle → swipe；契约见
   [docs/P7-B-NOTES.md](../../../../docs/P7-B-NOTES.md) §1）。
-- 结果：两遍录制的 manifest、6 张帧、6 份 canonical、`input/events.json`
-  逐字节一致；**停模拟器后**两次回放输出逐字节一致，回放 PNG 与录制帧
-  逐字节相同。六步链的 canonical 断言由 `repro.sh` 的 `assert_chain`
-  当场检查（不重复写进 `comparison.txt`）。
+- 结果（**当次观测**，不是跨趟保证）：两遍录制的 manifest、6 张帧、6 份
+  canonical、`input/events.json` 逐字节一致；**停模拟器后**两次回放输出
+  逐字节一致，回放 PNG 与录制帧逐字节相同。六步链的 canonical 断言由
+  `repro.sh` 的 `assert_chain` 当场检查（不重复写进 `comparison.txt`）。
 - `comparison.txt` 用当前 `repro.sh full` 的格式（头里注明脚本 commit 与
-  两侧来源）。帧/canon/events 是确定性资产，可跨会话逐字节复算；
+  两侧来源）。帧/canon/events 在参考环境上可复现（本次实测逐字节一致），
+  但跨趟/跨环境不是保证：真实 ACE 截图受时序/抗锯齿/状态栏时钟影响；
+  同一 manifest 的回放产物可跨会话逐字节复算；
   `manifest.json` 行是**该趟录制**的身份（重签 HAP 或换环境即变）；
   回放侧 `replay.json` 内嵌 `manifestSha256`、`SHA256SUMS` 又链到
   `replay.json`，所以这两个文件在同一会话的两遍回放间逐字节一致，但
@@ -53,8 +55,8 @@
   ACE）与 `fidelity/page.js`（D1 facade 形式），都是仅用 Column/Text 的
   同一页面；由 `FidelityAbility` 显式启动，既有页面行为不变。
 - **同页同姿势**：两侧都是 418×920 归一化应用窗口。
-  - ACE：`record --steps none --ability FidelityAbility`（两遍录制帧
-    逐字节一致，manifest sha 相同）；
+  - ACE：`record --steps none --ability FidelityAbility`（**当次观测**：
+    两遍录制帧逐字节一致，manifest sha 相同）；
   - D1：`evidence-o5/d1_frame.sh --size 418x920`（两次渲染逐字节一致）。
 - **数字**（`fidelity/report.md`）：公共区域与整图口径均为
   22,099 / 384,560 = **5.75%** 差异（显著差异 21,967 = 5.71%，通道差 >8）。

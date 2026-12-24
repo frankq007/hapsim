@@ -5,7 +5,10 @@
 # Format: current `repro.sh full` layout (tools/apps/complex/evidence-o5/repro.sh @ b48ffe5).
 # This snapshot's session recorded run3/run4 and replayed into out3/out4; a fresh
 # repro.sh names the first/second side run1/run2.  Frames, canonical UITrees and
-# input/events.json are deterministic assets and should reproduce byte-for-byte.
+# input/events.json reproduced byte-for-byte in THIS pinned reference environment
+# (one observation, 2026-12-24).  That is not a cross-run guarantee: real ACE
+# screenshots can differ (timing/antialiasing/status-bar clock).  The binding
+# guarantee is record -> host replay.
 # The manifest.json row is THIS session's recording identity (re-signing the HAP
 # or a different tool/image environment changes it): do not compare manifest
 # rows across sessions.  replay.json embeds manifestSha256 and SHA256SUMS chains

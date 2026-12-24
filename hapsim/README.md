@@ -132,7 +132,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 | `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 333 个：308 单元 + 25 CLI 黑盒契约）+ `p1.sh` |
 | `run --via-emulator`（默认关闭）：既有 HAP 预检 → hdc 设备选择 → 安装（可重复 `--hap`，按给定顺序装 entry+HSP，失败反序回滚）→ 启动 → 截图/UITree/hilog → 单个 JSON 文档 + `HAPSIM-EMU-*` 事件；**不启动 engine**，关闭时既有输出逐字节不变 | 已实现 | `cargo test`（emulator 单测）+ `p5d3e.sh`（fake hdc 硬门禁，含 golden 回归与 P6-2C 多包矩阵）+ `p5d3e-real.sh`（真模拟器软门禁，缺前置时 skip 不是 pass） |
 | `record --via-emulator` / `replay`（P7-A）：在真实模拟器上按固定脚本录制归一化帧/UITree/输入/日志与确定性 manifest；P7-B ③ 的 `--unattended` 一条命令起停模拟器、录制、卸载并证明 bundle 不在，`--steps-file` 支持 `tools/apps/` 下任意 app；`replay` 在主机上不启模拟器、不依赖 p06/sysroot/engine，逐帧校验 sha/尺寸/D1 PNG 剖面、canonical UITree 与终态，并以 **D1 同格式同命名**（RGBA8/PAM/PNG、`frames/<seq4>-<step>.<ext>`）重建。**“真”发生在录制时**：replay 只证明 fixture 完整性与材料化确定性，不重跑 ACE，`appStarted=false` | 已实现（replay 硬门禁；record 需真模拟器，软验证） | `cargo test`（`hapsim-o5` 单测）+ `p7a-replay.sh`（入库 fixture 正例 + 敌意矩阵，≤5s）+ 真模拟器两遍录制（`tools/apps/complex/evidence-o5/`） |
-| `record --steps default/short/none` / `--ability`（P7-B ①）：默认脚本升级为六步链（首页 → 详情 → Back → 设置 → Toggle → 一次滚动），步骤断言失败 `record-expect-failed`；`short` 保留 P7-A 两帧脚本；`--ability` 仅用于保真度对照的 FidelityAbility | 已实现（需真模拟器，软验证） | `cargo test` + 真模拟器两遍录制/回放逐字节一致（`tools/apps/complex/evidence-o5/comparison.txt`） |
+| `record --steps default/short/none` / `--ability`（P7-B ①）：默认脚本升级为六步链（首页 → 详情 → Back → 设置 → Toggle → 一次滚动），步骤断言失败 `record-expect-failed`；`short` 保留 P7-A 两帧脚本；`--ability` 仅用于保真度对照的 FidelityAbility | 已实现（需真模拟器，软验证） | `cargo test` + 某次真模拟器两遍录制观测到逐字节一致、回放逐字节一致（`tools/apps/complex/evidence-o5/comparison.txt`；硬保证是 record→replay） |
 | 真 ACE vs D1 保真度对照（P7-B ②）：`tools/o5/compare_frames.py` 逐帧比较尺寸/sha/像素差异（公共区域与整图两种口径），输出 `report.json`/`report.md`/差异图；**不进门禁、不接 run-all**；complex 既有页面不可被 D1 facade 渲染，差距表见 `evidence-o5/fidelity/capability-gap.md` | 已实现（工具 + 一次完整证据） | `python3 -I tools/o5/compare_frames.py`；`evidence-o5/repro.sh --fidelity` |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
@@ -1311,7 +1311,9 @@ hapsim replay --bundle com.hapsim.p6complex --manifest /tmp/o5/run1/manifest.jso
 `png_sample.py`/`sha256sum`/`cmp` 与现有 D1 证据/视觉检查可直接使用，
 但回放**不链接** engine。
 
-录制目录：`manifest.json`（确定性身份，两遍逐字节一致）、
+录制目录：`manifest.json`（确定性身份：同一 fixture 的回放可逐字节复算；
+两遍录制一致是参考环境上的实测，不是跨趟保证，见
+[docs/P7-A-O5-DESIGN.md](docs/P7-A-O5-DESIGN.md) §3.2 口径注记）、
 `record-info.json`（时间/设备/耗时等易变审计信息）、`SHA256SUMS`、
 `frames/`、`uitree/`（原始 JSON + canonical 文本）、`input/events.json`、
 `logs/`、`emulator/`（既有 `--via-emulator` 证据的副本）。确定性
