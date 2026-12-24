@@ -152,7 +152,7 @@ shim 的诚实边界：它只拦截不实现，ABI 只是“调用不崩”的�
   P6-J 文档批按 `247c1b4` 离线复跑 `cargo test --workspace --locked`
   仍为 **241（216 + 25）**；P6-I 只改 CLI 文案/tool/门禁脚本，未新增
   cargo 测试目标。P7-A 新增 `hapsim-o5` 22 个单测与 `o5record` 3 个
-  单测（录制/回放契约），241 → **266 = 241 + 25**，CLI 黑盒契约数不变；P7-A 复核批再增 1 个 sha256 增量单测，**267 = 242 + 25**；复核残余批再增 5 个（replay 缺 manifest 行 1 + `o5record` profile 归一化 3 + eocd 1 字节注释 1），**273 = 248 + 25**。
+  单测（录制/回放契约），241 → **266 = 241 + 25**，CLI 黑盒契约数不变；P7-A 复核批再增 1 个 sha256 增量单测，**267 = 242 + 25**；P7-B 新增 1 个 swipe 事件单测（`o5record`），**268 = 243 + 25**；复核残余批再增 5 个（replay 缺 manifest 行 1 + `o5record` profile 归一化 3 + eocd 1 字节注释 1），**273 = 248 + 25**。
 - native shim 宿主语义：**198 checks** + runtime-shim 事件消毒 **9 checks**
   （同一 `native/shims/tests/run.sh`；后者直接调用
   `hapsim_sanitize_event_path`，见 [README.md](../README.md)「P5-A/P5-B/P5-C
