@@ -99,7 +99,32 @@ o4_prepare_instance() {
   mkdir -p "$dst/Log"
 }
 
+# start.sh records the background job it launched here (the `nohup timeout -k
+# 10 ... Emulator -start ...` wrapper, whose child is the real emulator).
+o4_pidfile() { printf '%s/deployed/%s/emulator.pid' "$O4_WORK" "$O4_INSTANCE"; }
+
 # Print the running emulator PID for this instance, if any.
+#
+# pgrep matches the shipped path component `emulator/Emulator`; when
+# O4_EMULATOR points somewhere else (the default is $O4_CLT_ROOT/bin/Emulator)
+# or the runtime hides cmdlines, it sees nothing.  The pidfile start.sh writes
+# is the fallback, so stop.sh still reaches the instance the recorder started
+# even though the emulator is a grandchild of the start script rather than a
+# direct child the recorder could kill.
 o4_running_pid() {
-  pgrep -f "emulator/Emulator -start $O4_INSTANCE( |$)" 2>/dev/null | head -n1 || true
+  local pid file
+  pid="$(pgrep -f "emulator/Emulator -start $O4_INSTANCE( |$)" 2>/dev/null | head -n1 || true)"
+  if [ -z "$pid" ]; then
+    file="$(o4_pidfile)"
+    if [ -f "$file" ]; then
+      pid="$(cat "$file" 2>/dev/null || true)"
+      case "$pid" in
+        '' | *[!0-9]*) pid="" ;;
+      esac
+      if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+        pid=""
+      fi
+    fi
+  fi
+  printf '%s\n' "$pid"
 }

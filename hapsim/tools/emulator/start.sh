@@ -104,6 +104,10 @@ elapsed=0
 start_ts=$(date +%s)
 nohup timeout -k 10 "$MAX_RUNTIME" "$O4_EMULATOR" "${args[@]}" >"$startlog" 2>&1 &
 proc=$!
+# stop.sh finds the instance through this pid even when pgrep's
+# `emulator/Emulator` pattern does not match O4_EMULATOR; the recorded pid is
+# the `timeout` wrapper, which forwards the stop signals to the emulator.
+printf '%s\n' "$proc" >"$(o4_pidfile)"
 
 booted=0
 while :; do
@@ -117,6 +121,8 @@ while :; do
     tail -20 "$startlog" >&2 || true
     echo "--- qemu.log tail" >&2
     tail -20 "$logdir/qemu.log" >&2 || true
+    # The process is gone; do not leave a stale pid for stop.sh's fallback.
+    rm -f "$(o4_pidfile)"
     exit 6
   fi
   elapsed=$(( $(date +%s) - start_ts ))

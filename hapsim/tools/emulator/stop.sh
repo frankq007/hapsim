@@ -37,6 +37,7 @@ o4_require_tools
 pid="$(o4_running_pid)"
 if [ -z "$pid" ]; then
   echo "instance $O4_INSTANCE is not running"
+  rm -f "$(o4_pidfile)"
   exit 0
 fi
 
@@ -58,6 +59,7 @@ while kill -0 "$pid" 2>/dev/null; do
       kill -KILL "$pid" 2>/dev/null || true
       sleep 1
       o4_err "forced kill used"
+      rm -f "$(o4_pidfile)"
       exit 5
     fi
     break
@@ -65,5 +67,6 @@ while kill -0 "$pid" 2>/dev/null; do
   sleep 1
   waited=$((waited + 1))
 done
+rm -f "$(o4_pidfile)"
 echo "stopped after ${waited}s"
 exit 0

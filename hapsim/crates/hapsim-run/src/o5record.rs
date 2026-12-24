@@ -966,6 +966,13 @@ impl EmulatorGuard {
 
     /// Stop now (once).  A failure is a warning event, never a recording
     /// outcome change.
+    ///
+    /// The emulator itself is the start script's `nohup timeout -k 10 … &`
+    /// grandchild, not this process's direct child, so the stop is delegated:
+    /// `tools/emulator/stop.sh` finds the instance by pgrep on
+    /// `…/emulator/Emulator -start <instance>` and, when that pattern cannot
+    /// match O4_EMULATOR's path, falls back to the pidfile start.sh records,
+    /// then stops it (`Emulator -stop`, escalating to SIGTERM/SIGKILL).
     fn stop_now(&mut self) {
         let Some(stop) = self.stop.take() else {
             return;
@@ -998,14 +1005,26 @@ fn ready_ms() -> Option<u64> {
         .and_then(|value| value.parse::<u64>().ok())
 }
 
+/// Upper bound for one `start.sh` attempt: the boot deadline plus two minutes
+/// of slack.  Injected into [`start_emulator`] so the timeout branch can be
+/// exercised without waiting for a real boot.
+fn default_start_timeout() -> Duration {
+    Duration::from_millis(ready_ms().unwrap_or(300_000) + 120_000)
+}
+
 /// Start the emulator through `tools/emulator/start.sh`.  Exit 0 arms the
 /// stop; exit 4 (already running) is accepted but never takes over the stop.
+/// Every other outcome after a successful spawn best-effort stops: the
+/// criterion is "this run may have left an instance behind", not a list of
+/// start.sh exit codes, because a timeout or a signal carries no code at all
+/// and `--emulator-start` may replace the script with any program.
 fn start_emulator(
     request: &RecordRequest,
     hdc: &Path,
     start: &Path,
     stop: &Path,
     timeout: Duration,
+    start_timeout: Duration,
 ) -> Result<(String, EmulatorGuard), UnattendedEnd> {
     let mut args: Vec<String> = Vec::new();
     let boot_ms = ready_ms();
@@ -1019,50 +1038,42 @@ fn start_emulator(
         args.push("--max-runtime".to_string());
         args.push((ms / 1000 + 60).max(1).to_string());
     }
-    let start_timeout = Duration::from_millis(boot_ms.unwrap_or(300_000) + 120_000);
     let out = run_command(start, &args, start_timeout);
     if let Some(err) = out.spawn_error {
+        // Nothing was spawned, so there is nothing this run could have left.
         return Err(UnattendedEnd::Error(O5Error::new(
             EMULATOR_START_FAILED,
             format!("cannot execute {}: {err}", start.display()),
             2,
         )));
     }
-    if out.timed_out {
+    let code = out.code;
+    if !out.timed_out && code == Some(4) {
+        // Already running: proceed, but never stop someone else's device.
+        let device = wait_for_target(hdc, request, timeout, boot_ms.unwrap_or(15_000))
+            .map_err(UnattendedEnd::Error)?;
+        return Ok((device, EmulatorGuard::disarmed()));
+    }
+    if out.timed_out || code != Some(0) {
+        // A no-instance stop.sh exits 0, stop_now is idempotent, and a stop
+        // failure only prints HAPSIM-RECORD-WARN, so stopping an instance
+        // that was never launched (exit 2/3) is a harmless no-op.  The one
+        // confirmed not-ours case is exit 4, handled above.
+        let mut guard = EmulatorGuard::armed(stop.to_path_buf(), timeout);
+        guard.stop_now();
+        let detail = if out.timed_out {
+            "start.sh timed out".to_string()
+        } else {
+            format!(
+                "start.sh rc={}",
+                code.map(|c| c.to_string()).unwrap_or_else(|| "?".into())
+            )
+        };
         return Err(UnattendedEnd::Error(O5Error::new(
             EMULATOR_START_FAILED,
-            "start.sh timed out",
+            detail,
             2,
         )));
-    }
-    let code = out.code;
-    match code {
-        Some(0) => {}
-        Some(4) => {
-            // Already running: proceed, but never stop someone else's device.
-            let device = wait_for_target(hdc, request, timeout, boot_ms.unwrap_or(15_000))
-                .map_err(UnattendedEnd::Error)?;
-            return Ok((device, EmulatorGuard::disarmed()));
-        }
-        other => {
-            // 5/6/7 mean start.sh got as far as launching (boot timeout,
-            // early exit, or booted without exactly one hdc target), so an
-            // instance may be left behind: best effort stop, warn only on a
-            // stop failure.  2/3 happen before or while launching and leave
-            // nothing to stop; 4 is handled above and never takes over.
-            if matches!(other, Some(5 | 6 | 7)) {
-                let mut guard = EmulatorGuard::armed(stop.to_path_buf(), timeout);
-                guard.stop_now();
-            }
-            return Err(UnattendedEnd::Error(O5Error::new(
-                EMULATOR_START_FAILED,
-                format!(
-                    "start.sh rc={}",
-                    other.map(|c| c.to_string()).unwrap_or_else(|| "?".into())
-                ),
-                2,
-            )));
-        }
     }
     // Arm the stop before waiting: if the target never appears, the guard's
     // Drop still stops the emulator this run just started.
@@ -1325,8 +1336,14 @@ fn unattended_inner(
             if let Some(reason) = probe_environment_from_env(&hdc, &start_script, &stop_script) {
                 return Err(UnattendedEnd::Skipped(reason));
             }
-            let (device, started) =
-                start_emulator(request, &hdc, &start_script, &stop_script, timeout)?;
+            let (device, started) = start_emulator(
+                request,
+                &hdc,
+                &start_script,
+                &stop_script,
+                timeout,
+                default_start_timeout(),
+            )?;
             guard = started;
             device
         }
@@ -3368,36 +3385,228 @@ mod tests {
         let _ = fs::remove_dir_all(&probe_root);
     }
 
-    #[test]
-    fn start_failure_after_launch_stops_what_it_started() {
-        let root = test_dir("start-exit7");
+    /// Fake start/stop pair.  The stop script appends one byte per call and
+    /// exits with `stop_rc`, so a test can count calls (0, 1, 2) and also
+    /// model a failing stop (the WARN path that must not change the outcome).
+    fn start_stop_pair(
+        root: &Path,
+        tag: &str,
+        start_body: &str,
+        stop_rc: u8,
+    ) -> (PathBuf, PathBuf, PathBuf) {
         let marker = root.join("stopped");
-        let start = fake_executable(&root, "start.sh", "#!/bin/sh\nsleep 0.2 &\nexit 7\n");
+        let start = fake_executable(root, &format!("{tag}-start.sh"), start_body);
         let stop = fake_executable(
-            &root,
-            "stop.sh",
-            &format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+            root,
+            &format!("{tag}-stop.sh"),
+            &format!(
+                "#!/bin/sh\nprintf x >> '{}'\nexit {stop_rc}\n",
+                marker.display()
+            ),
         );
-        let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
-        let error = match start_emulator(
-            &request,
-            &root.join("unused-hdc"),
-            &start,
-            &stop,
-            Duration::from_secs(5),
-        ) {
-            Ok(_) => panic!("expected an error"),
-            Err(error) => error,
-        };
-        match error {
-            UnattendedEnd::Error(err) => {
+        (start, stop, marker)
+    }
+
+    fn stop_calls(marker: &Path) -> usize {
+        fs::read(marker).map(|bytes| bytes.len()).unwrap_or(0)
+    }
+
+    fn expect_start_failure(
+        result: Result<(String, EmulatorGuard), UnattendedEnd>,
+    ) -> O5Error {
+        match result {
+            Err(UnattendedEnd::Error(err)) => {
                 assert_eq!(err.reason, EMULATOR_START_FAILED);
                 assert_eq!(err.exit, 2);
-                assert!(err.detail.contains("rc=7"), "{}", err.detail);
+                err
             }
-            UnattendedEnd::Skipped(_) => panic!("expected an error"),
+            Err(UnattendedEnd::Skipped(_)) => panic!("expected an error, not a skip"),
+            Ok(_) => panic!("expected an error, got a started emulator"),
         }
-        assert!(marker.exists(), "stop.sh was not called after start.sh rc=7");
+    }
+
+    /// Every post-spawn non-zero exit stops exactly once.  5/6/7 are the
+    /// documented "launched, then failed" codes, but the guard must not be a
+    /// code whitelist: each of these cells is its own test so dropping one
+    /// code's arm reds exactly that cell.
+    #[test]
+    fn start_exit_7_stops_what_it_started() {
+        let root = test_dir("start-exit7");
+        let (start, stop, marker) =
+            start_stop_pair(&root, "e7", "#!/bin/sh\nsleep 0.2 &\nexit 7\n", 0);
+        let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
+        let err = expect_start_failure(
+            start_emulator(
+                &request,
+                &root.join("unused-hdc"),
+                &start,
+                &stop,
+                Duration::from_secs(5),
+                Duration::from_secs(5),
+            ),
+        );
+        assert!(err.detail.contains("rc=7"), "{}", err.detail);
+        assert_eq!(stop_calls(&marker), 1, "stop.sh must run once after rc=7");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn start_exit_6_stops_what_it_started() {
+        let root = test_dir("start-exit6");
+        let (start, stop, marker) =
+            start_stop_pair(&root, "e6", "#!/bin/sh\nsleep 0.2 &\nexit 6\n", 0);
+        let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
+        let err = expect_start_failure(
+            start_emulator(
+                &request,
+                &root.join("unused-hdc"),
+                &start,
+                &stop,
+                Duration::from_secs(5),
+                Duration::from_secs(5),
+            ),
+        );
+        assert!(err.detail.contains("rc=6"), "{}", err.detail);
+        assert_eq!(stop_calls(&marker), 1, "stop.sh must run once after rc=6");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn start_exit_5_stops_what_it_started() {
+        let root = test_dir("start-exit5");
+        let (start, stop, marker) =
+            start_stop_pair(&root, "e5", "#!/bin/sh\nsleep 0.2 &\nexit 5\n", 0);
+        let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
+        let err = expect_start_failure(
+            start_emulator(
+                &request,
+                &root.join("unused-hdc"),
+                &start,
+                &stop,
+                Duration::from_secs(5),
+                Duration::from_secs(5),
+            ),
+        );
+        assert!(err.detail.contains("rc=5"), "{}", err.detail);
+        assert_eq!(stop_calls(&marker), 1, "stop.sh must run once after rc=5");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 2/3 happen before or while launching, but the criterion is "a spawned
+    /// start may have left something", so they still best-effort stop (a
+    /// no-op for the real stop.sh).  A failing stop only warns; it must not
+    /// replace the start error, and it must not run twice.
+    #[test]
+    fn start_usage_failures_still_best_effort_stop() {
+        for code in [2u8, 3u8] {
+            let root = test_dir(&format!("start-exit{code}"));
+            let (start, stop, marker) = start_stop_pair(
+                &root,
+                &format!("e{code}"),
+                &format!("#!/bin/sh\nexit {code}\n"),
+                1,
+            );
+            let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
+            let err = expect_start_failure(
+                start_emulator(
+                    &request,
+                    &root.join("unused-hdc"),
+                    &start,
+                    &stop,
+                    Duration::from_secs(5),
+                    Duration::from_secs(5),
+                ),
+            );
+            assert!(
+                err.detail.contains(&format!("rc={code}")),
+                "{}",
+                err.detail
+            );
+            assert_eq!(
+                stop_calls(&marker),
+                1,
+                "stop.sh must run exactly once after rc={code}"
+            );
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    /// A start that outlives its deadline carries no exit code.  The emulator
+    /// is the start script's grandchild, so the leaked pipe writer here also
+    /// pins the D2 bound: the call must return, and the stop must run.
+    #[test]
+    fn start_timeout_stops_what_it_started() {
+        let root = test_dir("start-timeout");
+        let (start, stop, marker) = start_stop_pair(
+            &root,
+            "timeout",
+            "#!/bin/sh\nsleep 10 &\nsleep 30\n",
+            0,
+        );
+        let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
+        let began = Instant::now();
+        let err = expect_start_failure(
+            start_emulator(
+                &request,
+                &root.join("unused-hdc"),
+                &start,
+                &stop,
+                Duration::from_secs(5),
+                Duration::from_millis(200),
+            ),
+        );
+        let elapsed = began.elapsed();
+        assert_eq!(err.detail, "start.sh timed out");
+        assert_eq!(stop_calls(&marker), 1, "stop.sh must run once on timeout");
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "the timeout path blocked for {elapsed:?}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A start killed by a signal has `code == None`; it is not a whitelist
+    /// member, yet it may have left the same instance behind.
+    #[test]
+    fn start_signal_stops_what_it_started() {
+        let root = test_dir("start-signal");
+        let (start, stop, marker) =
+            start_stop_pair(&root, "signal", "#!/bin/sh\nkill -TERM $$\n", 0);
+        let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
+        let err = expect_start_failure(
+            start_emulator(
+                &request,
+                &root.join("unused-hdc"),
+                &start,
+                &stop,
+                Duration::from_secs(5),
+                Duration::from_secs(5),
+            ),
+        );
+        assert_eq!(err.detail, "start.sh rc=?");
+        assert_eq!(stop_calls(&marker), 1, "stop.sh must run once on a signal");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The spawn-failure boundary: nothing ran, so nothing is stopped.  This
+    /// is the only post-spawn-free outcome besides a confirmed exit 4.
+    #[test]
+    fn start_spawn_failure_does_not_stop() {
+        let root = test_dir("start-spawn");
+        let (_, stop, marker) = start_stop_pair(&root, "spawn", "#!/bin/sh\nexit 0\n", 0);
+        let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
+        let err = expect_start_failure(
+            start_emulator(
+                &request,
+                &root.join("unused-hdc"),
+                &root.join("no-such-start.sh"),
+                &stop,
+                Duration::from_secs(5),
+                Duration::from_secs(5),
+            ),
+        );
+        assert!(err.detail.contains("cannot execute"), "{}", err.detail);
+        assert_eq!(stop_calls(&marker), 0, "nothing was spawned, nothing to stop");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -3492,43 +3701,6 @@ mod tests {
     }
 
     #[test]
-    fn start_usage_failure_before_launch_does_not_stop() {
-        // rc=2/3 happen before or while launching: nothing to stop.
-        let root = test_dir("start-exit3");
-        let marker = root.join("stopped");
-        let start = fake_executable(&root, "start.sh", "#!/bin/sh\nexit 3\n");
-        let stop = fake_executable(
-            &root,
-            "stop.sh",
-            &format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
-        );
-        let request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
-        let error = match start_emulator(
-            &request,
-            &root.join("unused-hdc"),
-            &start,
-            &stop,
-            Duration::from_secs(5),
-        ) {
-            Ok(_) => panic!("expected an error"),
-            Err(error) => error,
-        };
-        match error {
-            UnattendedEnd::Error(err) => {
-                assert_eq!(err.reason, EMULATOR_START_FAILED);
-                assert_eq!(err.exit, 2);
-                assert!(err.detail.contains("rc=3"), "{}", err.detail);
-            }
-            UnattendedEnd::Skipped(_) => panic!("expected an error"),
-        }
-        assert!(
-            !marker.exists(),
-            "rc=3 must not stop an instance that was never launched"
-        );
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn already_running_is_accepted_without_taking_over_the_stop() {
         let root = test_dir("start-exit4");
         let marker = root.join("stopped");
@@ -3545,6 +3717,7 @@ mod tests {
             &hdc,
             &start,
             &stop,
+            Duration::from_secs(5),
             Duration::from_secs(5),
         ) {
             Ok(pair) => pair,
