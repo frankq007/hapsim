@@ -20,13 +20,15 @@ use hapsim_dscore::{Error, Result};
 /// Longest accepted bundle/module/ability name, in bytes.
 pub const MAX_NAME_LEN: usize = 255;
 
-/// Longest accepted `app.bundleName`, in bytes.  The device bundle manager
-/// refuses a longer bundle name (`install parse profile prop check error`,
-/// measured in docs/P6-DIFFERENTIAL.md), so preflight must not accept it.
+/// Longest accepted `app.bundleName`, in bytes.  Device-measured on
+/// 2026-12-24 (docs/P6-DIFFERENTIAL.md): the 128-byte sample installs and a
+/// 129-byte name is refused with `install parse profile prop check error`
+/// (code 9568344), so preflight must not accept it.
 pub const BUNDLE_MAX_LEN: usize = 128;
 
-/// Shortest accepted `app.bundleName`, in bytes.  Measured against the
-/// emulator's bundle manager: 6 bytes is refused, 7 is accepted.
+/// Shortest accepted `app.bundleName`, in bytes.  Device-measured on
+/// 2026-12-24: the 7-byte sample (`abcdefg`) installs and the 6-byte sample
+/// (`abcdef`) is refused.
 pub const BUNDLE_MIN_LEN: usize = 7;
 
 /// Longest accepted `app.versionName`, in bytes.  Version names become one
@@ -55,11 +57,16 @@ pub fn validate_metadata(meta: &HapMetadata) -> Result<()> {
 }
 
 /// `app.bundleName`: 7-128 bytes, first byte an ASCII letter, the rest ASCII
-/// letters, digits, `.` or `_`.  This is the device bundle manager's grammar
-/// (P6-G differential, docs/P6-DIFFERENTIAL.md); a name outside it makes
-/// `hdc install` fail with `install parse profile prop check error`.  It is
-/// intentionally stricter than the generic name whitelist: `-` is *not*
-/// accepted (the device refuses it) and names are length-bounded.
+/// letters, digits, `.` or `_`.  Accept side device-measured on 2026-12-24
+/// (docs/P6-DIFFERENTIAL.md): the 7-byte, 128-byte and uppercase-first
+/// samples install.  The four negative samples (non-letter first byte,
+/// 6 bytes, 129 bytes, `-`) are all refused by the device with the *same*
+/// code 9568344 `install parse profile prop check error`; the device does not
+/// reveal which sub-rule fired, so the typed minimum/maximum/character
+/// messages below are this preflight's own diagnostic contract, not four
+/// independently observed device rules.  It is intentionally stricter than
+/// the generic name whitelist: `-` is *not* accepted (the device refuses it)
+/// and names are length-bounded.
 pub fn validate_bundle_name(value: &str) -> Result<()> {
     if value.is_empty() {
         return Err(Error::usage("invalid bundleName: must not be empty"));
@@ -189,9 +196,10 @@ mod tests {
 
     #[test]
     fn bundle_name_matches_the_device_bundle_manager() {
-        // Accepted by the emulator (docs/P6-DIFFERENTIAL.md): uppercase first
-        // letter, internal upper/digit/underscore, adjacent and trailing dots,
-        // and the exact length bounds.
+        // Device-measured on 2026-12-24 (docs/P6-DIFFERENTIAL.md): the 7-byte,
+        // 128-byte and uppercase-first samples install.  The remaining names
+        // below follow the same measured character rule but were not sampled
+        // individually.
         for good in [
             "com.example.app",
             "Com.Example.App",
@@ -206,7 +214,10 @@ mod tests {
         ] {
             assert!(validate_bundle_name(good).is_ok(), "{good:?} must be accepted");
         }
-        // Refused by the emulator with `install parse profile prop check error`.
+        // Refused by the device with the same code 9568344 (`install parse
+        // profile prop check error`); which sub-rule fired is not
+        // distinguishable on the device, so the per-rule detail is our
+        // contract, not four device observations.
         for bad in [
             "abcdef",                   // 6 bytes, below the minimum
             &("a.".to_string() + &"b".repeat(127)), // 129 bytes, above the maximum

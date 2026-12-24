@@ -1,0 +1,1 @@
+hapsim: hap /home/frankq/myapksim/hapsim/tools/apps/differential/corpus/fx-bad-metadata-space.hap: module.json: app.bundleName: invalid bundleName "com.example app": character ' ' at byte 11 is not allowed (the first character must be an ASCII letter; letters, digits, '.' and '_' are allowed) (reason=hap-metadata-invalid)

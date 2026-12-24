@@ -371,10 +371,10 @@ Step 2，入口见 Step 6）：
 | 结构上限（EOCD/条目数/4 MiB 遍历/ZIP64/多盘） | `read_and_verify` lib.rs:136 | 无更外层（CLI 入口） | p4 `big-cd-lie`/`under-cdsize`/`entry-count`（fixture `too-many-entries.hap`）；`eocd.rs` 单测 |
 | `take(declared+1)` 尺寸重查 | `read_text` lib.rs:555 | `check_declared_metadata_size` lib.rs:114（1 MiB） | 单测 `oversize_metadata_entry_is_too_large_before_inflating`；p4 `huge`/`bomb`（fixture `huge-entry.hap`/`zip-bomb.hap`）；p6d `lie_usize_*` |
 | 64 MiB 总量（声明） | `preflight_bytes` lib.rs:242 | 无 | p4 `total`（fixture `total-too-large.hap`）；p6d `total_sum_lie` |
-| 64 MiB 总量（实际写出） | `extract_to` lib.rs:442 | 预检声明总量上限 lib.rs:242（拷贝长度必须等于声明，实际=声明） | 按构造不可达；构造需真写 64 MiB，未加用例（记录） |
+| 64 MiB 总量（实际写出） | `extract_to` lib.rs:457 | 预检声明总量上限 lib.rs:242（拷贝长度必须等于声明，实际=声明） | **依赖 lib.rs:439（原 :431）的 `copied != declared` 唯一等式**：拷贝长度必须等于声明，故实际写出总量=声明总量；若该等式失效，本“按构造不可达”结论同时失效。构造需真写 64 MiB，未加用例（记录）。P6-H（4f6845b）只改 metadata 解析，未改 `extract_to`，该依赖仍成立 |
 | `enclosed_name()` 逃逸重查 | preflight lib.rs:224 / `extract_to` lib.rs:399 | `validate_name` lib.rs:613 先拒 `..`/绝对/盘符/反斜杠/NUL/空 | p4 `zip-slip`/`absolute`（fixture `absolute-path.hap`）/`empty-name`（detail 断言）；extract_to 侧按构造不可达（`validate_name` 判据覆盖同一输入） |
 | 名称/符号链接重检查 | `extract_to` lib.rs:388/389 | preflight lib.rs:223/231 | 新增单测 `package_extraction_rechecks_unsafe_names_without_preflight`、`package_extraction_rechecks_symlink_entries`；P4-B `symlink` 安装用例（两层文本相同，不能钉层；零残留） |
-| 复制长度 `copied != declared` | `extract_to` lib.rs:431（唯一看守） | 预检**不**检查非元数据条目的声明尺寸（lib.rs:258-264 仅 `module.json`/`config.json`） | 单测 `package_extraction_rejects_an_over_declared_size`；P4-B `installable-v1-size-lie`（exit 2、`hap-zip-invalid`、`produced 26 bytes but declares 27`、未激活版本、无 `.tmp-*`/`.old-*`）；CLI 可达。Err 时 dest 内容未定义（可能是已复制前缀），调用方必须丢弃；install 侧 `remove_dir_all` 丢弃临时树（`crates/hapsim-install/src/lib.rs:80/:95`） |
+| 复制长度 `copied != declared` | `extract_to` lib.rs:439（唯一看守） | 预检**不**检查非元数据条目的声明尺寸（lib.rs:258-264 仅 `module.json`/`config.json`） | 单测 `package_extraction_rejects_an_over_declared_size`；P4-B `installable-v1-size-lie`（exit 2、`hap-zip-invalid`、`produced 26 bytes but declares 27`、未激活版本、无 `.tmp-*`/`.old-*`）；CLI 可达。Err 时 dest 内容未定义（可能是已复制前缀），调用方必须丢弃；install 侧 `remove_dir_all` 丢弃临时树（`crates/hapsim-install/src/lib.rs:80/:95`） |
 | 0700/0600 与 umask | `create_private_parents` / `OpenOptions::mode` lib.rs:411、469 | 无（显式 mode + `set_permissions`） | 单测 `package_extracts_every_file_with_private_modes`；p4 P4-B 权限断言 |
 | 二次 `ZipArchive::new`（TOCTOU） | `extract_to` lib.rs:379 | 同一 `self.data` 内存字节，`open()` 只读盘一次 | 无 TOCTOU；代码审查 |
 
@@ -423,8 +423,12 @@ Step 2，入口见 Step 6）：
   `HAPSIM-ENGINE-PARAM` 回显 param 值，均可被内嵌 LF/CR 切成新物理行，
   伪造 `HAPSIM-*` 事件；新增 `hapsim_line_safe_copy`（仅去掉 Unicode 行
   终止符，保留空格/`=`/非法字节；与 `hapsim_sanitize_event_value` 的
-  “安全集外换 `_`”不同，以免破坏 `Persisted Model` 这类合法 param 值），
-  所有引擎 stderr 诊断经 `note()` 单行投影，`die_v`/`conf_print` 同样投影；
+  “安全集外换 `_`”不同，以免破坏 `Persisted Model` 这类合法 param 值）。
+  投影只覆盖实际走它的诊断：launcher 的 `note()`（`engine: want`/
+  `engine: param` 回显）与递进失败 `die_v`、conf 打印 `conf_print` 都经
+  `hapsim_line_safe_copy` 变成单物理行；runtime_shim 的 frame/ETSSTDLIB
+  事件行不走 `note()`，由 `hapsim_sanitize_event_path` 按安全集外换 `_`
+  看守（空格/`=`/CR/LF 不能伪造字段或第二行，见 §7.13）；
   `note()`/`conf_print` 的展示缓冲为 2048 B（`launcher.c` / `conf.c`）：
   ≤2047 B 的诊断逐字节不变；≥2048 B 在缓冲处截断（保留前 2047 B），且
   **不追加** `...`。这只是展示上限，解析判定不依赖它；`selftest.sh` 与
@@ -443,9 +447,9 @@ Step 2，入口见 Step 6）：
 
   | 输入 | 上限 | 依据 | 超限行为 |
   |---|---|---|---|
-  | `launcher.conf` 单行 | 64 KiB（内容，不含行终止符） | 实测正常生成的最长行 **464 B**（complex/multi-module 的 config-only 与 arkui/wm/frame/want 组合；`LD_LIBRARY_PATH` 行），留 140× 余量 | `conf-line-too-long`，exit 2 |
+  | `launcher.conf` 单行 | 64 KiB（内容，不含行终止符） | 实测正常生成的最长行 **464 B**（complex/multi-module 的 config-only 与 arkui/wm/frame/want 组合；`LD_LIBRARY_PATH` 行），留 140× 余量；**注释行同样受此上限**（实测 65,537 B 纯注释行 → `conf-line-too-long`） | `conf-line-too-long`，exit 2 |
   | `launcher.conf` 文件 | 1 MiB | 正常生成文件 ≥3.4 KiB（复核测量 3436 B/59 条目；带 `--ability` 为 3545 B/61 条目；P4-B 真实安装 conf 为 3.0 KiB/51 条目），下限余量 ≥280×；测量：`hapsim run … --config-only` 后 `wc -c` | `conf-too-large`，exit 2；先 `fstat` |
-  | `launcher.conf` 条目数（键行 + 续行） | 1024 | 正常最多 ≥59 条（复核 3436 B/59；带 `--ability` 61 条；P4-B 51 条），下限余量 ≥16× | `conf-too-many-keys`，exit 2 |
+  | `launcher.conf` 条目数（键行 + 续行） | 1024 | 正常最多 ≥59 条（复核 3436 B/59；带 `--ability` 61 条；P4-B 51 条），下限余量 ≥16×；**只计解析后的键/续行，注释/空行不计**（实测 1,025 条注释/空行 → rc=0，不触发 `conf-too-many-keys`） | `conf-too-many-keys`，exit 2 |
   | `param_file`/`persist.para` 单行 | 64 KiB | 与 conf 对齐；dev sysroot 的 `system.para`/`hapsim.para` 远小于此 | `param-line-too-long`，exit 2 |
   | `param_file`/`persist.para` 文件 | 1 MiB | 与 conf 对齐，正常 param 文件为 KB 级 | `param-too-large`，exit 2；先 `fstat` |
   | `param_file`/`persist.para` 行数 | 4096 | 与 conf 对齐；正常 param 文件数百行以内。**注释行/空行也计入**（实测 `#`×4097 与空行×4097 均触发）；conf 条目数只计解析后的键/续行，不计注释/空行 | `param-too-many-lines`，exit 2 |
@@ -454,12 +458,15 @@ Step 2，入口见 Step 6）：
   `persist.para` 仍是只读用户状态：上限检查不写回、不改权限口径。
 
   **两个 64 KiB 不是同一道防线**：CLI 上限检查的是**单个 argv 元素**
-  （含 `--key=value` 整体），收下后由 `--ps`/`--pi` 等拼进
-  `launcher.conf` 的一行；engine 上限检查的是**生成后的 conf 行**
-  （键名前缀 + 值）。因此一个恰好 64 KiB 的 argv 仍可能在 conf 中超出
-  64 KiB，被 engine 延迟拒绝为 `conf-line-too-long`（不是安全缺陷，是
-  两道不同量纲的检查）。端到端用例 `limits.cli_generated_conf_line`
-  钉住该形状：CLI rc=0 写出 conf，engine `--check` rc=2。
+  （含 `--key=value` 整体），收下后由 `--ps`/`--pi` 等写进
+  `launcher.conf`；engine 上限检查的是**生成后的 conf 行**。端到端用例
+  `limits.cli_generated_conf_line` 的溢出点不是 `--ps` 键行，而是一条
+  want 注释行 `#   --{tag} {key} {value}`
+  （`crates/hapsim-launch/src/lib.rs:717-723`，13 字节前缀 +
+  `escape_value` 展开）：`#   --ps big ppp…` 共 65,549 B（该 conf 第 63
+  行），超过 64 KiB。因此一个恰好 64 KiB 的 argv 加上前缀/转义后仍可能
+  超限，被 engine 延迟拒绝为 `conf-line-too-long`（不是安全缺陷，是两道
+  不同量纲的检查）；用例钉住 CLI rc=0 写出 conf、engine `--check` rc=2。
 - **规模与时间**：165 例（P6-E 140 + P6-F 25：22 个上限两侧 + 2 个
   FIFO 非规则流 + 1 个 CLI→engine 端到端），fuzz 体 ≤60 s 硬预算（实测
   ~0.4 s）；门禁内把变异器跑两遍并 `cmp`，同一提交逐字节一致；
@@ -467,10 +474,16 @@ Step 2，入口见 Step 6）：
   直通 → 21 个注入 case 红；把 `collect_utf8_args` 改成 lossy → 4 个非
   UTF-8 case 红；P6-F 三个上限突变（conf 单行、param 单行、CLI argv）分别
   使 `limits.conf_line_over`、`limits.param_line_over` + `limits.persist_line_over`、
-  `limits.cli_arg_{over,inline_over,json_over}` 变红；五处 `>`→`>=` 逐一
-  突变分别使对应的 `limits.*_at` 变红（at 用例断言 rc==0，不是只看
-  “没有 expected_reason”）；摘掉 fstat 只使钉 fstat detail 的 size_over
-  变红，关掉字节计数只使 FIFO 用例变红，两层不会互相掩盖。
+  `limits.cli_arg_{over,inline_over,json_over}` 变红；五处 `>`→`>=` 的
+  突变→用例映射（at 用例断言 rc==0，不是只看“没有 expected_reason”）：
+  conf 单行 → `limits.conf_line_at`；conf 条目数 → `limits.conf_keys_at`；
+  CLI argv → `limits.cli_arg_at` + `limits.cli_generated_conf_line`（后者
+  也传恰好 64 KiB argv，CLI 会在写出 conf 前拒绝）；param 侧两处都经
+  `param_load_file_layer`（launcher.c:419），各红 2 个用例——param 单行 →
+  `limits.param_line_at` + `limits.persist_line_at`，param 行数 →
+  `limits.param_lines_at` + `limits.persist_lines_at`。摘掉 fstat 只使钉
+  fstat detail 的 size_over 变红，关掉字节计数只使 FIFO 用例变红，两层
+  不会互相掩盖。
 - **不覆盖及原因**：资源耗尽压测（GB 级文件、百万行）仍不做——上限不等于
   压测，且会拖死测试机/超 60 s；本面只证明“超限 fail-closed”。**非规则
   文件/无终止符流**（如 `/dev/zero`）不受字节计数约束，会增长到缺键或

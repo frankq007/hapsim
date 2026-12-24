@@ -36,3 +36,13 @@ mkdir -p "$fake"
     -Wl,-soname,libutils.z.so -o "$fake/libutils.z.so" "$here/fake_utils.c"
 
 LD_LIBRARY_PATH="$fake" "$out/semantics_test"
+
+# The runtime shim's ETSSTDLIB path line goes through the shared event
+# sanitizer (native/engine/event_sanitize.c).  The shim itself needs the OHOS
+# runtime, so an ETSSTDLIB line cannot be exercised end to end here; drive the
+# helper directly and pin that space/"="/CR/LF cannot forge a field or a line.
+"$cc" -std=c11 -O2 -Wall -Wextra -Werror \
+    -I"$shims/../engine" \
+    -o "$out/sanitize_test" "$shims/../engine/event_sanitize.c" \
+    "$here/sanitize_test.c"
+"$out/sanitize_test"

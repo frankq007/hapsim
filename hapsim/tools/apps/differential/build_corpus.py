@@ -202,6 +202,18 @@ def samples():
     yield ("rich-good", "rich-good.hap", "rich baseline",
            "control-good", zip_bytes(rich_entries(rich_module())))
 
+    # Accept-side samples for the bundleName rule: the two length endpoints and
+    # an uppercase first letter.  Without these the "accepted by the device"
+    # half of the rule would be an inference from the negative rows only.
+    for sample_id, bundle, note in [
+        ("rich-bundle-7", "abcdefg", "7-byte minimum"),
+        ("rich-bundle-128", "a." + "b" * 126, "128-byte maximum"),
+        ("rich-bundle-upper", "Com.Example.App", "uppercase first letter"),
+    ]:
+        yield (sample_id, sample_id + ".hap",
+               "rich baseline bundleName=" + bundle + " (" + note + ")",
+               "bundle-name-accepted", zip_bytes(rich_entries(rich_module(bundle))))
+
     module = rich_module()
     del module["app"]["versionName"]
     yield ("rich-version-missing", "rich-version-missing.hap",

@@ -1577,7 +1577,11 @@ p4a_fail bad-long "$hap_dir/bad-metadata-long.hap" hap-metadata-invalid
 # Preflight must refuse these so a real install cannot fail later with
 # "install parse profile prop check error" (docs/P6-DIFFERENTIAL.md).
 p4a_fail bad-bundle-digit "$hap_dir/bad-bundle-digit.hap" hap-metadata-invalid 1com.example.app
+grep -qF "character '1' at byte 0 is not allowed" "$tmp/p4a-bad-bundle-digit.err" \
+    || { cat "$tmp/p4a-bad-bundle-digit.err"; fail "P4-A bad-bundle-digit: missing the first-byte detail"; }
 p4a_fail bad-bundle-short "$hap_dir/bad-bundle-short.hap" hap-metadata-invalid abcdef
+grep -qF "6 bytes is shorter than the 7-byte minimum" "$tmp/p4a-bad-bundle-short.err" \
+    || { cat "$tmp/p4a-bad-bundle-short.err"; fail "P4-A bad-bundle-short: missing the minimum-length detail"; }
 bad_bundle_long=com.
 bad_bundle_i=0
 while [ "$bad_bundle_i" -lt 125 ]; do
@@ -1585,7 +1589,11 @@ while [ "$bad_bundle_i" -lt 125 ]; do
     bad_bundle_i=$((bad_bundle_i + 1))
 done
 p4a_fail bad-bundle-long "$hap_dir/bad-bundle-long.hap" hap-metadata-invalid "$bad_bundle_long"
+grep -qF "129 bytes exceeds the 128-byte limit" "$tmp/p4a-bad-bundle-long.err" \
+    || { cat "$tmp/p4a-bad-bundle-long.err"; fail "P4-A bad-bundle-long: missing the maximum-length detail"; }
 p4a_fail bad-bundle-hyphen "$hap_dir/bad-bundle-hyphen.hap" hap-metadata-invalid com.ex-ample.app
+grep -qF "character '-' at byte 6 is not allowed" "$tmp/p4a-bad-bundle-hyphen.err" \
+    || { cat "$tmp/p4a-bad-bundle-hyphen.err"; fail "P4-A bad-bundle-hyphen: missing the character detail"; }
 p4a_fail missing-both "$hap_dir/missing-both.hap" hap-entry-missing
 p4a_fail mismatch "$hap_dir/metadata-mismatch.hap" hap-metadata-mismatch
 # P6-2B: multi-module is not supported.  A HAP that needs an external shared

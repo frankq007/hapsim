@@ -1,20 +1,23 @@
-fx-good-deflate rc=0 verdict=ok
-fx-version-missing rc=0 verdict=ok
-fx-symlink rc=2 verdict=exit-2
-fx-bad-metadata-space rc=2 verdict=exit-2
-rich-good rc=0 verdict=ok
-rich-version-missing rc=0 verdict=ok
-rich-bundle-digit rc=2 verdict=exit-2
-rich-bundle-short rc=2 verdict=exit-2
-rich-bundle-long rc=2 verdict=exit-2
-rich-bundle-hyphen rc=2 verdict=exit-2
-rich-dep rc=2 verdict=exit-2
-rich-hsp rc=2 verdict=exit-2
-rich-symlink rc=2 verdict=exit-2
-rich-traversal rc=2 verdict=exit-2
-rich-nul-name rc=2 verdict=exit-2
-rich-size-under rc=2 verdict=exit-2
-rich-type-bogus rc=0 verdict=ok
-rich-no-resources rc=0 verdict=ok
-p6d-usize-over rc=2 verdict=exit-2
-p6d-dotdot rc=2 verdict=exit-2
+fx-good-deflate rc=0 verdict=ok token=ok
+fx-version-missing rc=0 verdict=ok token=ok
+fx-symlink rc=2 verdict=exit-2 token=hap-zip-unsafe
+fx-bad-metadata-space rc=2 verdict=exit-2 token=hap-metadata-invalid
+rich-good rc=0 verdict=ok token=ok
+rich-bundle-7 rc=0 verdict=ok token=ok
+rich-bundle-128 rc=0 verdict=ok token=ok
+rich-bundle-upper rc=0 verdict=ok token=ok
+rich-version-missing rc=0 verdict=ok token=ok
+rich-bundle-digit rc=2 verdict=exit-2 token=hap-metadata-invalid
+rich-bundle-short rc=2 verdict=exit-2 token=hap-metadata-invalid
+rich-bundle-long rc=2 verdict=exit-2 token=hap-metadata-invalid
+rich-bundle-hyphen rc=2 verdict=exit-2 token=hap-metadata-invalid
+rich-dep rc=2 verdict=exit-2 token=hap-module-dependency
+rich-hsp rc=2 verdict=exit-2 token=hap-shared-module
+rich-symlink rc=2 verdict=exit-2 token=hap-zip-unsafe
+rich-traversal rc=2 verdict=exit-2 token=hap-zip-unsafe
+rich-nul-name rc=2 verdict=exit-2 token=hap-zip-unsafe
+rich-size-under rc=2 verdict=exit-2 token=hap-entry-too-large
+rich-type-bogus rc=0 verdict=ok token=ok
+rich-no-resources rc=0 verdict=ok token=ok
+p6d-usize-over rc=2 verdict=exit-2 token=hap-zip-invalid
+p6d-dotdot rc=2 verdict=exit-2 token=hap-zip-unsafe

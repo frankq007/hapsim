@@ -1,0 +1,1 @@
+hapsim: hap /home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-bundle-short.hap: module.json: app.bundleName: invalid bundleName "abcdef": 6 bytes is shorter than the 7-byte minimum (reason=hap-metadata-invalid)

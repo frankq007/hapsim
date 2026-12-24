@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "hap-entry-too-large",
+    "message": "hap /home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-size-under.hap: entry \"module.json\" inflates past its declared size (reason=hap-entry-too-large)",
+    "path": "/home/frankq/myapksim/hapsim/tools/apps/differential/corpus/rich-size-under.hap",
+    "reason": "hap-entry-too-large"
+  },
+  "schemaVersion": 1
+}

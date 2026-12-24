@@ -17,8 +17,12 @@ For every corpus sample (``corpus/manifest.tsv``):
    sample), install, record hdc's message text and error code, then uninstall
    if the install succeeded and re-check that the bundle is gone.
 
-Outputs under ``evidence/``: ``samples.tsv`` (the comparison table inputs),
-``hapsim.log``, ``device.log``, ``device-versions.txt``, ``SHA256SUMS``.
+Outputs under ``evidence/``: ``samples.tsv`` (the comparison table inputs,
+including a ``hapsim_token`` column), ``hapsim.log``, ``device.log``,
+``device-versions.txt``, ``hapsim-stdout/<id>.json`` and
+``hapsim-stderr/<id>.stderr`` (the two hapsim streams, saved separately so the
+token is auditable), and ``SHA256SUMS`` (relative paths; run
+``sha256sum -c SHA256SUMS`` inside the evidence directory).
 
 Usage: python3 -I tools/apps/differential/run_diff.py [--cli PATH] [--out DIR]
 """
@@ -51,10 +55,47 @@ INSTALL_OK = "install bundle successfully"
 ERROR_RE = re.compile(r"code:(\d+)\s+error:\s*([^\n]*)")
 
 
-def run(cmd, timeout=180):
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+def run_split(cmd, timeout=180):
+    """Return (rc, stdout, stderr) with the two streams kept apart.
+
+    The hapsim side needs this: ``--json`` writes exactly one document to
+    stdout, while diagnostics (the human ``reason=`` line) go to stderr.
+    Merging them, as the first evidence run did, makes the JSON unparsable on
+    every failure and loses the typed token.
+    """
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           text=True, timeout=timeout)
-    return proc.returncode, proc.stdout
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def run(cmd, timeout=180):
+    """Merged form for hdc/signing, whose tools do not split meaningfully."""
+    rc, out, err = run_split(cmd, timeout)
+    return rc, out + err
+
+
+def hapsim_outcome(crc, stdout, stderr):
+    """Derive (verdict, token) from the split streams.
+
+    The token is ``error.code`` from the single JSON document; when stdout is
+    not JSON (e.g. an argv-level usage error) fall back to ``reason=`` on
+    stderr, then to ``ok``/``exit-N`` so every row has one attributable value.
+    """
+    try:
+        doc = json.loads(stdout)
+    except ValueError:
+        doc = {}
+    error = doc.get("error") if isinstance(doc, dict) else None
+    code = error.get("code") if isinstance(error, dict) else ""
+    reason = error.get("reason") if isinstance(error, dict) else ""
+    token = code or reason
+    if not token:
+        match = re.search(r"reason=([A-Za-z0-9._-]+)", stderr)
+        if match:
+            token = match.group(1)
+    if not token:
+        token = "ok" if crc == 0 else "exit-%d" % crc
+    return ("ok" if crc == 0 else "exit-%d" % crc), token
 
 
 def sha256_file(path):
@@ -280,6 +321,12 @@ def main():
         rows = []
         hapsim_log = []
         device_log = []
+        stdout_dir = os.path.join(args.out, "hapsim-stdout")
+        stderr_dir = os.path.join(args.out, "hapsim-stderr")
+        for directory in (stdout_dir, stderr_dir):
+            if os.path.isdir(directory):
+                shutil.rmtree(directory)
+            os.makedirs(directory)
         for sample in read_manifest():
             path = os.path.join(CORPUS, sample["id"] + (".hsp" if sample["id"] == "rich-hsp" else ".hap"))
             if not os.path.exists(path):
@@ -288,17 +335,19 @@ def main():
             if actual_sha != sample["sha256"]:
                 raise SystemExit("sha mismatch for %s: %s != %s"
                                  % (sample["id"], actual_sha, sample["sha256"]))
-            # 1. hapsim preflight.
-            crc, hout = run([cli, path, "--json"], timeout=60)
-            try:
-                doc = json.loads(hout)
-            except ValueError:
-                doc = {}
-            reason = ""
-            if isinstance(doc.get("error"), dict):
-                reason = doc["error"].get("reason") or doc["error"].get("code") or ""
-            hapsim_verdict = "ok" if crc == 0 else (reason or "exit-%d" % crc)
-            hapsim_log.append("%s rc=%d verdict=%s" % (sample["id"], crc, hapsim_verdict))
+            # 1. hapsim preflight.  stdout is the one JSON document; stderr is
+            # the human diagnostic.  Keep them separate and save both, so the
+            # samples.tsv token can be re-derived from the evidence alone.
+            crc, hout, herr = run_split([cli, path, "--json"], timeout=60)
+            with open(os.path.join(stdout_dir, sample["id"] + ".json"), "w",
+                      encoding="utf-8") as handle:
+                handle.write(hout)
+            with open(os.path.join(stderr_dir, sample["id"] + ".stderr"), "w",
+                      encoding="utf-8") as handle:
+                handle.write(herr)
+            hapsim_verdict, hapsim_token = hapsim_outcome(crc, hout, herr)
+            hapsim_log.append("%s rc=%d verdict=%s token=%s"
+                              % (sample["id"], crc, hapsim_verdict, hapsim_token))
             # 2. bundle name.
             bundle, bundle_err = sample_bundle(path)
             device_verdict = ""
@@ -345,6 +394,7 @@ def main():
                 "source": sample["source"],
                 "bundle": bundle,
                 "hapsim": hapsim_verdict,
+                "hapsim_token": hapsim_token,
                 "device": device_verdict,
                 "device_detail": device_detail,
                 "signed_sha256": signed_sha,
@@ -355,7 +405,8 @@ def main():
                   % (sample["id"], hapsim_verdict, device_verdict, device_detail))
 
         columns = ["id", "sha256", "category", "source", "bundle", "hapsim",
-                   "device", "device_detail", "signed_sha256", "before", "after"]
+                   "hapsim_token", "device", "device_detail", "signed_sha256",
+                   "before", "after"]
         with open(os.path.join(args.out, "samples.tsv"), "w", encoding="utf-8") as handle:
             handle.write("\t".join(columns) + "\n")
             for row in rows:
@@ -365,7 +416,10 @@ def main():
         with open(os.path.join(args.out, "device.log"), "w", encoding="utf-8") as handle:
             handle.write("\n".join(device_log) + "\n")
         with open(os.path.join(args.out, "SHA256SUMS"), "w", encoding="utf-8") as handle:
-            for name in ("samples.tsv", "hapsim.log", "device.log", "device-versions.txt"):
+            names = ["samples.tsv", "hapsim.log", "device.log", "device-versions.txt"]
+            names += ["hapsim-stdout/" + row["id"] + ".json" for row in rows]
+            names += ["hapsim-stderr/" + row["id"] + ".stderr" for row in rows]
+            for name in sorted(names):
                 handle.write("%s  %s\n" % (sha256_file(os.path.join(args.out, name)), name))
         print("P6G-DONE samples=%d" % len(rows))
         return 0

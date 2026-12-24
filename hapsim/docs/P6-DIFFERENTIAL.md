@@ -1,24 +1,32 @@
 # P6-G：静态预检 vs 模拟器 `hdc install` 差分验证（一轮证据）
 
-日期：2026-12-24。基线提交 `b50c81c`（本批在其上修复并以单独提交记录）。
+日期：2026-12-24。差分基线 `b50c81c`（`bundleName` 修复前），修复后 CLI
+为当前 HEAD `4f6845b`（P6-G 之后又合入 P6-F/P6-H 复核）。本批复核把
+“接受侧”从推断变成实测，并把 hapsim 的 stdout/stderr 分开留存。
 这是一轮**证据研究**，不是新门禁：`tools/apps/differential/` 需要运行中的
 模拟器、SDK 签名材料与 Java，未被任何 gate（包括 `run-all.sh`）调用。
 
 ## 结论摘要
 
-- 语料 **20 个样本**（4 个既有 fixture + 14 个设备可安装的“富 manifest”
-  构造 + 2 个 P6-D 变异器输出；sha256 与来源见下）。
-- 对照结果（修复后）：一致 **10**（双方接受 3 + 双方拒绝 7；其中 2 个
+- 语料 **23 个样本**（4 个既有 fixture + 17 个设备可安装的“富 manifest”
+  构造 + 2 个 P6-D 变异器输出；sha256 与来源见下）。新增的 3 个
+  接受侧样本（7 字节名、128 字节名、首字节大写）都**在设备上安装成功**。
+- 对照结果（修复后）：一致 **13**（双方接受 **6** + 双方拒绝 7；其中 2 个
   最小 fixture 的设备侧拒绝是被“缺 manifest 字段”掩盖的，单独标 `(*)`）；
-  预检拒绝/设备接受（过严）**5**；预检接受/设备拒绝（漏检候选）**3**；
-  设备不可测 **1**；设备拒绝不可归因 **1**（`p6d-usize-over`，签名/profile
-  类拒绝，见下）。
-- 唯一可修的漏检类别：**`app.bundleName` 语法**。设备 bundle manager 要求
-  7–128 字节、首字节字母、仅字母/数字/`.`/`_`（不含 `-`）；旧预检放行了
-  4 个这样的名字。本批已收紧并带 fixture/单测/突变证据（见“修复”）。
-- 其余 3 个“预检接受/设备拒绝”都属于**设备安装清单要求**，不在预检已声明
-  的输入契约内（预检只消费 bundle/module/ability/versionName）：最小
-  `module.json` 缺 `versionName`/`icon`/`label`/`minAPIVersion` 等，设备报
+  预检拒绝/设备接受（过严）**5**；预检接受/设备拒绝（**非预检输入契约 —
+  安装清单要求**）**3**；设备不可测 **1**；设备拒绝不可归因 **1**
+  （`p6d-usize-over`，签名/profile 类拒绝，见下）。
+- 唯一可修的漏检类别：**`app.bundleName` 语法**。设备 bundle manager 的
+  接受侧实测为 7–128 字节、首字节字母、仅字母/数字/`.`/`_`（不含 `-`）；
+  旧预检放行了 4 个违反该规则的名字。本批已收紧并带 fixture/单测/突变证据
+  （见“修复”）。注意：4 个负例在设备上得到**同一个**错误码 `9568344`
+  `install parse profile prop check error`，设备不区分是哪条子规则失败；
+  预检把这一次拒绝拆成 minimum/maximum/character 三种 detail，是预检自己的
+  诊断契约，不是四条独立观测到的设备规则。
+- 其余 3 个“预检接受/设备拒绝”**不是漏检**：它们都属于**设备安装清单
+  要求**，不在预检已声明的输入契约内（预检只消费
+  bundle/module/ability/versionName）：最小 `module.json` 缺
+  `versionName`/`icon`/`label`/`minAPIVersion` 等，设备报
   `install parse profile missing prop`。缺失 `versionName` 在真正的
   `run --hap` 安装路径已有 `install-version-missing`；本轮不改口径，只记为
   后续可选的 `--for-install` 严格模式。
@@ -39,20 +47,27 @@ hdc                : /opt/command-line-tools/sdk/default/openharmony/toolchains/
 signing            : SDK OpenHarmony.p12 + hap-sign-tool.jar, debug profile,
                      bundle-name = sample bundle, device-ids = guest udid
 java               : OpenJDK 21.0.13.1
-hapsim             : `target/debug/hapsim` built from this tree (offline, locked)
+hapsim (post-fix)  : `target/debug/hapsim` built from current HEAD `4f6845b`
+                     + 本批（offline, locked）
+hapsim (pre-fix)   : worktree build of `b50c81c`（`bundleName` 修复前），
+                     同一份 `run_diff.py`/语料重跑
 ```
 
 完整记录：[`evidence/*/device-versions.txt`](../tools/apps/differential/evidence/post-fix/device-versions.txt)。
 
 ## 方法
 
-1. `tools/apps/differential/build_corpus.py` 确定性生成 20 个样本到
+1. `tools/apps/differential/build_corpus.py` 确定性生成 23 个样本到
    `corpus/` 与 `corpus/manifest.tsv`（sha256 + 来源 + 类别）。
    “富 manifest”样本复用 `tools/emulator/app` 的已编译 `module.json`
    结构；最小 fixture 的设备侧会被缺字段掩盖，因此设备对照只用富样本，
    最小 fixture 作为预检契约的对照并在表中标注。
 2. `tools/apps/differential/run_diff.py` 对每个样本：
-   - 跑真实 `hapsim <hap> --json`，记录 exit 与 `error.reason`；
+   - 跑真实 `hapsim <hap> --json`，**分开捕获 stdout/stderr**：stdout 是
+     唯一的 JSON 文档，stderr 是人类诊断。逐样本保存为
+     `hapsim-stdout/<id>.json` 与 `hapsim-stderr/<id>.stderr`；
+     `samples.tsv` 的 `hapsim_token` 列取 `error.code`（无 JSON 时退回
+     stderr 的 `reason=`），因此 token 可由证据单独复核；
    - 读 `app.bundleName`（CRC/尺寸谎报样本用容错读法）；
    - 用 `bundle-name` 相同、`device-ids` 含 guest UDID 的 **debug profile**
      签名副本（模拟器只接受 debug 签名；未签名 HAP 报
@@ -63,9 +78,13 @@ hapsim             : `target/debug/hapsim` built from this tree (offline, locked
      以文本判定成功/错误码；
    - 成功才 `hdc uninstall <bundle>` 并在装后复查；失败/被拒不卸载任何
      东西。全程只碰本样本自己的 bundle。
-3. 证据写入 `evidence/pre-fix/`（修复前 CLI）与 `evidence/post-fix/`
-   （修复后 CLI）；每份含 `samples.tsv`、`hapsim.log`、`device.log`、
-   `device-versions.txt`、`SHA256SUMS`。突变证据在 `evidence/mutation/`。
+3. 证据写入 `evidence/pre-fix/`（在 `b50c81c` 的 git worktree 中重建的
+   修复前 CLI）与 `evidence/post-fix/`（当前 HEAD 的 CLI）；每份含
+   `samples.tsv`、`hapsim.log`、`device.log`、`device-versions.txt`、
+   `hapsim-stdout/`、`hapsim-stderr/`、`SHA256SUMS`。突变证据在
+   `evidence/mutation/`。两份证据都用同一份 `run_diff.py` 与同一份 23 样本
+   语料生成，所以**结论**差异只来自 CLI 版本（签名副本每次重签，
+   `signed_sha256` 与签名日志时间戳本来就会变）。
 
 ## 语料与 sha256
 
@@ -76,6 +95,9 @@ hapsim             : `target/debug/hapsim` built from this tree (offline, locked
 | fx-symlink | c669d51c17b3dae832b8f07c89b1a95a47d2b2e9d722ae0e6487f725ba3483f8 | `tests/hap/symlink.hap` | symlink |
 | fx-bad-metadata-space | 71800b8440de3f979d089bb078d5a7fdf6e17b161f9f7f3c9590c2f04ecc8ff6 | `tests/hap/bad-metadata-space.hap` | bundle-name-invalid |
 | rich-good | 07b0b0400a070cdede6f925d8b07e74b7ed9b16da4785e3d643401b3086857de | rich baseline | control-good |
+| rich-bundle-7 | 233829a652c4bd83020c677456f051bfc8b521e49d0a7f1ec093ba42fd4b20eb | `bundleName=abcdefg`（7 字节下界） | bundle-name-accepted |
+| rich-bundle-128 | ef30220ac64305d0f837edbad8bf0d398bb6ed149c3d963b941d721afaac1635 | `bundleName=` 128 字节（`a.`+126b，上界） | bundle-name-accepted |
+| rich-bundle-upper | 148ddfe7e776af428448d18eca9b26eb46e8f9e41b48d09ee0c3d761462e38a8 | `bundleName=Com.Example.App`（首字节大写） | bundle-name-accepted |
 | rich-version-missing | 5620818114728362b77cb8e1c217496d30e53c609881a479273d258c6332af4b | rich baseline `app.versionName` removed | metadata-missing-field |
 | rich-bundle-digit | 872cc967bb889c706812cec92aa8631fde63c6f1d1ff36eacc4b205f2f99ebac | `bundleName=1com.example.app` | bundle-name-invalid |
 | rich-bundle-short | a964c3047a14b6f78c3ff99dd8f4241ca0147fb9d41760bcf3bdfff6782c914c | `bundleName=abcdef` | bundle-name-invalid |
@@ -104,16 +126,19 @@ P6-D 变异器本身未修改；两个 P6-D 样本用它的算子作用在富基
 
 | id | hapsim | 设备 | 一致？ | 处置 |
 |---|---|---|---|---|
-| fx-good-deflate | ok | 拒绝 `9568259 parse profile missing prop` | 否（清单差异） | 见“漏检候选” |
-| fx-version-missing | ok | 拒绝 `9568259 missing prop` | 否（清单差异） | 见“漏检候选” |
+| fx-good-deflate | ok | 拒绝 `9568259 parse profile missing prop` | 否（清单差异） | 非预检输入契约（安装清单要求） |
+| fx-version-missing | ok | 拒绝 `9568259 missing prop` | 否（清单差异） | 非预检输入契约（安装清单要求） |
 | fx-symlink | 拒绝 `hap-zip-unsafe` | 拒绝 `9568259 missing prop` `(*)` | 是（设备侧被掩盖） | 富样本复验 |
 | fx-bad-metadata-space | 拒绝 `hap-metadata-invalid` | 拒绝 `9568259 missing prop` `(*)` | 是（设备侧被掩盖） | 富样本复验 |
 | rich-good | ok | 成功 | 是 | — |
-| rich-version-missing | ok | 拒绝 `9568259 missing prop` | 否（清单差异） | 见“漏检候选” |
-| rich-bundle-digit | 拒绝 `hap-metadata-invalid` | 拒绝 `9568344 prop check error` | 是（**已修复**） | 收紧 bundleName |
-| rich-bundle-short | 拒绝 `hap-metadata-invalid` | 拒绝 `9568344 prop check error` | 是（**已修复**） | 同上 |
-| rich-bundle-long | 拒绝 `hap-metadata-invalid` | 拒绝 `9568344 prop check error` | 是（**已修复**） | 同上 |
-| rich-bundle-hyphen | 拒绝 `hap-metadata-invalid` | 拒绝 `9568344 prop check error` | 是（**已修复**） | 同上 |
+| rich-bundle-7 | ok | 成功 | 是（**接受侧实测**） | 7 字节下界 |
+| rich-bundle-128 | ok | 成功 | 是（**接受侧实测**） | 128 字节上界 |
+| rich-bundle-upper | ok | 成功 | 是（**接受侧实测**） | 首字节大写 |
+| rich-version-missing | ok | 拒绝 `9568259 missing prop` | 否（清单差异） | 非预检输入契约（安装清单要求） |
+| rich-bundle-digit | 拒绝 `hap-metadata-invalid` | 拒绝 `9568344 prop check error` | 是（**同一设备码**） | 收紧 bundleName；4 个负例共享 9568344，子规则不可区分 |
+| rich-bundle-short | 拒绝 `hap-metadata-invalid` | 拒绝 `9568344 prop check error` | 是（**同一设备码**） | 同上 |
+| rich-bundle-long | 拒绝 `hap-metadata-invalid` | 拒绝 `9568344 prop check error` | 是（**同一设备码**） | 同上 |
+| rich-bundle-hyphen | 拒绝 `hap-metadata-invalid` | 拒绝 `9568344 prop check error` | 是（**同一设备码**） | 同上 |
 | rich-dep | 拒绝 `hap-module-dependency` | 拒绝 `9568305 dependent module ... library does not exist` | 是 | 保留，设备佐证 |
 | rich-hsp | 拒绝 `hap-shared-module` | 成功 | 否（过严） | 保留：单 HAP 口径 |
 | rich-symlink | 拒绝 `hap-zip-unsafe` | 成功 | 否（过严） | 保留：安全向 |
@@ -125,10 +150,32 @@ P6-D 变异器本身未修改；两个 P6-D 样本用它的算子作用在富基
 | p6d-usize-over | 拒绝 `hap-zip-invalid` | 拒绝 `9568340 install parse no profile` `(*)` | 否（设备侧不可归因） | 记录限制 |
 | p6d-dotdot | 拒绝 `hap-zip-unsafe` | 成功 | 否（过严） | 保留：安全向 |
 
-修复前（`evidence/pre-fix/samples.tsv`）4 个 `rich-bundle-*` 行是
-`hapsim=ok / device=install-error`；修复后变为双方拒绝。其余行前后不变；
-`p6d-usize-over` 在修复前后都是 `9568340 install parse no profile`，同样
-标 `(*)`（设备侧不可归因）。
+修复前（`evidence/pre-fix/samples.tsv`，`b50c81c` worktree）4 个
+`rich-bundle-{digit,short,long,hyphen}` 行是 `hapsim=ok /
+device=install-error`；修复后变为双方拒绝。新增的 3 个接受侧样本
+（`rich-bundle-7/128/upper`）修复前后都是 `hapsim=ok / device=install-ok`，
+装前/装后设备状态均为 `absent`。其余行前后不变；`p6d-usize-over` 在修复
+前后都是 `9568340 install parse no profile`，同样标 `(*)`（设备侧不可
+归因）。
+
+### `hapsim_token` 列与样本对应（修复后）
+
+`samples.tsv` 的 `hapsim_token` 取自 stdout JSON 的 `error.code`（成功为
+`ok`）；每个 token 的原始证据在 `hapsim-stdout/<id>.json` 与
+`hapsim-stderr/<id>.stderr`，可脱离本文复核。6 个非 `ok` token：
+
+| token | 样本 |
+|---|---|
+| `hap-zip-unsafe` | fx-symlink、rich-symlink、rich-traversal、rich-nul-name、p6d-dotdot |
+| `hap-metadata-invalid` | fx-bad-metadata-space、rich-bundle-digit、rich-bundle-short、rich-bundle-long、rich-bundle-hyphen |
+| `hap-module-dependency` | rich-dep |
+| `hap-shared-module` | rich-hsp |
+| `hap-entry-too-large` | rich-size-under |
+| `hap-zip-invalid` | p6d-usize-over |
+
+`ok` 的样本：fx-good-deflate、fx-version-missing、rich-good、
+rich-bundle-7、rich-bundle-128、rich-bundle-upper、rich-version-missing、
+rich-type-bogus、rich-no-resources。
 
 ## 分类处置
 
@@ -140,7 +187,11 @@ P6-D 变异器本身未修改；两个 P6-D 样本用它的算子作用在富基
   列表是另一条路径，见 P6-2C）。
 - `p6d-usize-over` 不计入本组：设备拒绝是签名/profile 类，见“设备拒绝
   不可归因”。
-- 4 个 `rich-bundle-*`（修复后）：见“修复”。
+- 4 个 `rich-bundle-{digit,short,long,hyphen}`（修复后）：设备对四者返回
+  **同一个** `9568344 prop check error`，无法区分是长度还是字符规则先
+  触发；见“修复”。
+- 3 个 `rich-bundle-{7,128,upper}`：双方接受，是接受侧的实测证据（不是从
+  负例反推的规则）。
 - `fx-symlink`、`fx-bad-metadata-space`：双方都拒绝，但设备先因为最小
   manifest 缺字段而拒绝，不能把设备结论归因到 symlink/bundle 名；对应的
   富样本已经分别给出结论。仍计入“一致”但标 `(*)`。
@@ -160,7 +211,7 @@ P6-D 变异器本身未修改；两个 P6-D 样本用它的算子作用在富基
 
 结论：这 5 条不是“真过严”，是防御性/口径性拒绝；保留并文档化。
 
-### 漏检候选（预检接受、设备拒绝）
+### 非预检输入契约（预检接受、设备拒绝）
 
 3 条都属于**设备安装清单要求**，不是内容/安全检查的缺口：
 
@@ -200,15 +251,25 @@ P6-D 变异器本身未修改；两个 P6-D 样本用它的算子作用在富基
   `hap-metadata-invalid`、exit 2（沿用既有 token，未新增 token）。
   `module.name`/`ability.name` 保持 255 字节通用白名单（设备对它们更宽松，
   没有收紧证据）。
+- 依据（本轮实测）：接受侧 3 个富样本 `rich-bundle-7`（7 字节）、
+  `rich-bundle-128`（128 字节）、`rich-bundle-upper`（首字节大写）都
+  安装成功；负例 4 个富样本各被设备拒绝，但返回**同一个** `9568344
+  install parse profile prop check error`，设备不暴露是哪条子规则失败。
+  因此“7–128 + 首字节字母 + 字符集”是接受侧实测 + 负例边界，而
+  minimum/maximum/character 的逐条拆分是预检自己的诊断，不是四条独立的
+  设备观测。
 - 单测：
-  - `bundle_name_matches_the_device_bundle_manager`（accept/reject 两侧，
-    直接引用本差分结论）；
+  - `bundle_name_matches_the_device_bundle_manager`（accept/reject 两侧；
+    注释明确 7/128/大写是设备实测样本，其余接受名只按同一字符规则推导）；
   - `rejects_overlong_names` 改为 bundle 128/129 与 module 255/256；
   - `rejects_empty_and_dot_names` 增加 6 字节短名。
 - fixture：`tests/hap/bad-bundle-{digit,short,long,hyphen}.hap`，由
   `make_fixtures.py` 生成并提交。
 - 黑盒：`p4.sh` 新增 4 条 `p4a_fail ... hap-metadata-invalid`（含文本、
-  `--json` code/reason/path 与“未创建 data root”断言）。
+  `--json` code/reason/path 与“未创建 data root”断言），并对每条补 detail
+  子串断言，钉住 4 种分支确实可区分：`character '1' at byte 0`、
+  `6 bytes is shorter than the 7-byte minimum`、
+  `129 bytes exceeds the 128-byte limit`、`character '-' at byte 6`。
 - 突变红-还原（`evidence/mutation/`）：把首字节检查从
   `is_ascii_alphabetic` 改回 `is_ascii_alphanumeric` →
   单测 `bundle_name_matches_the_device_bundle_manager` 红、
@@ -225,6 +286,22 @@ python3 -I tools/apps/differential/build_corpus.py
 tools/emulator/start.sh            # 若尚未运行；结束用 stop.sh
 python3 -I tools/apps/differential/run_diff.py --out /tmp/p6g-evidence
 # 固定证据：--out tools/apps/differential/evidence/post-fix
+
+# 3) 修复前 CLI：在 b50c81c 的 git worktree 中按 p1.sh 相同的
+#    offline/locked 设置构建 hapsim-cli，再用同一份语料跑一遍
+git worktree add --detach /tmp/hapsim-prefix b50c81c
+( cd /tmp/hapsim-prefix/hapsim && \
+  RUSTUP_HOME=/path/to/hapsim/.work/toolchain/rustup \
+  CARGO_HOME=/path/to/hapsim/.work/toolchain/cargo \
+  /path/to/hapsim/.work/toolchain/cargo/bin/cargo build -q --offline --locked -p hapsim-cli )
+python3 -I tools/apps/differential/run_diff.py \
+  --cli /tmp/hapsim-prefix/hapsim/target/debug/hapsim \
+  --out tools/apps/differential/evidence/pre-fix
+git worktree remove --force /tmp/hapsim-prefix
+
+# 4) 证据自校验（在每个证据目录内）
+cd tools/apps/differential/evidence/post-fix && sha256sum -c SHA256SUMS
+cd ../pre-fix && sha256sum -c SHA256SUMS
 ```
 
 `run_diff.py` 的前置：`hdc list targets` 恰好一个目标、`bm get -u` 可读
@@ -232,9 +309,11 @@ UDID、`hap-sign-tool.jar`/`OpenHarmony.p12` 存在。任何一条不满足即�
 不会猜设备。
 
 `run_diff.py` 每次运行都会把样本重新签名到新的 `/tmp/hapsim-p6g-*/`
-路径，因此证据里记录的绝对路径不可复现；可复核的是各
-`evidence/*/samples.tsv` 的逐行结论与 `SHA256SUMS`（对 `samples.tsv`/
-日志/版本文件本身的哈希，不含签名副本）。
+路径，因此证据里记录的签名绝对路径不可复现；可复核的是各
+`evidence/*/samples.tsv` 的逐行结论（含 `hapsim_token`）、
+`hapsim-stdout/`/`hapsim-stderr/` 的原始流，以及 `SHA256SUMS`（对
+`samples.tsv`、日志、版本文件、逐样本 stdout/stderr 的哈希，不含签名
+副本）。`sha256sum -c SHA256SUMS` 在证据目录内必须全部 `OK`。
 
 ## 未覆盖 / 限制
 
@@ -264,9 +343,10 @@ tools/apps/differential/
 ├── build_corpus.py                     # 确定性语料生成
 ├── run_diff.py                         # hapsim + 签名 + 安装/卸载 + 落表
 ├── corpus/manifest.tsv                 # id / sha256 / source / category
-├── corpus/*.hap|hsp                    # 20 个样本（含 2 MiB size-lie 样本）
+├── corpus/*.hap|hsp                    # 23 个样本（含 2 MiB size-lie 样本）
 └── evidence/
-    ├── pre-fix/{samples.tsv,hapsim.log,device.log,device-versions.txt,SHA256SUMS}
+    ├── pre-fix/{samples.tsv,hapsim.log,device.log,device-versions.txt,
+    │            hapsim-stdout/,hapsim-stderr/,SHA256SUMS}
     ├── post-fix/{同上}
     └── mutation/{red.txt,green.txt}
 ```
