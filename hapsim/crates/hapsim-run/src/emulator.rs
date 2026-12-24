@@ -1682,14 +1682,44 @@ mod tests {
         path
     }
 
+    /// `Command::spawn` can report ETXTBSY when another test thread forks
+    /// while `command_script` still holds the script's write descriptor: that
+    /// child inherits the descriptor, so the exec sees a busy text file even
+    /// though this thread has since closed its copy.  Retry only that symptom,
+    /// briefly; any other spawn failure, and every successful spawn
+    /// (including a timeout), is returned unchanged.  `run_command` keeps its
+    /// semantics — this is a test-side fixture concern.
+    fn run_command_retrying_text_busy(
+        program: &Path,
+        args: &[String],
+        timeout: Duration,
+    ) -> CmdOutput {
+        for _ in 0..40 {
+            let out = run_command(program, args, timeout);
+            let text_busy = out
+                .spawn_error
+                .as_ref()
+                .is_some_and(|err| err.to_string().contains("Text file busy"));
+            if !text_busy {
+                return out;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        run_command(program, args, timeout)
+    }
+
     #[test]
     fn a_timed_out_command_keeps_its_shape() {
         let script = command_script("timeout-shape", "#!/bin/sh\nsleep 30\n");
-        let out = run_command(&script, &[], Duration::from_millis(200));
+        let out = run_command_retrying_text_busy(&script, &[], Duration::from_millis(200));
+        assert!(
+            out.spawn_error.is_none(),
+            "spawn failed instead of timing out: {:?}",
+            out.spawn_error
+        );
         assert!(out.timed_out);
         assert!(!out.ok);
         assert_eq!(out.code, None);
-        assert!(out.spawn_error.is_none());
         let _ = fs::remove_dir_all(script.parent().unwrap());
     }
 
@@ -1702,8 +1732,13 @@ mod tests {
         // so an unbounded join shows up as a slow red, not a pass at 5 s.
         let script = command_script("timeout-grandchild", "#!/bin/sh\nsleep 10 &\nsleep 30\n");
         let started = Instant::now();
-        let out = run_command(&script, &[], Duration::from_millis(200));
+        let out = run_command_retrying_text_busy(&script, &[], Duration::from_millis(200));
         let elapsed = started.elapsed();
+        assert!(
+            out.spawn_error.is_none(),
+            "spawn failed instead of timing out: {:?}",
+            out.spawn_error
+        );
         assert!(out.timed_out);
         assert!(!out.ok);
         assert!(
