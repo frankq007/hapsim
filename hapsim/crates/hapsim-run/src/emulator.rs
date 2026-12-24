@@ -351,7 +351,7 @@ pub(crate) struct Failure {
 }
 
 impl Failure {
-    fn config(reason: &'static str, detail: impl Into<String>) -> Failure {
+    pub(crate) fn config(reason: &'static str, detail: impl Into<String>) -> Failure {
         Failure {
             reason,
             detail: detail.into(),
@@ -604,7 +604,7 @@ pub(crate) fn resolve_hdc(explicit: Option<&Path>, emulator_dir: &Path) -> Resul
 
 /// Absolute, executable, regular file.  Relative paths resolve against the
 /// current directory, as any CLI path does.
-fn executable_path(path: &Path) -> Option<PathBuf> {
+pub(crate) fn executable_path(path: &Path) -> Option<PathBuf> {
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
         return None;
@@ -612,7 +612,7 @@ fn executable_path(path: &Path) -> Option<PathBuf> {
     Some(absolutize(path))
 }
 
-fn path_lookup(name: &str) -> Option<PathBuf> {
+pub(crate) fn path_lookup(name: &str) -> Option<PathBuf> {
     let path = env::var_os("PATH")?;
     for dir in env::split_paths(&path) {
         if dir.as_os_str().is_empty() {

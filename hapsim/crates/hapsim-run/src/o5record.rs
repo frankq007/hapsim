@@ -15,7 +15,7 @@
 //! `com.hapsim.p6complex`.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -38,9 +38,9 @@ use hapsim_o5::{
 use hapsim_profile::json::{self, Json};
 
 use crate::emulator::{
-    hdc_recv, hdc_shell, install, launch, output_summary, parse_targets, resolve_hdc,
-    run_command, select_device, settle, uninstall, wait_for_app, EmulatorPackage,
-    InstallOutcome, StepStatus,
+    executable_path, hdc_recv, hdc_shell, install, launch, output_summary, parse_targets,
+    path_lookup, resolve_hdc, run_command, select_device, settle, uninstall, wait_for_app,
+    EmulatorPackage, Failure, InstallOutcome, StepStatus, HDC_MISSING,
 };
 
 /// The app whose fixed built-in step scripts remain available without a file.
@@ -791,10 +791,11 @@ fn allow_emu_skip() -> bool {
 }
 
 /// A skip is a single stderr line and no OK/DONE event; the exit is 2 unless
-/// the shared `HAPSIM_ALLOW_EMU_SKIP=1` soft-gate switch is set.
-fn record_skipped(request: &RecordRequest, reason: &'static str) -> RecordResult {
+/// the shared `HAPSIM_ALLOW_EMU_SKIP=1` soft-gate switch is set.  The switch
+/// is a parameter so the mapping is testable without mutating env.
+fn record_skipped(request: &RecordRequest, reason: &'static str, allow_skip: bool) -> RecordResult {
     eprintln!("HAPSIM-O5-SKIPPED reason={reason}");
-    let exit = if allow_emu_skip() { 0 } else { 2 };
+    let exit = if allow_skip { 0 } else { 2 };
     let mut root = BTreeMap::new();
     root.insert("schemaVersion".to_string(), Json::Num(1.0));
     root.insert("kind".to_string(), Json::Str("hapsim-o5-record".to_string()));
@@ -837,9 +838,15 @@ fn emulator_scripts(
     Some((start, stop))
 }
 
-fn emulator_scripts_from_env(request: &RecordRequest) -> Option<(PathBuf, PathBuf)> {
-    let repo_root = hapsim_dscore::dev_repo_root();
-    emulator_scripts(request.emulator_start.as_deref(), repo_root.as_deref())
+/// Map the resolved start/stop pair to the unattended end: no resolvable
+/// start script is the `missing-emulator` skip (stop derives from start, so
+/// there is no second exit).  `unattended_inner` calls this so the mapping —
+/// not just the helper value — is what the unit tests pin.
+fn emulator_scripts_end(
+    explicit: Option<&Path>,
+    repo_root: Option<&Path>,
+) -> Result<(PathBuf, PathBuf), UnattendedEnd> {
+    emulator_scripts(explicit, repo_root).ok_or(UnattendedEnd::Skipped(O5_SKIP_MISSING_EMULATOR))
 }
 
 fn executable(path: &Path) -> bool {
@@ -979,7 +986,13 @@ impl EmulatorGuard {
         };
         let out = run_command(&stop, &[], self.timeout);
         if out.spawn_error.is_none() && !out.timed_out && out.ok {
-            eprintln!("HAPSIM-O5-EMULATOR-STOP ok");
+            // Real stop.sh exits 0 with "instance <name> is not running" when
+            // the process is already gone: a successful stop, but not proof
+            // that anything running was stopped.
+            eprintln!(
+                "HAPSIM-O5-EMULATOR-STOP ok detail={}",
+                stop_detail(&out.text())
+            );
         } else {
             eprintln!(
                 "HAPSIM-RECORD-WARN reason=emulator-stop-failed detail={}",
@@ -996,6 +1009,16 @@ impl EmulatorGuard {
 impl Drop for EmulatorGuard {
     fn drop(&mut self) {
         self.stop_now();
+    }
+}
+
+/// `stopped` when stop.sh reports work, `not-running` when it found no live
+/// instance (exit 0 alone cannot tell those apart).
+fn stop_detail(output: &str) -> &'static str {
+    if output.contains("is not running") {
+        "not-running"
+    } else {
+        "stopped"
     }
 }
 
@@ -1083,34 +1106,114 @@ fn start_emulator(
     Ok((device, guard))
 }
 
-/// hdc resolution for unattended runs also honors the O4 environment the
-/// emulator scripts use (`O4_HDC`, then `$O4_CLT_ROOT/sdk/.../hdc`).
-fn resolve_unattended_hdc(
-    request: &RecordRequest,
-) -> Result<PathBuf, crate::emulator::Failure> {
-    if let Ok(hdc) = resolve_hdc(request.hdc.as_deref(), &request.emulator_dir) {
-        return Ok(hdc);
+/// Why the unattended hdc choice produced no usable hdc.  A configured source
+/// (`--hdc` or `HAPSIM_HDC`) that is set but unusable fails closed; only
+/// "nothing configured and nothing found" is the environment skip.
+enum HdcChoice {
+    Found(PathBuf),
+    Configured(Failure),
+    Missing,
+}
+
+/// hdc resolution for unattended runs.  Order is `--hdc`, `HAPSIM_HDC`, the
+/// `--emulator-dir` derivative, `PATH`, then the O4 environment the emulator
+/// scripts use (`O4_HDC`, `$O4_CLT_ROOT/sdk/.../hdc`).  The inputs are values
+/// so the skip/config mapping is unit-testable without touching env.
+fn choose_unattended_hdc(
+    explicit: Option<&Path>,
+    hapsim_hdc: Option<&OsStr>,
+    o4_hdc: Option<&OsStr>,
+    o4_clt_hdc: &Path,
+    derived: &Path,
+    path_hdc: Option<&Path>,
+) -> HdcChoice {
+    if let Some(path) = explicit {
+        return match executable_path(path) {
+            Some(found) => HdcChoice::Found(found),
+            None => HdcChoice::Configured(Failure::config(
+                HDC_MISSING,
+                format!("--hdc {} is not an executable regular file", path.display()),
+            )),
+        };
     }
-    if request.hdc.is_some() {
-        // Re-run to surface the explicit-path error unchanged.
-        return resolve_hdc(request.hdc.as_deref(), &request.emulator_dir);
+    if let Some(value) = hapsim_hdc {
+        // Set-but-unusable never falls through (resolve_hdc's contract): it
+        // is a configuration mistake, not an environment skip.
+        let path = Path::new(value);
+        return match executable_path(path) {
+            Some(found) => HdcChoice::Found(found),
+            None => HdcChoice::Configured(Failure::config(
+                HDC_MISSING,
+                format!(
+                    "HAPSIM_HDC {} is not an executable regular file",
+                    path.display()
+                ),
+            )),
+        };
     }
-    if let Some(value) = env_nonempty("O4_HDC") {
-        let path = PathBuf::from(value);
-        if executable(&path) {
-            return Ok(path);
+    for candidate in [Some(derived), path_hdc, o4_hdc.map(Path::new), Some(o4_clt_hdc)]
+        .into_iter()
+        .flatten()
+    {
+        // O4_HDC set but unusable keeps its existing behaviour: fall through
+        // to the remaining sources instead of failing closed.
+        if let Some(found) = executable_path(candidate) {
+            return HdcChoice::Found(found);
         }
     }
-    let clt = o4_clt_root()
+    HdcChoice::Missing
+}
+
+fn unattended_hdc_choice(request: &RecordRequest) -> HdcChoice {
+    let derived = request
+        .emulator_dir
+        .join("..")
+        .join("command-line-tools")
         .join("sdk")
         .join("default")
         .join("openharmony")
         .join("toolchains")
         .join("hdc");
-    if executable(&clt) {
-        return Ok(clt);
+    let o4_clt_hdc = o4_clt_root()
+        .join("sdk")
+        .join("default")
+        .join("openharmony")
+        .join("toolchains")
+        .join("hdc");
+    let hapsim_hdc = env_nonempty("HAPSIM_HDC");
+    let o4_hdc = env_nonempty("O4_HDC");
+    let path_hdc = path_lookup("hdc");
+    choose_unattended_hdc(
+        request.hdc.as_deref(),
+        hapsim_hdc.as_deref(),
+        o4_hdc.as_deref(),
+        &o4_clt_hdc,
+        &derived,
+        path_hdc.as_deref(),
+    )
+}
+
+/// Map the hdc choice to the unattended end: only a genuinely missing hdc is
+/// the environment skip; a configured-but-unusable one is exit 2.
+fn unattended_hdc_end(choice: HdcChoice) -> Result<PathBuf, UnattendedEnd> {
+    match choice {
+        HdcChoice::Found(path) => Ok(path),
+        HdcChoice::Configured(failure) => Err(UnattendedEnd::Error(config_failure(failure))),
+        HdcChoice::Missing => Err(UnattendedEnd::Skipped(O5_SKIP_MISSING_TOOLS)),
     }
-    resolve_hdc(None, &request.emulator_dir)
+}
+
+/// The session-level resolver used by `record_inner` once the unattended
+/// prelude has already accepted the environment.
+fn resolve_unattended_hdc(request: &RecordRequest) -> Result<PathBuf, Failure> {
+    match unattended_hdc_choice(request) {
+        HdcChoice::Found(path) => Ok(path),
+        HdcChoice::Configured(failure) => Err(failure),
+        HdcChoice::Missing => Err(Failure::config(
+            HDC_MISSING,
+            "no executable hdc (pass --hdc or set HAPSIM_HDC)",
+        )),
+    }
 }
 
 fn wait_for_target(
@@ -1291,10 +1394,21 @@ fn recheck_replay(request: &RecordRequest) -> Result<(), O5Error> {
 }
 
 fn record_unattended(request: &RecordRequest, start: Instant) -> RecordResult {
-    match unattended_inner(request, start) {
+    unattended_end(request, unattended_inner(request, start), allow_emu_skip())
+}
+
+/// The single mapping from an unattended end to the process result.  Only a
+/// `Skipped` end may become exit 0 under `HAPSIM_ALLOW_EMU_SKIP`; a config
+/// error (for example HAPSIM_HDC set but unusable) is always exit 2.
+fn unattended_end(
+    request: &RecordRequest,
+    end: Result<RecordResult, UnattendedEnd>,
+    allow_skip: bool,
+) -> RecordResult {
+    match end {
         Ok(result) => result,
         Err(UnattendedEnd::Error(error)) => record_failure(request, &error),
-        Err(UnattendedEnd::Skipped(reason)) => record_skipped(request, reason),
+        Err(UnattendedEnd::Skipped(reason)) => record_skipped(request, reason, allow_skip),
     }
 }
 
@@ -1303,16 +1417,7 @@ fn unattended_inner(
     start: Instant,
 ) -> Result<RecordResult, UnattendedEnd> {
     let timeout = command_timeout(request);
-    let hdc = match resolve_unattended_hdc(request) {
-        Ok(hdc) => hdc,
-        Err(err) => {
-            // An explicit --hdc is a configuration mistake, not a skip.
-            if request.hdc.is_some() {
-                return Err(UnattendedEnd::Error(config_failure(err)));
-            }
-            return Err(UnattendedEnd::Skipped(O5_SKIP_MISSING_TOOLS));
-        }
-    };
+    let hdc = unattended_hdc_end(unattended_hdc_choice(request))?;
 
     let targets = run_command(
         &hdc,
@@ -1330,9 +1435,9 @@ fn unattended_inner(
     let device = match target_list.len() {
         1 => target_list.into_iter().next().unwrap(),
         0 => {
-            let Some((start_script, stop_script)) = emulator_scripts_from_env(request) else {
-                return Err(UnattendedEnd::Skipped(O5_SKIP_MISSING_EMULATOR));
-            };
+            let repo_root = hapsim_dscore::dev_repo_root();
+            let (start_script, stop_script) =
+                emulator_scripts_end(request.emulator_start.as_deref(), repo_root.as_deref())?;
             if let Some(reason) = probe_environment_from_env(&hdc, &start_script, &stop_script) {
                 return Err(UnattendedEnd::Skipped(reason));
             }
@@ -3611,29 +3716,129 @@ mod tests {
     }
 
     #[test]
-    fn missing_checkout_root_is_the_missing_emulator_skip_value() {
+    fn missing_checkout_root_maps_to_the_missing_emulator_skip() {
+        // The helper's `None` is not the product branch: `emulator_scripts_end`
+        // is what `unattended_inner` calls, and it must yield the `Skipped`
+        // value (stop derives from start, so there is no second exit).
+        match emulator_scripts_end(None, None) {
+            Err(UnattendedEnd::Skipped(reason)) => {
+                assert_eq!(reason, O5_SKIP_MISSING_EMULATOR)
+            }
+            Err(UnattendedEnd::Error(_)) => panic!("a missing start is a skip, not an error"),
+            Ok(_) => panic!("no checkout root must not resolve a start script"),
+        }
         // An explicit --emulator-start always resolves (its existence is the
-        // probe's job); without one, only a located checkout root yields a
-        // start script.  This `None` is the value unattended_inner maps to
-        // `missing-emulator`; stop.sh is derived from start.sh, so there is no
-        // second exit.
-        assert_eq!(emulator_scripts(None, None), None);
+        // probe's job).
         let explicit = Path::new("/tmp/no-such-dir/start.sh");
-        assert_eq!(
-            emulator_scripts(Some(explicit), None),
-            Some((
-                explicit.to_path_buf(),
-                PathBuf::from("/tmp/no-such-dir/stop.sh"),
-            ))
-        );
+        let (start, stop) = emulator_scripts_end(Some(explicit), None).ok().unwrap();
+        assert_eq!(start, explicit);
+        assert_eq!(stop, PathBuf::from("/tmp/no-such-dir/stop.sh"));
         let root = Path::new("/repo");
-        assert_eq!(
-            emulator_scripts(None, Some(root)),
-            Some((
-                PathBuf::from("/repo/tools/emulator/start.sh"),
-                PathBuf::from("/repo/tools/emulator/stop.sh"),
-            ))
+        let (start, stop) = emulator_scripts_end(None, Some(root)).ok().unwrap();
+        assert_eq!(start, PathBuf::from("/repo/tools/emulator/start.sh"));
+        assert_eq!(stop, PathBuf::from("/repo/tools/emulator/stop.sh"));
+    }
+
+    /// `missing-tools` at the mapping layer for the non-probe producer: no
+    /// `--hdc` and every source unavailable is the skip `unattended_inner`
+    /// returns, not a config error.
+    #[test]
+    fn unattended_hdc_missing_maps_to_the_missing_tools_skip() {
+        let root = test_dir("hdc-choice-missing");
+        let choice = choose_unattended_hdc(
+            None,
+            None,
+            None,
+            &root.join("clt-hdc"),
+            &root.join("derived-hdc"),
+            None,
         );
+        match unattended_hdc_end(choice) {
+            Err(UnattendedEnd::Skipped(reason)) => assert_eq!(reason, O5_SKIP_MISSING_TOOLS),
+            Err(UnattendedEnd::Error(_)) => panic!("nothing configured is a skip"),
+            Ok(_) => panic!("no source must not resolve"),
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn explicit_hdc_missing_is_a_config_error() {
+        let root = test_dir("hdc-choice-explicit");
+        let choice = choose_unattended_hdc(
+            Some(&root.join("no-such-hdc")),
+            None,
+            None,
+            &root.join("clt-hdc"),
+            &root.join("derived-hdc"),
+            None,
+        );
+        match unattended_hdc_end(choice) {
+            Err(UnattendedEnd::Error(err)) => {
+                assert_eq!(err.reason, HDC_MISSING);
+                assert_eq!(err.exit, 2);
+                assert!(err.detail.contains("--hdc"), "{}", err.detail);
+            }
+            Err(UnattendedEnd::Skipped(_)) => panic!("--hdc is a config error, not a skip"),
+            Ok(_) => panic!("an unusable --hdc must not resolve"),
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unusable_hapsim_hdc_is_a_config_error_not_a_skip() {
+        let root = test_dir("hdc-choice-hapsim");
+        // An executable O4 fallback must not rescue a broken HAPSIM_HDC.
+        let o4 = fake_executable(&root, "o4-hdc", "#!/bin/sh\nexit 0\n");
+        let choice = choose_unattended_hdc(
+            None,
+            Some(OsStr::new("/nonexistent/hdc")),
+            Some(o4.as_os_str()),
+            &root.join("clt-hdc"),
+            &root.join("derived-hdc"),
+            None,
+        );
+        match unattended_hdc_end(choice) {
+            Err(UnattendedEnd::Error(err)) => {
+                assert_eq!(err.reason, HDC_MISSING);
+                assert_eq!(err.exit, 2);
+                assert!(err.detail.contains("HAPSIM_HDC"), "{}", err.detail);
+            }
+            Err(UnattendedEnd::Skipped(_)) => panic!("must not degrade to a skip"),
+            Ok(_) => panic!("an unusable HAPSIM_HDC must not resolve"),
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The `2,0` opt-in only ever applies to a skip.  A config error keeps
+    /// exit 2 even with the soft-gate switch on.
+    #[test]
+    fn allow_skip_never_turns_a_config_error_into_exit_zero() {
+        let root = test_dir("allow-config");
+        let mut request = dummy_request("com.hapsim.p6complex", root.join("entry.hap"));
+        request.out = root.join("out");
+        let config = unattended_end(
+            &request,
+            Err(UnattendedEnd::Error(O5Error::new(
+                HDC_MISSING,
+                "HAPSIM_HDC /nonexistent/hdc is not an executable regular file",
+                2,
+            ))),
+            true,
+        );
+        assert_eq!(config.exit, 2);
+        assert!(config.document.get("skipped").is_none());
+        // Control: the same switch on a genuine skip still exits 0.
+        let skipped = unattended_end(
+            &request,
+            Err(UnattendedEnd::Skipped(O5_SKIP_MISSING_TOOLS)),
+            true,
+        );
+        assert_eq!(skipped.exit, 0);
+        assert_eq!(
+            skipped.document.get("skipped").and_then(Json::as_bool),
+            Some(true)
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -3698,6 +3903,21 @@ mod tests {
             None
         );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_stop_event_distinguishes_stopped_from_not_running() {
+        // The real stop.sh already-gone branch.
+        assert_eq!(
+            stop_detail("instance phone7 is not running\n"),
+            "not-running"
+        );
+        // The real stop.sh stop branch, and any custom stop script.
+        assert_eq!(
+            stop_detail("stopping instance phone7 (pid 42)\nEmulator -stop rc=0\nstopped after 3s\n"),
+            "stopped"
+        );
+        assert_eq!(stop_detail(""), "stopped");
     }
 
     #[test]
