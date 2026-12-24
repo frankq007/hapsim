@@ -29,6 +29,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hapsim_dscore::effective_uid;
@@ -1411,6 +1412,58 @@ impl CmdOutput {
     }
 }
 
+/// How long the parent waits for a stdout/stderr reader after the direct child
+/// exits.  A custom `--emulator-start` may background the emulator without
+/// redirecting its stdout, so a pipe write end can stay open long after the
+/// script (and even after a timeout kill) is gone; waiting for EOF there would
+/// block indefinitely.  Returning the bytes seen so far is correct: the
+/// recorder never needs the tail of a timed-out start log, and the outcome
+/// (timeout, rc, stop) must not depend on a leaked writer.
+const READER_GRACE: Duration = Duration::from_millis(500);
+
+/// Read a pipe into a shared buffer so the parent can take a partial snapshot
+/// while the reader is still blocked on a leaked writer.
+fn spawn_reader(
+    mut pipe: impl io::Read + Send + 'static,
+    buf: Arc<Mutex<Vec<u8>>>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Ok(mut shared) = buf.lock() {
+                        shared.extend_from_slice(&chunk[..n]);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    })
+}
+
+/// Bounded reader join: return once the reader finishes or [`READER_GRACE`]
+/// elapses.  A still-running reader is detached (it ends when the last writer
+/// closes the pipe); it must never hold the caller past the bound.
+fn finish_reader(
+    handle: Option<std::thread::JoinHandle<()>>,
+    buf: &Arc<Mutex<Vec<u8>>>,
+) -> Vec<u8> {
+    let Some(handle) = handle else {
+        return Vec::new();
+    };
+    let deadline = Instant::now() + READER_GRACE;
+    while !handle.is_finished() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let bytes = buf.lock().map(|shared| shared.clone()).unwrap_or_default();
+    if handle.is_finished() {
+        let _ = handle.join();
+    }
+    bytes
+}
+
 pub(crate) fn run_command(program: &Path, args: &[String], timeout: Duration) -> CmdOutput {
     let mut child = match Command::new(program)
         .args(args)
@@ -1431,20 +1484,16 @@ pub(crate) fn run_command(program: &Path, args: &[String], timeout: Duration) ->
             }
         }
     };
-    let out_reader = child.stdout.take().map(|mut pipe| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = pipe.read_to_end(&mut buf);
-            buf
-        })
-    });
-    let err_reader = child.stderr.take().map(|mut pipe| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = pipe.read_to_end(&mut buf);
-            buf
-        })
-    });
+    let stdout_buf = Arc::new(Mutex::new(Vec::new()));
+    let stderr_buf = Arc::new(Mutex::new(Vec::new()));
+    let out_reader = child
+        .stdout
+        .take()
+        .map(|pipe| spawn_reader(pipe, Arc::clone(&stdout_buf)));
+    let err_reader = child
+        .stderr
+        .take()
+        .map(|pipe| spawn_reader(pipe, Arc::clone(&stderr_buf)));
 
     let deadline = Instant::now() + timeout;
     let mut timed_out = false;
@@ -1467,12 +1516,10 @@ pub(crate) fn run_command(program: &Path, args: &[String], timeout: Duration) ->
             }
         }
     };
-    let stdout = out_reader
-        .and_then(|handle| handle.join().ok())
-        .unwrap_or_default();
-    let stderr = err_reader
-        .and_then(|handle| handle.join().ok())
-        .unwrap_or_default();
+    // The direct child is gone, but a grandchild may still hold the pipes.
+    // Keep the existing timeout shape (timed_out/code/ok) and bound the drain.
+    let stdout = finish_reader(out_reader, &stdout_buf);
+    let stderr = finish_reader(err_reader, &stderr_buf);
     let ok = !timed_out && status.is_some_and(|status| status.success());
     CmdOutput {
         ok,
@@ -1618,6 +1665,54 @@ mod tests {
         );
         assert!(!line.contains('\n'));
         assert_eq!(line.split(' ').count(), 3);
+    }
+
+    /// A throwaway executable for `run_command` (the o5record tests have their
+    /// own copy; this keeps the process-execution semantics tested next to
+    /// the implementation).
+    fn command_script(tag: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "hapsim-run-cmd-{}-{tag}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("script.sh");
+        fs::write(&path, body).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_timed_out_command_keeps_its_shape() {
+        let script = command_script("timeout-shape", "#!/bin/sh\nsleep 30\n");
+        let out = run_command(&script, &[], Duration::from_millis(200));
+        assert!(out.timed_out);
+        assert!(!out.ok);
+        assert_eq!(out.code, None);
+        assert!(out.spawn_error.is_none());
+        let _ = fs::remove_dir_all(script.parent().unwrap());
+    }
+
+    #[test]
+    fn a_timed_out_command_returns_even_when_a_grandchild_holds_the_pipe() {
+        // The custom --emulator-start shape: the script leaves a background
+        // process alive with inherited stdout/stderr.  Killing the direct
+        // child closes nothing, so an unbounded reader join would hang here.
+        // The background writer outlives the 3 s bound below by a wide margin,
+        // so an unbounded join shows up as a slow red, not a pass at 5 s.
+        let script = command_script("timeout-grandchild", "#!/bin/sh\nsleep 10 &\nsleep 30\n");
+        let started = Instant::now();
+        let out = run_command(&script, &[], Duration::from_millis(200));
+        let elapsed = started.elapsed();
+        assert!(out.timed_out);
+        assert!(!out.ok);
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "run_command blocked on a leaked pipe writer for {elapsed:?}"
+        );
+        let _ = fs::remove_dir_all(script.parent().unwrap());
     }
 
     #[test]
