@@ -495,17 +495,25 @@ Step 2，入口见 Step 6）：
 **conf 输入校验**：`bundle`/`module`/`ability` 等来自 HAP 的字段在进入
 `Plan` 之前必须通过 `hapsim_plan::hap_meta::validate_metadata`：
 
-| 字段 | 允许字符 | 首字符 | 上限 |
+| 字段 | 允许字符 | 首字符 | 长度 |
 |---|---|---|---|
-| `bundleName` | ASCII 字母数字 `.` `_` `-` | 字母数字 | 255 字节 |
-| `module.name` | ASCII 字母数字 `.` `_` `-` `$` | 字母数字/`_`/`$` | 255 字节 |
-| `ability.name` | 同 `module.name` | 同 `module.name` | 255 字节 |
+| `bundleName` | ASCII 字母数字 `.` `_`（无 `-`） | ASCII 字母 | 7–128 字节 |
+| `module.name` | ASCII 字母数字 `.` `_` `-` `$` | 字母数字/`_`/`$` | ≤255 字节 |
+| `ability.name` | 同 `module.name` | 同 `module.name` | ≤255 字节 |
 
 空串、`.`/`..`、控制字符、换行、空格、反斜杠（因此 `\n`/`\r`/`\x0a`
 这类“已转义注入”文本）、引号、`=`、`;` 一律拒绝（`usage`，exit 2）。
 `escape_value` 的 CR/LF 转义（§7.1）是最后一道防线，不能替代白名单。
 P1–P3 还没有 HAP 解析，CLI 自带的 bundleName 参数暂沿用转义路径；P4 的
 HAP 预检必须调用上述函数。
+
+`bundleName` 的 7–128 字节、首字母、无 `-` 规则不是凭空收紧：P6-G 用
+20 个样本对照模拟器 `hdc install` 实测，设备对 `1com.example.app`、
+`abcdef`、129 字节名和 `com.ex-ample.app` 都以 `install parse profile
+prop check error` 拒绝，而旧白名单会放行；因此预检改为与设备一致
+（证据与复现见 [docs/P6-DIFFERENTIAL.md](docs/P6-DIFFERENTIAL.md)）。
+`module.name`/`ability.name` 维持 255 字节的通用白名单（设备对其中若干
+形态更宽松，收紧它们没有差分证据支持）。
 
 ```ini
 var.H = .../hapsim/host

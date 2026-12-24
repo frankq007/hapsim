@@ -1,0 +1,21 @@
+id	sha256	source	category
+fx-good-deflate	56d75a70e699a43c293015f7f884c7f720af0e0f2a605cb55a8ed4b8a704e29e	tests/hap/good-deflate.hap	control-good
+fx-version-missing	020a06dfeb3b47f8f33b0476b3f387023cf9cbc4be51a016805539f3bc95a09c	tests/hap/version-missing.hap	metadata-missing-field
+fx-symlink	c669d51c17b3dae832b8f07c89b1a95a47d2b2e9d722ae0e6487f725ba3483f8	tests/hap/symlink.hap	symlink
+fx-bad-metadata-space	71800b8440de3f979d089bb078d5a7fdf6e17b161f9f7f3c9590c2f04ecc8ff6	tests/hap/bad-metadata-space.hap	bundle-name-invalid
+rich-good	07b0b0400a070cdede6f925d8b07e74b7ed9b16da4785e3d643401b3086857de	rich baseline	control-good
+rich-version-missing	5620818114728362b77cb8e1c217496d30e53c609881a479273d258c6332af4b	rich baseline app.versionName removed	metadata-missing-field
+rich-bundle-digit	872cc967bb889c706812cec92aa8631fde63c6f1d1ff36eacc4b205f2f99ebac	rich baseline bundleName=1com.example.app	bundle-name-invalid
+rich-bundle-short	a964c3047a14b6f78c3ff99dd8f4241ca0147fb9d41760bcf3bdfff6782c914c	rich baseline bundleName=abcdef	bundle-name-invalid
+rich-bundle-long	524d6659455a504eff87ad95fa8ba58f5d3df5dfad95a0d40ac17b85d5891fab	rich baseline bundleName=a.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb	bundle-name-invalid
+rich-bundle-hyphen	635bf639a29ea2814d7a0bc33f283ef10cdd321418a11a7cb4b3ef53bd6c5ba0	rich baseline bundleName=com.ex-ample.app	bundle-name-invalid
+rich-dep	0bb17be57894e0fdb08b9c6a7776de62ac3a5725755b17d3ebd07563193a2419	rich baseline module.dependencies=[library]	multi-module-dependency
+rich-hsp	385139b5ccf5d2384a75acab185fe7864ca405654a6acef09f0d44ed6f0ea9cc	rich baseline module.type=shared	hsp-standalone
+rich-symlink	3dbd4de36ad3d675b9d6092d1aef44ca8f31fb0e8a47ab05dae0ba56fecdf6ae	rich baseline + symlink entry	symlink
+rich-traversal	f91a22111b6da627d42de4ef641ef71fdee0c65ced086db71da958e7d4d33b33	rich baseline + '../evil' entry	path-traversal
+rich-nul-name	b2767790d20e258be0602c320b78f3f5cf895649c0353003fc3e6fb645e29bff	rich baseline + NUL in entry name	name-invalid
+rich-size-under	e6930f67e6335fad2c15f0468acbb57157994b11932b78f100119efbf369bd17	rich baseline module.json declared usize=1024, actual 2 MiB	size-lie-declared-under
+rich-type-bogus	9aa4cf90458383fbd28a7f8b2467b5073a4a8db88e2e594236695b1ab88ef231	rich baseline module.type=bogus	module-type-invalid
+rich-no-resources	8909f2584bab6af4f4b3e4fa72287eea63a97fe153fba8040858a1fca7f7627a	rich baseline without resources.index	resource-missing
+p6d-usize-over	84e4ce7c2d8fceca9626d30fef9e17adf1c23e4360fbf426e55ed55bbd893f58	rich baseline + p6d op=lie_usize_actual_plus_one seed=1	size-lie-declared-over
+p6d-dotdot	bc541f7cfe10786aaf8fdedf87b5310f8ededc5eb949c93a294ef80ed5c7c7ef	rich baseline + p6d op=unsafe_dotdot_name seed=1	path-traversal

@@ -1572,6 +1572,20 @@ echo "== P4-A metadata refusals"
 p4a_fail bad-newline "$hap_dir/bad-metadata-newline.hap" hap-metadata-invalid
 p4a_fail bad-space "$hap_dir/bad-metadata-space.hap" hap-metadata-invalid
 p4a_fail bad-long "$hap_dir/bad-metadata-long.hap" hap-metadata-invalid
+# P6-G: bundleName grammar measured against the emulator's bundle manager
+# (7-128 bytes, first byte a letter, then letters/digits/'.'/'_'; no '-').
+# Preflight must refuse these so a real install cannot fail later with
+# "install parse profile prop check error" (docs/P6-DIFFERENTIAL.md).
+p4a_fail bad-bundle-digit "$hap_dir/bad-bundle-digit.hap" hap-metadata-invalid 1com.example.app
+p4a_fail bad-bundle-short "$hap_dir/bad-bundle-short.hap" hap-metadata-invalid abcdef
+bad_bundle_long=com.
+bad_bundle_i=0
+while [ "$bad_bundle_i" -lt 125 ]; do
+    bad_bundle_long="${bad_bundle_long}a"
+    bad_bundle_i=$((bad_bundle_i + 1))
+done
+p4a_fail bad-bundle-long "$hap_dir/bad-bundle-long.hap" hap-metadata-invalid "$bad_bundle_long"
+p4a_fail bad-bundle-hyphen "$hap_dir/bad-bundle-hyphen.hap" hap-metadata-invalid com.ex-ample.app
 p4a_fail missing-both "$hap_dir/missing-both.hap" hap-entry-missing
 p4a_fail mismatch "$hap_dir/metadata-mismatch.hap" hap-metadata-mismatch
 # P6-2B: multi-module is not supported.  A HAP that needs an external shared

@@ -1,0 +1,81 @@
+== fx-good-deflate install rc=0
+[Info]App install path:/tmp/hapsim-p6g-se1wjg6y/fx-good-deflate-signed.hap msg:error: failed to install bundle. code:9568259 error: install parse profile missing prop. 
+AppMod finish
+== fx-version-missing install rc=0
+[Info]App install path:/tmp/hapsim-p6g-se1wjg6y/fx-version-missing-signed.hap msg:error: failed to install bundle. code:9568259 error: install parse profile missing prop. 
+AppMod finish
+== fx-symlink install rc=0
+[Info]App install path:/tmp/hapsim-p6g-se1wjg6y/fx-symlink-signed.hap msg:error: failed to install bundle. code:9568259 error: install parse profile missing prop. 
+AppMod finish
+== fx-bad-metadata-space install rc=0
+[Info]App install path:/tmp/hapsim-p6g-se1wjg6y/fx-bad-metadata-space-signed.hap msg:error: failed to install bundle. code:9568259 error: install parse profile missing prop. 
+AppMod finish
+== rich-good install rc=0
+[Info]App install path:/tmp/hapsim-p6g-se1wjg6y/rich-good-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-good uninstall rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-version-missing install rc=0
+[Info]App install path:/tmp/hapsim-p6g-se1wjg6y/rich-version-missing-signed.hap msg:error: failed to install bundle. code:9568259 error: install parse profile missing prop. 
+AppMod finish
+== rich-bundle-digit install rc=0
+[Info]App install path:/tmp/hapsim-p6g-se1wjg6y/rich-bundle-digit-signed.hap msg:error: failed to install bundle. code:9568344 error: install parse profile prop check error. 
+AppMod finish
+== rich-bundle-short install rc=0
+[Info]App install path:/tmp/hapsim-p6g-se1wjg6y/rich-bundle-short-signed.hap msg:error: failed to install bundle. code:9568344 error: install parse profile prop check error. 
+AppMod finish
+== rich-bundle-long install rc=0
+[Info]App install path:/tmp/hapsim-p6g-se1wjg6y/rich-bundle-long-signed.hap msg:error: failed to install bundle. code:9568344 error: install parse profile prop check error. 
+AppMod finish
+== rich-bundle-hyphen install rc=0
+[Info]App install path:/tmp/hapsim-p6g-se1wjg6y/rich-bundle-hyphen-signed.hap msg:error: failed to install bundle. code:9568344 error: install parse profile prop check error. 
+AppMod finish
+== rich-dep install rc=0
+[Info]App install path:/tmp/hapsim-p6g-se1wjg6y/rich-dep-signed.hap msg:error: failed to install bundle. code:9568305 error: Failed to install the HAP or HSP because the dependent module does not exist. entry's dependent module: library does not exist 
+AppMod finish
+== rich-hsp install rc=0
+[Info]App install path:/tmp/hapsim-p6g-se1wjg6y/rich-hsp-signed.hsp msg:install bundle successfully. 
+AppMod finish
+-- rich-hsp uninstall rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-symlink install rc=0
+[Info]App install path:/tmp/hapsim-p6g-se1wjg6y/rich-symlink-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-symlink uninstall rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-traversal install rc=0
+[Info]App install path:/tmp/hapsim-p6g-se1wjg6y/rich-traversal-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-traversal uninstall rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-nul-name install rc=0
+[Info]App install path:/tmp/hapsim-p6g-se1wjg6y/rich-nul-name-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-nul-name uninstall rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-type-bogus install rc=0
+[Info]App install path:/tmp/hapsim-p6g-se1wjg6y/rich-type-bogus-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-type-bogus uninstall rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== rich-no-resources install rc=0
+[Info]App install path:/tmp/hapsim-p6g-se1wjg6y/rich-no-resources-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- rich-no-resources uninstall rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish
+== p6d-usize-over install rc=0
+[Info]App install path:/tmp/hapsim-p6g-se1wjg6y/p6d-usize-over-signed.hap msg:error: failed to install bundle. code:9568340 error: install parse no profile. 
+AppMod finish
+== p6d-dotdot install rc=0
+[Info]App install path:/tmp/hapsim-p6g-se1wjg6y/p6d-dotdot-signed.hap msg:install bundle successfully. 
+AppMod finish
+-- p6d-dotdot uninstall rc=0
+[Info]App uninstall path: msg:uninstall bundle successfully. 
+AppMod finish

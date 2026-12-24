@@ -71,6 +71,8 @@ tools/                                  tools/
 | [tools/apps/complex/](tools/apps/complex/) | P6-1B 复杂 ArkTS 验证 App（多页面 router 导航、List/ForEach、media/i18n/异步）与 `--via-emulator` 真实 hdc/uitest 交互 e2e、证据与缺口记录 |
 | [tools/apps/multi-module/](tools/apps/multi-module/) | P6-2B 多模块 demo：entry HAP 依赖 shared HSP（`module.type=shared`）；构建/签名脚本、安装顺序与失败矩阵证据 |
 | [docs/P6-MULTI-MODULE.md](docs/P6-MULTI-MODULE.md) | P6-2B 多模块/HSP 现状评估：单文件多模块不存在、运行路径 fail-closed、静态预检修复（`hap-module-dependency`/`hap-shared-module`）、HSP 工程量与计划 |
+| [docs/P6-DIFFERENTIAL.md](docs/P6-DIFFERENTIAL.md) | P6-G：静态预检 vs 模拟器 `hdc install` 的一轮差分证据（20 个样本、sha256/来源、逐条结论与处置、bundleName 语法修复、复现命令与未覆盖项；不接门禁） |
+| [tools/apps/differential/](tools/apps/differential/) | P6-G 差分语料与运行器：`build_corpus.py`（确定性生成 20 个样本）、`run_diff.py`（hapsim + 调试签名 + 模拟器安装/卸载，证据落 `evidence/`）；需人工运行，非门禁 |
 | [Cargo.toml](Cargo.toml) | workspace：`crates/hapsim-{dscore,profile,plan,launch,run,hap,install,cli}` |
 | [crates/hapsim-cli/](crates/hapsim-cli/) | `hapsim` 命令：`run`（P4-A `--hap` 预检 + P4-B 安装/启动接线）、`<hap>`、`profiles`、`instances`、`path`、`completion`、`version`（workspace 八个 crate） |
 | [crates/hapsim-hap/](crates/hapsim-hap/) | P4-A HAP 预检：ZIP/DEFLATE 读取用 vendored `zip` 2.4.2（内部 `flate2` 1.1.11）；路径/符号链接/大小上限、`module.json`/`config.json` 提取与 `hap_meta` 校验；P4-B 复用同一份已校验字节做受限解压（`HapPackage`，无第三方依赖） |
@@ -117,7 +119,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 234 个：209 单元 + 25 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 235 个：210 单元 + 25 CLI 黑盒契约）+ `p1.sh` |
 | `run --via-emulator`（默认关闭）：既有 HAP 预检 → hdc 设备选择 → 安装（可重复 `--hap`，按给定顺序装 entry+HSP，失败反序回滚）→ 启动 → 截图/UITree/hilog → 单个 JSON 文档 + `HAPSIM-EMU-*` 事件；**不启动 engine**，关闭时既有输出逐字节不变 | 已实现 | `cargo test`（emulator 单测）+ `p5d3e.sh`（fake hdc 硬门禁，含 golden 回归与 P6-2C 多包矩阵）+ `p5d3e-real.sh`（真模拟器软门禁，缺前置时 skip 不是 pass） |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
@@ -129,7 +131,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 | GPU 渲染、宿主音频 | 未实现；`--renderer gpu` / `--audio host` exit 2（`HAPSIM-UNIMPL`） | `p1.sh` |
 | 退出码 1 | 已实现转发：`main(args)` 调用期未捕获异常且导出仍可解析（`bootstrap-failed`；模块顶层 throw 归 `bootstrap-entry-missing`/exit 2），CLI 原样保留子进程退出码，不改号 | `cargo test`：`crates/hapsim-cli/tests/run_contract.rs` 的 `bootstrap_failure_exit_one_is_forwarded_verbatim`（fake engine）；production 路径由 `native/engine/selftest.sh` 的 fake ArkVM（`HAPSIM_STUB_MAIN_THROW=1`）在 runtime 构建上复现 |
 | 退出码 3 | 已实现：ArkTS 运行时初始化失败（panda::JSNApi）（缺 JSNApi 符号、`CreateJSVM` 失败），是 exit 2 的诊断子码，agent 按“无法启动”处理；没有 Android 式 ANR | `p1.sh`（fake engine 断言 exit 3） |
-| HAP 预检（P4-A）：`zip` crate（central directory + DEFLATE），取 `module.json`/`config.json`，`hap_meta::validate_metadata` 已接线；同时提取 `app.versionName`/`versionCode` 与 abilities 列表（不改变既有文本/JSON 字段） | 已实现；预检本身不安装、不写 data root、不 exec、不校验签名 | `cargo test`（`hapsim-hap` 单测）+ `p4.sh`（32 个 fixture：两种压缩、FA/stage、缺条目、坏元数据、zip-slip/绝对路径/符号链接、空名/NUL/反斜杠/盘符、EOCD 少报条目、cd_size 缩短隐藏条目、前置字节（相对 cd_offset）、条目数超限、实际遍历超 4 MiB 而 cd_size 谎报、超大/zip-bomb/声明总量超限、非 ZIP、加密、bundle 不一致，以及 P4-B 的 installable-v1/v2、version-missing/version-invalid） |
+| HAP 预检（P4-A）：`zip` crate（central directory + DEFLATE），取 `module.json`/`config.json`，`hap_meta::validate_metadata` 已接线；同时提取 `app.versionName`/`versionCode` 与 abilities 列表（不改变既有文本/JSON 字段）。`app.bundleName` 采用设备 bundle manager 的语法（7–128 字节、首字节字母、字母/数字/`.`/`_`，无 `-`；P6-G 差分实测，见 [docs/P6-DIFFERENTIAL.md](docs/P6-DIFFERENTIAL.md)） | 已实现；预检本身不安装、不写 data root、不 exec、不校验签名 | `cargo test`（`hapsim-hap`/`hapsim-plan` 单测）+ `p4.sh`（36 个 fixture：两种压缩、FA/stage、缺条目、坏元数据/坏 bundleName 语法、zip-slip/绝对路径/符号链接、空名/NUL/反斜杠/盘符、EOCD 少报条目、cd_size 缩短隐藏条目、前置字节（相对 cd_offset）、条目数超限、实际遍历超 4 MiB 而 cd_size 谎报、超大/zip-bomb/声明总量超限、非 ZIP、加密、bundle 不一致，以及 P4-B 的 installable-v1/v2、version-missing/version-invalid） |
 | HAP 安装（P4-B 第 1 轮）：真实 `run --hap` 在实例锁内预检 → 安装 → 写 launcher.conf → exec；`<data-root>/data/bundles/<bundle>/<version>/` 含解压树 + `bundle.json`（0600）+ `base.hap`（0600）；同版本重装幂等、不同版本共存；失败时回滚，正常成功与本机可复现的失败都不留 `.tmp-*`/`.old-*`；若新版本已激活但删除上一版本树失败，返回 `install-atomic`、错误文本给出残留 `.old-*` 路径，新版本保持 active 且不打印 `HAPSIM-BUNDLE-INSTALLED`；锁被占用时 `install-locked` | 已实现；P4-B 第 2 轮的 bootstrap 入口已接线（见上行）；AppRunner、签名校验仍未实现 | `cargo test`（`hapsim-install` 单测：树/权限/manifest/SHA-256/幂等/共存/失败原子性）+ `p4.sh`（安装树/0600/0700/bundle.json 字段/base.hap 摘要/engine 标记、--json 单文档、幂等、共存、install-locked、版本拒绝零写、0555 失败后旧版本完好；root 跳过打印 `HAPSIM-P4B-ATOMIC-SKIPPED reason=root`） |
 | AbilityRuntime / ArkUI / 首帧 / dump-views / 输入 | 未实现（P5–P8）；只有 P0.6 的离屏绘制 spike 证据 | `spikes/p06/` |
 | native `libsamgr_proxy` / `libipc_single` 同 SONAME shim | **P5-B 语义 + P5-C framework 路径已实现**（2026-12-23）：纯 buffer 的 MessageParcel 方法透明转发真实库（Append 同时合并本地句柄表）；remote object/fd/Ashmem 用本地世代句柄表（不伪造内核对象）；`IPCObjectStub` 分发返回受控负 errno；BrokerRegistration 转发真实注册表、仅成功时记本地索引且 Unregister 删除；身份 token 稳定可复现；`CheckInputSysAbilityId` 按真实范围；**P5-C**：`GetSystemAbilityManager` 返回本地 ISystemAbilityManager sptr（40 个界面槽，加 D1/D0 与 AsObject 共 43 个 vtable 表项；P5-D 起由 `vtable_check.py` 对镜像 `_ZTV` 与本地 `local_sa.o` 的 `_ZTV8LocalSAM` 各做一次 40 槽比对），默认注册 180/401 本地 stub，Get/Check 返回真实 sptr、未注册 NULL、注销生效，broker 对本地 stub 返回类型化 -38；stub 仍非完整 IRemoteObject；未列出的导出不提供 | `tests/integration/p5.sh`（A/B/A2–A4/C/D/E1–E2 保持绿，G/H1–H3/I/I2/I4/J/J2–J7 覆盖 P5-B，新增 **B2**：`p5c_probe` 经镜像 vtable 走本地代理/注册/引用计数/注销/broker -38，含 `CheckSystemAbility(id,bool&)` 的 `isExist=1/0`；B 追加 PreConnect 到达 401 stub；新增 **A0**：`vtable_check.py` 对镜像 A/B 两组与本地 `_ZTV8LocalSAM` 各 40 槽逐槽比对，篡改任一基线或对调本地末尾两个 virtual 必须 exit 1；宿主 `native/shims/tests/run.sh` 198 checks） |
@@ -1304,7 +1306,7 @@ P5-B 目标。P3 的 SA 注册表在 ArkTS 侧，供 bootstrap 自检。
   符号链接条目与 zip-bomb，读取 `module.json`（优先）/`config.json` 后
   对 bundle/module/main ability/abilities 逐项调用
   `hap_meta::validate_metadata`。预检本身不安装、不写 data root、不 exec；
-  `p4.sh` 用 32 个提交的 fixture 断言文本/JSON 两面与「目录未创建」。
+  `p4.sh` 用 36 个提交的 fixture 断言文本/JSON 两面与「目录未创建」。
 - **P4-B**：真实 `run --hap` 在预检与版本门禁之后、实例锁内调用
   `hapsim-install`，把 HAP 原子安装到
   `data/bundles/<bundle>/<version>/`，再走既有 launcher.conf/exec 路径。

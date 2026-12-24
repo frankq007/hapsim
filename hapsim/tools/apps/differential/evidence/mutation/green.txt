@@ -1,0 +1,12 @@
+== restored: first-byte check alphabetic
+== cargo test -p hapsim-plan
+
+running 1 test
+test hap_meta::tests::bundle_name_matches_the_device_bundle_manager ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 0.00s
+
+cargo-test rc=0
+== rebuild CLI and preflight bad-bundle-digit
+hapsim: hap tests/hap/bad-bundle-digit.hap: module.json: app.bundleName: invalid bundleName "1com.example.app": character '1' at byte 0 is not allowed (the first character must be an ASCII letter; letters, digits, '.' and '_' are allowed) (reason=hap-metadata-invalid)
+fixture rc=2

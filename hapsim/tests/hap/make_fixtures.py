@@ -315,6 +315,20 @@ def main():
     write("bad-metadata-long.hap",
           zip_bytes([entry("module.json", module_json(bundle="com." + "a" * 252))]))
 
+    # P6-G: bundleName grammar the device bundle manager enforces (7-128
+    # bytes, first byte an ASCII letter, then letters/digits/'.'/'_', and no
+    # '-').  Preflight must refuse each so a real install cannot fail later
+    # with "install parse profile prop check error".  See
+    # docs/P6-DIFFERENTIAL.md.
+    write("bad-bundle-digit.hap",
+          zip_bytes([entry("module.json", module_json(bundle="1com.example.app"))]))
+    write("bad-bundle-short.hap",
+          zip_bytes([entry("module.json", module_json(bundle="abcdef"))]))
+    write("bad-bundle-long.hap",
+          zip_bytes([entry("module.json", module_json(bundle="com." + "a" * 125))]))
+    write("bad-bundle-hyphen.hap",
+          zip_bytes([entry("module.json", module_json(bundle="com.ex-ample.app"))]))
+
     # 4: no metadata at all.
     write("missing-both.hap",
           zip_bytes([entry("ets/modules.abc", b"not an abc")]))

@@ -20,14 +20,20 @@ use hapsim_dscore::{Error, Result};
 /// Longest accepted bundle/module/ability name, in bytes.
 pub const MAX_NAME_LEN: usize = 255;
 
+/// Longest accepted `app.bundleName`, in bytes.  The device bundle manager
+/// refuses a longer bundle name (`install parse profile prop check error`,
+/// measured in docs/P6-DIFFERENTIAL.md), so preflight must not accept it.
+pub const BUNDLE_MAX_LEN: usize = 128;
+
+/// Shortest accepted `app.bundleName`, in bytes.  Measured against the
+/// emulator's bundle manager: 6 bytes is refused, 7 is accepted.
+pub const BUNDLE_MIN_LEN: usize = 7;
+
 /// Longest accepted `app.versionName`, in bytes.  Version names become one
 /// install-directory component, so they are shorter than other metadata.
 pub const MAX_VERSION_LEN: usize = 64;
 
-/// Characters allowed in a bundleName (`com.example.app` style).
-const BUNDLE_CHARS: &[char] = &['.', '_', '-'];
-
-/// Characters allowed in module/ability names (Java-like identifiers).
+/// Characters allowed in a module/ability name (Java-like identifiers).
 const SYMBOL_CHARS: &[char] = &['.', '_', '-', '$'];
 
 /// Validated HAP identity carried into the launch plan.
@@ -48,10 +54,44 @@ pub fn validate_metadata(meta: &HapMetadata) -> Result<()> {
     Ok(())
 }
 
-/// `app.bundleName`: ASCII alphanumerics plus `.`, `_`, `-`; starts with an
-/// alphanumeric; at most [`MAX_NAME_LEN`] bytes; never `.`/`..`.
+/// `app.bundleName`: 7-128 bytes, first byte an ASCII letter, the rest ASCII
+/// letters, digits, `.` or `_`.  This is the device bundle manager's grammar
+/// (P6-G differential, docs/P6-DIFFERENTIAL.md); a name outside it makes
+/// `hdc install` fail with `install parse profile prop check error`.  It is
+/// intentionally stricter than the generic name whitelist: `-` is *not*
+/// accepted (the device refuses it) and names are length-bounded.
 pub fn validate_bundle_name(value: &str) -> Result<()> {
-    validate_name("bundleName", value, BUNDLE_CHARS, true)
+    if value.is_empty() {
+        return Err(Error::usage("invalid bundleName: must not be empty"));
+    }
+    if value.len() < BUNDLE_MIN_LEN {
+        return Err(Error::usage(format!(
+            "invalid bundleName {value:?}: {} bytes is shorter than the \
+             {BUNDLE_MIN_LEN}-byte minimum",
+            value.len()
+        )));
+    }
+    if value.len() > BUNDLE_MAX_LEN {
+        return Err(Error::usage(format!(
+            "invalid bundleName {value:?}: {} bytes exceeds the {BUNDLE_MAX_LEN}-byte limit",
+            value.len()
+        )));
+    }
+    for (index, c) in value.char_indices() {
+        let allowed = if index == 0 {
+            c.is_ascii_alphabetic()
+        } else {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '_')
+        };
+        if !allowed {
+            return Err(Error::usage(format!(
+                "invalid bundleName {value:?}: character {c:?} at byte {index} is not allowed \
+                 (the first character must be an ASCII letter; letters, digits, '.' and '_' \
+                 are allowed)"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// `module.name`: ASCII alphanumerics plus `.`, `_`, `-`, `$`; starts with an
@@ -148,19 +188,57 @@ mod tests {
     }
 
     #[test]
+    fn bundle_name_matches_the_device_bundle_manager() {
+        // Accepted by the emulator (docs/P6-DIFFERENTIAL.md): uppercase first
+        // letter, internal upper/digit/underscore, adjacent and trailing dots,
+        // and the exact length bounds.
+        for good in [
+            "com.example.app",
+            "Com.Example.App",
+            "abcdefg",
+            "a.b.c.d",
+            "com..example",
+            "com.example.",
+            "com.exa_mple.app",
+            "com.exa1mple.app",
+            "com.example._",
+            &("a.".to_string() + &"b".repeat(126)), // 128 bytes
+        ] {
+            assert!(validate_bundle_name(good).is_ok(), "{good:?} must be accepted");
+        }
+        // Refused by the emulator with `install parse profile prop check error`.
+        for bad in [
+            "abcdef",                   // 6 bytes, below the minimum
+            &("a.".to_string() + &"b".repeat(127)), // 129 bytes, above the maximum
+            "1com.example.app",         // first byte not a letter
+            "_com.example",             // first byte not a letter
+            "com.ex-ample.app",         // '-' is not in the device grammar
+        ] {
+            let err = validate_bundle_name(bad)
+                .expect_err("device-invalid bundle name must be refused");
+            assert_eq!(err.code(), "usage", "{bad:?}: {err}");
+        }
+    }
+
+    #[test]
     fn rejects_empty_and_dot_names() {
         assert_eq!(validate_bundle_name("").unwrap_err().code(), "usage");
         assert!(validate_bundle_name(".").is_err());
         assert!(validate_bundle_name("..").is_err());
+        assert!(validate_bundle_name("abc").is_err());
         assert!(validate_ability_name("").is_err());
     }
 
     #[test]
     fn rejects_overlong_names() {
-        let long = "a".repeat(MAX_NAME_LEN + 1);
-        let err = validate_bundle_name(&long).unwrap_err();
+        let too_long_bundle = "a".repeat(BUNDLE_MAX_LEN + 1);
+        let err = validate_bundle_name(&too_long_bundle).unwrap_err();
         assert!(err.to_string().contains("exceeds"), "{err}");
-        assert!(validate_bundle_name(&"a".repeat(MAX_NAME_LEN)).is_ok());
+        assert!(validate_bundle_name(&"a".repeat(BUNDLE_MAX_LEN)).is_ok());
+        // module/ability keep the generic 255-byte bound.
+        let long_module = "a".repeat(MAX_NAME_LEN + 1);
+        assert!(validate_module_name(&long_module).is_err());
+        assert!(validate_module_name(&"a".repeat(MAX_NAME_LEN)).is_ok());
     }
 
     #[test]
