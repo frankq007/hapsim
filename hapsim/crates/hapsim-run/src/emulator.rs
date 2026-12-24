@@ -89,10 +89,132 @@ const O_NOFOLLOW: i32 = 0o400000;
 #[cfg(not(target_os = "linux"))]
 const O_NOFOLLOW: i32 = 0;
 
+/// What one `--hap` package is.  The role comes from `module.type`, never
+/// from its position: the caller gives install order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageRole {
+    /// The one non-`shared` package: its bundle/ability are launched and its
+    /// path/hash are the top-level JSON fields.
+    Entry,
+    /// A `module.type == "shared"` package (HSP).
+    Hsp,
+}
+
+impl PackageRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PackageRole::Entry => "entry",
+            PackageRole::Hsp => "hsp",
+        }
+    }
+}
+
+/// One package in the request, already preflighted by the CLI.
+#[derive(Debug, Clone)]
+pub struct EmulatorPackage {
+    pub hap: PathBuf,
+    pub role: PackageRole,
+    /// The package's `module.name`; only tokens reach a remote-shell command
+    /// (the rollback), checked by the CLI with [`is_app_token`].
+    pub module: String,
+}
+
+/// Preflight metadata used to assign roles by content.
+#[derive(Debug, Clone)]
+pub struct PackageMeta {
+    pub hap: PathBuf,
+    pub bundle: String,
+    pub module: String,
+    pub module_type: String,
+}
+
+/// Why a package list is not a bundle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PackageProblem {
+    /// Every package is `shared`; there is nothing to launch.
+    NoEntry,
+    /// More than one non-`shared` package; the caller must give exactly one.
+    MultipleEntries { second: usize },
+    /// `metas[second].bundle` differs from `metas[first].bundle`.
+    BundleMismatch { first: usize, second: usize },
+}
+
+/// Assign roles from `module.type`: exactly one non-`shared` package is the
+/// entry, every other package must be shared.  Position is not consulted, so
+/// an entry placed before its HSPs is a valid (but device-doomed) list; the
+/// device fails the install and the rollback runs in reverse order.
+pub fn assign_roles(metas: &[PackageMeta]) -> Result<Vec<PackageRole>, PackageProblem> {
+    let entry = metas
+        .iter()
+        .position(|meta| meta.module_type != "shared")
+        .ok_or(PackageProblem::NoEntry)?;
+    if let Some(second) = metas
+        .iter()
+        .enumerate()
+        .skip(entry + 1)
+        .find(|(_, meta)| meta.module_type != "shared")
+        .map(|(index, _)| index)
+    {
+        return Err(PackageProblem::MultipleEntries { second });
+    }
+    if let Some(second) = (1..metas.len()).find(|&index| metas[index].bundle != metas[0].bundle) {
+        return Err(PackageProblem::BundleMismatch { first: 0, second });
+    }
+    Ok(metas
+        .iter()
+        .enumerate()
+        .map(|(index, _)| {
+            if index == entry {
+                PackageRole::Entry
+            } else {
+                PackageRole::Hsp
+            }
+        })
+        .collect())
+}
+
+/// Rollback order for the first `installed` packages: reverse install order.
+pub fn rollback_order(installed: usize) -> Vec<usize> {
+    (0..installed).rev().collect()
+}
+
+/// One package's progress in the report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepStatus {
+    Ok,
+    Failed,
+    Skipped,
+}
+
+impl StepStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StepStatus::Ok => "ok",
+            StepStatus::Failed => "failed",
+            StepStatus::Skipped => "skipped",
+        }
+    }
+}
+
+/// The per-package record in the JSON document, in install order.
+#[derive(Debug, Clone)]
+pub struct PackageReport {
+    pub role: PackageRole,
+    pub hap: PathBuf,
+    pub hap_sha256: String,
+    pub module: String,
+    pub install: StepStatus,
+    /// Set only when a rollback was attempted for this package.
+    pub uninstall: Option<StepStatus>,
+}
+
 /// Everything the emulator path needs, already validated by the CLI.
 #[derive(Debug, Clone)]
 pub struct EmulatorRequest {
-    pub hap: PathBuf,
+    /// Install order exactly as given by the caller.
+    pub packages: Vec<EmulatorPackage>,
+    /// Index of the one entry package in `packages`.
+    pub entry: usize,
     pub bundle: String,
     pub module: String,
     pub ability: String,
@@ -121,6 +243,7 @@ pub struct EvidenceFile {
 /// The single stdout document and the process exit code.
 #[derive(Debug, Clone)]
 pub struct EmulatorReport {
+    /// The entry package's path (top-level compatibility field).
     pub hap: PathBuf,
     pub hap_sha256: String,
     pub bundle: String,
@@ -135,6 +258,8 @@ pub struct EmulatorReport {
     /// the default and an explicit value are distinguishable in the document.
     /// Kept even when collection fails.
     pub hilog_tag: String,
+    /// Every `--hap` in install order, with its install/rollback outcome.
+    pub packages: Vec<PackageReport>,
     pub app_started: bool,
     pub exit_code: u8,
     pub failure_reason: Option<&'static str>,
@@ -172,6 +297,38 @@ impl EmulatorReport {
         root.insert("evidence".to_string(), Json::Obj(evidence));
         root.insert("hilogLines".to_string(), Json::Num(self.hilog_lines as f64));
         root.insert("hilogTag".to_string(), Json::Str(self.hilog_tag.clone()));
+        let packages = self
+            .packages
+            .iter()
+            .map(|package| {
+                let mut entry = BTreeMap::new();
+                entry.insert(
+                    "role".to_string(),
+                    Json::Str(package.role.as_str().to_string()),
+                );
+                entry.insert("hap".to_string(), Json::Str(package.hap.display().to_string()));
+                entry.insert(
+                    "hapSha256".to_string(),
+                    Json::Str(package.hap_sha256.clone()),
+                );
+                entry.insert(
+                    "module".to_string(),
+                    Json::Str(package.module.clone()),
+                );
+                entry.insert(
+                    "install".to_string(),
+                    Json::Str(package.install.as_str().to_string()),
+                );
+                if let Some(uninstall) = package.uninstall {
+                    entry.insert(
+                        "uninstall".to_string(),
+                        Json::Str(uninstall.as_str().to_string()),
+                    );
+                }
+                Json::Obj(entry)
+            })
+            .collect();
+        root.insert("packages".to_string(), Json::Arr(packages));
         root.insert("appStarted".to_string(), Json::Bool(self.app_started));
         root.insert("exitCode".to_string(), Json::Num(self.exit_code as f64));
         if let Some(reason) = self.failure_reason {
@@ -213,9 +370,21 @@ impl Failure {
 /// Run the whole emulator path.  Events go to stderr as they happen; the
 /// returned report is the only thing the caller prints to stdout.
 pub fn run(request: &EmulatorRequest) -> EmulatorReport {
-    let hap = absolutize(&request.hap);
+    let entry = &request.packages[request.entry];
+    let packages = request
+        .packages
+        .iter()
+        .map(|package| PackageReport {
+            role: package.role,
+            hap: absolutize(&package.hap),
+            hap_sha256: String::new(),
+            module: package.module.clone(),
+            install: StepStatus::Skipped,
+            uninstall: None,
+        })
+        .collect();
     let mut report = EmulatorReport {
-        hap,
+        hap: absolutize(&entry.hap),
         hap_sha256: String::new(),
         bundle: request.bundle.clone(),
         module: request.module.clone(),
@@ -225,6 +394,7 @@ pub fn run(request: &EmulatorRequest) -> EmulatorReport {
         evidence: Vec::new(),
         hilog_lines: 0,
         hilog_tag: request.hilog_tag.clone(),
+        packages,
         app_started: false,
         exit_code: 0,
         failure_reason: None,
@@ -253,11 +423,15 @@ pub fn run(request: &EmulatorRequest) -> EmulatorReport {
 }
 
 fn run_inner(request: &EmulatorRequest, report: &mut EmulatorReport) -> Result<(), Failure> {
-    // Hash the HAP first: preflight already accepted it, and every document
-    // we emit on a later failure then still identifies exactly what was run.
-    let hap_bytes = fs::read(&report.hap)
-        .map_err(|err| Failure::config(CONFIG, format!("cannot read HAP: {err}")))?;
-    report.hap_sha256 = sha256_hex(&hap_bytes);
+    // Hash every package first: preflight already accepted them, and each
+    // document we emit on a later failure then still identifies exactly what
+    // was run.  The top-level `hap`/`hapSha256` stay the entry package's.
+    for package in &mut report.packages {
+        let bytes = fs::read(&package.hap)
+            .map_err(|err| Failure::config(CONFIG, format!("cannot read HAP: {err}")))?;
+        package.hap_sha256 = sha256_hex(&bytes);
+    }
+    report.hap_sha256 = report.packages[request.entry].hap_sha256.clone();
 
     // The data root/instance contract is the same one `run` enforces; nothing
     // is written before it passes.
@@ -282,7 +456,69 @@ fn run_inner(request: &EmulatorRequest, report: &mut EmulatorReport) -> Result<(
     );
     report.device = Some(device.clone());
 
-    install(&hdc, &device, &report.hap, timeout)?;
+    // Install in exactly the caller's order.  No dependency is resolved and
+    // nothing is reordered: an entry placed before its HSPs fails on device,
+    // which is the same fail-closed path as a missing HSP.
+    let total = request.packages.len();
+    let mut installed = 0usize;
+    for (index, package) in request.packages.iter().enumerate() {
+        match install(&hdc, &device, &package.hap, timeout) {
+            InstallOutcome::Ok => {
+                report.packages[index].install = StepStatus::Ok;
+                installed += 1;
+                if total > 1 {
+                    eprintln!(
+                        "HAPSIM-EMU-INSTALL pkg={}/{} module={} ok",
+                        index + 1,
+                        total,
+                        sanitize_event_value(&package.module)
+                    );
+                }
+            }
+            InstallOutcome::Spawn => {
+                report.packages[index].install = StepStatus::Failed;
+                return Err(Failure::config(HDC_MISSING, "cannot execute hdc"));
+            }
+            InstallOutcome::Failed {
+                exit_label,
+                timed_out,
+                summary,
+            } => {
+                report.packages[index].install = StepStatus::Failed;
+                let timeout_note = if timed_out { " (timeout)" } else { "" };
+                let mut detail = if total == 1 {
+                    format!("hdc install rc={exit_label}{timeout_note}")
+                } else {
+                    format!(
+                        "package {}/{} module={} role={}: hdc install rc={exit_label}{timeout_note}",
+                        index + 1,
+                        total,
+                        package.module,
+                        package.role.as_str()
+                    )
+                };
+                if total > 1 && !summary.is_empty() {
+                    detail.push_str("; output: ");
+                    detail.push_str(&summary);
+                }
+                let rolled = rollback(
+                    &hdc,
+                    &device,
+                    &request.bundle,
+                    &request.packages,
+                    &mut report.packages,
+                    installed,
+                    total,
+                    timeout,
+                );
+                if total > 1 {
+                    detail.push_str("; rollback: ");
+                    detail.push_str(&rolled);
+                }
+                return Err(Failure::run(INSTALL_FAILED, detail));
+            }
+        }
+    }
     eprintln!(
         "HAPSIM-EMU-INSTALL ok device={}",
         sanitize_event_value(&device)
@@ -532,7 +768,20 @@ fn select_device(hdc: &Path, wanted: Option<&str>, timeout: Duration) -> Result<
 // ---------------------------------------------------------------------------
 // install / launch
 
-fn install(hdc: &Path, device: &str, hap: &Path, timeout: Duration) -> Result<(), Failure> {
+enum InstallOutcome {
+    Ok,
+    /// The process could not be started at all.
+    Spawn,
+    /// Ran, but did not print the success marker (or timed out / exited
+    /// non-zero).  `summary` is a one-line digest of the device output.
+    Failed {
+        exit_label: String,
+        timed_out: bool,
+        summary: String,
+    },
+}
+
+fn install(hdc: &Path, device: &str, hap: &Path, timeout: Duration) -> InstallOutcome {
     let args = vec![
         "-t".to_string(),
         device.to_string(),
@@ -542,20 +791,117 @@ fn install(hdc: &Path, device: &str, hap: &Path, timeout: Duration) -> Result<()
     ];
     let out = run_command(hdc, &args, timeout);
     if out.spawn_error.is_some() {
-        return Err(Failure::config(HDC_MISSING, "cannot execute hdc"));
+        return InstallOutcome::Spawn;
     }
     let text = out.text().to_lowercase();
-    if out.timed_out || !out.ok || !text.contains("install bundle successfully") {
-        return Err(Failure::run(
-            INSTALL_FAILED,
-            format!(
-                "hdc install rc={}{}",
-                out.exit_label(),
-                if out.timed_out { " (timeout)" } else { "" }
-            ),
+    // hdc exits 0 even when the package manager reports a failed install (the
+    // P6-2B evidence: "dependent module does not exist"), so the success
+    // marker alone decides.
+    if !out.timed_out && out.ok && text.contains("install bundle successfully") {
+        return InstallOutcome::Ok;
+    }
+    InstallOutcome::Failed {
+        exit_label: out.exit_label(),
+        timed_out: out.timed_out,
+        summary: output_summary(&out.text()),
+    }
+}
+
+/// Best-effort rollback of the packages this run installed, in reverse install
+/// order.  The report records one `uninstall` status per attempted package;
+/// the returned text names them for the failure detail.
+fn rollback(
+    hdc: &Path,
+    device: &str,
+    bundle: &str,
+    packages: &[EmulatorPackage],
+    reports: &mut [PackageReport],
+    installed: usize,
+    total: usize,
+    timeout: Duration,
+) -> String {
+    if installed == 0 {
+        return "nothing installed".to_string();
+    }
+    let mut parts = Vec::new();
+    for index in rollback_order(installed) {
+        let package = &packages[index];
+        let status = uninstall(hdc, device, bundle, package, timeout);
+        reports[index].uninstall = Some(status);
+        if total > 1 {
+            eprintln!(
+                "HAPSIM-EMU-ROLLBACK pkg={}/{} module={} {}",
+                index + 1,
+                total,
+                sanitize_event_value(&package.module),
+                status.as_str()
+            );
+        }
+        parts.push(format!(
+            "pkg={}/{} module={} {}",
+            index + 1,
+            total,
+            package.module,
+            status.as_str()
         ));
     }
-    Ok(())
+    parts.join(", ")
+}
+
+/// Remove one package installed by this run.  Both roles use the
+/// module-scoped form (`bm uninstall -n <bundle> -m <module>`): the image
+/// removes exactly that module (P6-2B verified it for the HSP; the P6-2C
+/// matrix verified it for the entry), so a reverse rollback removes the entry
+/// first and each earlier HSP afterwards without collateral.  The bundle-wide
+/// `hdc uninstall <bundle>` was rejected because it would delete every package
+/// of the bundle and make the earlier HSP steps report a false failure.
+/// The command is argv-only and built from constants and validated tokens.
+fn uninstall(
+    hdc: &Path,
+    device: &str,
+    bundle: &str,
+    package: &EmulatorPackage,
+    timeout: Duration,
+) -> StepStatus {
+    let out = hdc_shell(
+        hdc,
+        device,
+        &bm_uninstall_command(bundle, &package.module),
+        timeout,
+    );
+    if out.spawn_error.is_some() {
+        return StepStatus::Failed;
+    }
+    let text = out.text().to_lowercase();
+    if !out.timed_out && out.ok && text.contains("uninstall bundle successfully") {
+        StepStatus::Ok
+    } else {
+        StepStatus::Failed
+    }
+}
+
+fn bm_uninstall_command(bundle: &str, module: &str) -> String {
+    format!("bm uninstall -n {bundle} -m {module}")
+}
+
+/// First few non-empty output lines, joined, capped: the failure detail must
+/// name the device's own reason without becoming a log dump.
+fn output_summary(text: &str) -> String {
+    const MAX: usize = 240;
+    let joined = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    if joined.len() <= MAX {
+        return joined;
+    }
+    let mut end = MAX;
+    while !joined.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &joined[..end])
 }
 
 fn launch(
@@ -1362,6 +1708,14 @@ mod tests {
             )],
             hilog_lines: 3,
             hilog_tag: "HAPSIM_O4".to_string(),
+            packages: vec![PackageReport {
+                role: PackageRole::Entry,
+                hap: PathBuf::from("/x/app.hap"),
+                hap_sha256: "abc".to_string(),
+                module: "entry".to_string(),
+                install: StepStatus::Ok,
+                uninstall: None,
+            }],
             app_started: true,
             exit_code: 0,
             failure_reason: None,
@@ -1377,6 +1731,14 @@ mod tests {
             Some("HAPSIM_O4")
         );
         assert!(document.get("failureReason").is_none());
+        let packages = match document.get("packages").unwrap() {
+            Json::Arr(items) => items,
+            other => panic!("packages is not an array: {other:?}"),
+        };
+        assert_eq!(packages.len(), 1);
+        assert_eq!(packages[0].get("role").unwrap().as_str(), Some("entry"));
+        assert_eq!(packages[0].get("install").unwrap().as_str(), Some("ok"));
+        assert!(packages[0].get("uninstall").is_none());
         assert_eq!(
             document
                 .get("evidence")
@@ -1466,5 +1828,75 @@ mod tests {
             "uitest dumpLayout -p /data/local/tmp/hapsim-emu-ready.json \
              -b com.example.app -m false; cat /data/local/tmp/hapsim-emu-ready.json"
         );
+        assert_eq!(
+            bm_uninstall_command(bundle, "library"),
+            "bm uninstall -n com.example.app -m library"
+        );
+    }
+
+    fn meta(module: &str, module_type: &str) -> PackageMeta {
+        PackageMeta {
+            hap: PathBuf::from(format!("/x/{module}.hap")),
+            bundle: "com.example.app".to_string(),
+            module: module.to_string(),
+            module_type: module_type.to_string(),
+        }
+    }
+
+    #[test]
+    fn roles_come_from_module_type_not_position() {
+        // HSP first, entry last: the real install order.
+        let roles = assign_roles(&[meta("library", "shared"), meta("entry", "entry")]).unwrap();
+        assert_eq!(roles, vec![PackageRole::Hsp, PackageRole::Entry]);
+        // Entry first is a valid list too: the device decides it is the wrong
+        // order; the CLI only warns.
+        let roles = assign_roles(&[meta("entry", "entry"), meta("library", "shared")]).unwrap();
+        assert_eq!(roles, vec![PackageRole::Entry, PackageRole::Hsp]);
+        // A feature module is still the one entry.
+        let roles = assign_roles(&[meta("library", "shared"), meta("feature1", "feature")]).unwrap();
+        assert_eq!(roles, vec![PackageRole::Hsp, PackageRole::Entry]);
+        // Two shared packages have nothing to launch.
+        assert_eq!(
+            assign_roles(&[meta("library", "shared"), meta("util", "shared")]),
+            Err(PackageProblem::NoEntry)
+        );
+        // Two non-shared packages are ambiguous; the second is named.
+        assert_eq!(
+            assign_roles(&[
+                meta("library", "shared"),
+                meta("entry", "entry"),
+                meta("feature1", "feature")
+            ]),
+            Err(PackageProblem::MultipleEntries { second: 2 })
+        );
+        // One bundle for the whole list.
+        let mut other = meta("util", "shared");
+        other.bundle = "com.example.other".to_string();
+        assert_eq!(
+            assign_roles(&[meta("library", "shared"), other, meta("entry", "entry")]),
+            Err(PackageProblem::BundleMismatch {
+                first: 0,
+                second: 1
+            })
+        );
+    }
+
+    #[test]
+    fn rollback_runs_in_reverse_install_order() {
+        assert!(rollback_order(0).is_empty());
+        assert_eq!(rollback_order(1), vec![0]);
+        assert_eq!(rollback_order(3), vec![2, 1, 0]);
+    }
+
+    #[test]
+    fn output_summary_is_one_bounded_line() {
+        assert_eq!(
+            output_summary("\n msg:error: failed \n\n second line \n"),
+            "msg:error: failed | second line"
+        );
+        let long = "a".repeat(300);
+        let summary = output_summary(&long);
+        assert!(summary.ends_with("..."));
+        assert!(summary.len() <= 243);
     }
 }

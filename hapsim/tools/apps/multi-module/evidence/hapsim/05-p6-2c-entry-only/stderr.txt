@@ -1,0 +1,2 @@
+HAPSIM-EMU-START hap=/home/frankq/myapksim/hapsim/tools/apps/multi-module/dist/entry-... device=127.0.0.1:5555
+HAPSIM-EMU-FAIL reason=install-failed detail=hdc_install_rc_0

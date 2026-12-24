@@ -55,6 +55,17 @@ cli_bin="$root/target/debug/hapsim"
 [ -x "$cli_bin" ] || fail "missing $cli_bin"
 hap="$root/tests/hap/good-both.hap"
 [ -f "$hap" ] || fail "missing $hap"
+# P6-2C packages: one entry (declares the library dependency), two HSPs and
+# role/bundle/token negatives.
+hap_hsp="$root/tests/hap/multi-hsp.hsp"
+hap_hsp2="$root/tests/hap/multi-hsp-2.hsp"
+hap_other="$root/tests/hap/multi-hsp-other-bundle.hsp"
+hap_bad_token="$root/tests/hap/multi-hsp-bad-token.hsp"
+hap_entry="$root/tests/hap/multi-entry.hap"
+hap_entry2="$root/tests/hap/multi-entry-2.hap"
+for f in "$hap_hsp" "$hap_hsp2" "$hap_other" "$hap_bad_token" "$hap_entry" "$hap_entry2"; do
+    [ -f "$f" ] || fail "missing $f"
+done
 golden="$root/tests/integration/golden"
 [ -d "$golden" ] || fail "missing $golden"
 
@@ -99,8 +110,38 @@ case "$1" in
                 case "$mode" in
                     install-rc) exit 1 ;;
                     install-nomarker) echo "some other output"; exit 0 ;;
+                    multi-dep)
+                        # Model the real package manager: an entry package
+                        # whose HSP was not installed earlier fails, and hdc
+                        # still exits 0.
+                        case "$3" in
+                            *.hsp) ;;
+                            *)
+                                grep -q '^ARG .*\.hsp$' "$log" || {
+                                    echo "msg:error: failed to install bundle. code:9568305 error: Failed to install the HAP or HSP because the dependent module does not exist."
+                                    exit 0
+                                }
+                                ;;
+                        esac
+                        ;;
+                    multi-fail-second)
+                        [ "$(grep -c '^ARG install$' "$log")" -eq 2 ] && {
+                            echo "msg:error: second package install failed"
+                            exit 0
+                        }
+                        ;;
+                    multi-fail-third)
+                        [ "$(grep -c '^ARG install$' "$log")" -eq 3 ] && {
+                            echo "msg:error: third package install failed"
+                            exit 0
+                        }
+                        ;;
                 esac
                 echo "install bundle successfully."
+                exit 0
+                ;;
+            uninstall)
+                echo "uninstall bundle successfully."
                 exit 0
                 ;;
             shell)
@@ -141,6 +182,10 @@ case "$1" in
                         [ "$mode" = hilog-empty ] && exit 0
                         tag=${shell_cmd#hilog -x -T }
                         printf '12-24 00:00:00.000 1 1 I A0f001/%s: %s_MARK\n' "$tag" "$tag"
+                        exit 0
+                        ;;
+                    bm\ uninstall*)
+                        echo "uninstall bundle successfully."
                         exit 0
                         ;;
                     rm*) exit 0 ;;
@@ -214,7 +259,10 @@ json_get() {
 import json, sys
 value = json.load(open(sys.argv[1]))
 for key in sys.argv[2].split("."):
-    value = value[key]
+    if isinstance(value, list):
+        value = value[int(key)]
+    else:
+        value = value[key]
 if value is True:
     print("true")
 elif value is False:
@@ -226,14 +274,27 @@ else:
 ' "$1" "$2"
 }
 
+json_len() {
+    python3 -I -c '
+import json, sys
+value = json.load(open(sys.argv[1]))
+for key in sys.argv[2].split("."):
+    value = value[int(key)] if isinstance(value, list) else value[key]
+print(len(value))
+' "$1" "$2"
+}
+
 json_lacks() {
     python3 -I -c '
 import json, sys
 value = json.load(open(sys.argv[1]))
 for key in sys.argv[2].split("."):
-    if not isinstance(value, dict) or key not in value:
+    if isinstance(value, list):
+        value = value[int(key)]
+    elif isinstance(value, dict) and key in value:
+        value = value[key]
+    else:
         raise SystemExit(0)
-    value = value[key]
 raise SystemExit(1)
 ' "$1" "$2"
 }
@@ -271,6 +332,26 @@ calls_of() {
 
 has_shell_call() {
     grep -q "^ARG $1" "$tmp/log" 2>/dev/null
+}
+
+# The install file arguments in call order (only `hdc install -r FILE` uses -r).
+install_paths() {
+    awk '/^ARG -r$/ {want=1; next} want && /^ARG / {sub(/^ARG /, ""); print; want=0}' "$tmp/log"
+}
+
+run_emu_multi() {
+    mode=$1
+    targets=$2
+    data=$3
+    shift 3
+    invoke "$mode" "$targets" run com.example.app --via-emulator --json \
+        --hdc "$fake" --data-root "$data" --instance t \
+        --profile "$root/config/profiles/phone.json" "$@"
+}
+
+# Line number of a rollback argv in the fake log (0 when absent).
+log_line() {
+    grep -n -- "$1" "$tmp/log" | head -n 1 | cut -d: -f1
 }
 
 # ---------------------------------------------------------------------------
@@ -652,5 +733,203 @@ for name in screenshot.png uitree.json hilog.txt; do
     [ "$(stat -c '%a' "$data/run/t/evidence/$name")" = 600 ] \
         || fail "umask 000 widened $name"
 done
+
+# ---------------------------------------------------------------------------
+# 10. P6-2C repeated --hap (narrow HSP support)
+# ---------------------------------------------------------------------------
+echo "== P6-2C: positive order installs in given order and launches the entry"
+data=$(new_data p6-multi-ok)
+run_emu_multi multi-dep "$tmp/targets-one" "$data" \
+    --hap "$hap_hsp" --hap "$hap_entry"
+[ "$rc" -eq 0 ] || fail "multi-package success exited $rc ($(cat "$tmp/err.log"))"
+[ "$(json_len "$tmp/out.json" packages)" -eq 2 ] || fail "packages is not length 2"
+[ "$(json_get "$tmp/out.json" packages.0.role)" = hsp ] || fail "packages[0].role != hsp"
+[ "$(json_get "$tmp/out.json" packages.0.module)" = library ] || fail "packages[0].module != library"
+[ "$(json_get "$tmp/out.json" packages.0.hap)" = "$hap_hsp" ] || fail "packages[0].hap is wrong"
+[ "$(json_get "$tmp/out.json" packages.0.hapSha256)" = "$(sha256sum "$hap_hsp" | cut -d' ' -f1)" ] \
+    || fail "packages[0].hapSha256 is wrong"
+[ "$(json_get "$tmp/out.json" packages.0.install)" = ok ] || fail "packages[0].install != ok"
+[ "$(json_get "$tmp/out.json" packages.1.role)" = entry ] || fail "packages[1].role != entry"
+[ "$(json_get "$tmp/out.json" packages.1.module)" = entry ] || fail "packages[1].module != entry"
+[ "$(json_get "$tmp/out.json" packages.1.hap)" = "$hap_entry" ] || fail "packages[1].hap is wrong"
+[ "$(json_get "$tmp/out.json" packages.1.install)" = ok ] || fail "packages[1].install != ok"
+json_lacks "$tmp/out.json" packages.0.uninstall || fail "an installed package carries uninstall"
+# The top-level fields stay the entry's (existing consumers).
+[ "$(json_get "$tmp/out.json" hap)" = "$hap_entry" ] || fail "top-level hap is not the entry"
+[ "$(json_get "$tmp/out.json" hapSha256)" = "$(sha256sum "$hap_entry" | cut -d' ' -f1)" ] \
+    || fail "top-level hapSha256 is not the entry's"
+[ "$(json_get "$tmp/out.json" appStarted)" = true ] || fail "appStarted != true"
+expected_paths=$(printf '%s\n%s\n' "$hap_hsp" "$hap_entry")
+[ "$(install_paths)" = "$expected_paths" ] \
+    || fail "install order is not the given order: $(install_paths | tr '\n' ' ')"
+[ "$(grep -c '^ARG install$' "$tmp/log")" -eq 2 ] || fail "not exactly two install calls"
+[ "$(grep -c '^ARG aa start' "$tmp/log")" -eq 1 ] || fail "launch did not run exactly once"
+grep -qx 'ARG aa start -a EntryAbility -b com.example.app' "$tmp/log" \
+    || fail "launch did not use the entry bundle/ability"
+grep -q '^HAPSIM-EMU-INSTALL pkg=1/2 module=library ok$' "$tmp/err.log" \
+    || fail "missing per-package install event for the HSP"
+grep -q '^HAPSIM-EMU-INSTALL pkg=2/2 module=entry ok$' "$tmp/err.log" \
+    || fail "missing per-package install event for the entry"
+grep -q '^HAPSIM-EMU-ROLLBACK' "$tmp/err.log" && fail "a successful run rolled back" || true
+grep -q '^HAPSIM-WARN emulator-entry-not-last$' "$tmp/err.log" \
+    && fail "a correct order warned entry-not-last" || true
+ordered "$tmp/err.log" \
+    'HAPSIM-EMU-START ' 'HAPSIM-EMU-INSTALL pkg=1/2 ' 'HAPSIM-EMU-INSTALL pkg=2/2 ' \
+    'HAPSIM-EMU-INSTALL ok ' 'HAPSIM-EMU-LAUNCH ok ' 'HAPSIM-EMU-COLLECT ok '
+for name in screenshot uitree hilog; do
+    path=$(json_get "$tmp/out.json" "evidence.$name.path")
+    [ -f "$path" ] || fail "multi-package run is missing $name"
+done
+
+echo "== P6-2C: only the entry fails at install, no evidence, no launch"
+data=$(new_data p6-entry-only)
+run_emu_multi multi-dep "$tmp/targets-one" "$data" --hap "$hap_entry"
+expect_reason install-failed 1
+[ "$(json_len "$tmp/out.json" packages)" -eq 1 ] || fail "packages is not length 1"
+[ "$(json_get "$tmp/out.json" packages.0.install)" = failed ] || fail "entry install != failed"
+[ "$(json_get "$tmp/out.json" failureDetail)" = "hdc install rc=0" ] \
+    || fail "single-package failure detail changed: $(json_get "$tmp/out.json" failureDetail)"
+[ "$(grep -c '^ARG install$' "$tmp/log")" -eq 1 ] || fail "an install ran after the failure"
+has_shell_call 'aa start' && fail "launch ran after an install failure" || true
+[ -z "$(ls -A "$data/run/t/evidence" 2>/dev/null)" ] || fail "an install failure left evidence"
+grep -q '^HAPSIM-WARN ' "$tmp/err.log" && fail "a single --hap warned about order" || true
+
+echo "== P6-2C: entry first is not blocked, warns, and the device fails it"
+data=$(new_data p6-reverse)
+run_emu_multi multi-dep "$tmp/targets-one" "$data" \
+    --hap "$hap_entry" --hap "$hap_hsp"
+expect_reason install-failed 1
+grep -q '^HAPSIM-WARN emulator-entry-not-last$' "$tmp/err.log" \
+    || fail "entry-not-last did not warn: $(grep HAPSIM-WARN "$tmp/err.log" || true)"
+[ "$(json_len "$tmp/out.json" packages)" -eq 2 ] || fail "packages is not length 2"
+[ "$(json_get "$tmp/out.json" packages.0.install)" = failed ] || fail "first package did not fail"
+[ "$(json_get "$tmp/out.json" packages.1.install)" = skipped ] || fail "later package was not skipped"
+json_lacks "$tmp/out.json" packages.1.uninstall || fail "a skipped package carries uninstall"
+[ "$(grep -c '^ARG install$' "$tmp/log")" -eq 1 ] || fail "a later package was still installed"
+grep -qx "ARG $hap_hsp" "$tmp/log" && fail "the HSP was installed after the failure" || true
+has_shell_call 'aa start' && fail "launch ran after an install failure" || true
+case "$(json_get "$tmp/out.json" failureDetail)" in
+    *"package 1/2 module=entry"*) ;;
+    *) fail "failureDetail does not name the package: $(json_get "$tmp/out.json" failureDetail)" ;;
+esac
+case "$(json_get "$tmp/out.json" failureDetail)" in
+    *"dependent module does not exist"*) ;;
+    *) fail "failureDetail lost the device output: $(json_get "$tmp/out.json" failureDetail)" ;;
+esac
+[ -z "$(ls -A "$data/run/t/evidence" 2>/dev/null)" ] || fail "a failed run left evidence"
+
+echo "== P6-2C: second package fails, the first is rolled back"
+data=$(new_data p6-second-fail)
+run_emu_multi multi-fail-second "$tmp/targets-one" "$data" \
+    --hap "$hap_hsp" --hap "$hap_entry"
+expect_reason install-failed 1
+[ "$(json_get "$tmp/out.json" packages.0.install)" = ok ] || fail "packages[0].install != ok"
+[ "$(json_get "$tmp/out.json" packages.0.uninstall)" = ok ] || fail "packages[0].uninstall != ok"
+[ "$(json_get "$tmp/out.json" packages.1.install)" = failed ] || fail "packages[1].install != failed"
+json_lacks "$tmp/out.json" packages.1.uninstall || fail "the failed package carries uninstall"
+grep -q '^HAPSIM-EMU-ROLLBACK pkg=1/2 module=library ok$' "$tmp/err.log" \
+    || fail "missing rollback event: $(grep HAPSIM-EMU-ROLLBACK "$tmp/err.log" || true)"
+grep -qx 'ARG bm uninstall -n com.example.app -m library' "$tmp/log" \
+    || fail "rollback did not use the token-built bm command"
+install_line=$(log_line "ARG $hap_hsp")
+fail_line=$(log_line "ARG $hap_entry")
+rollback_line=$(log_line 'ARG bm uninstall -n com.example.app -m library')
+[ -n "$install_line" ] && [ -n "$fail_line" ] && [ -n "$rollback_line" ] \
+    || fail "missing install/rollback argv in the fake log"
+[ "$rollback_line" -gt "$fail_line" ] || fail "rollback ran before the failing install"
+grep -q '^ARG .*\$(' "$tmp/log" && fail "shell expansion reached hdc" || true
+grep -q '^ARG -c$' "$tmp/log" && fail "a host shell -c reached hdc" || true
+[ -z "$(ls -A "$data/run/t/evidence" 2>/dev/null)" ] || fail "a rolled-back run left evidence"
+case "$(json_get "$tmp/out.json" failureDetail)" in
+    *"rollback: pkg=1/2 module=library ok"*) ;;
+    *) fail "failureDetail lost the rollback: $(json_get "$tmp/out.json" failureDetail)" ;;
+esac
+
+echo "== P6-2C: three packages roll back in reverse install order"
+data=$(new_data p6-third-fail)
+run_emu_multi multi-fail-third "$tmp/targets-one" "$data" \
+    --hap "$hap_hsp" --hap "$hap_hsp2" --hap "$hap_entry"
+expect_reason install-failed 1
+[ "$(json_len "$tmp/out.json" packages)" -eq 3 ] || fail "packages is not length 3"
+for index in 0 1; do
+    [ "$(json_get "$tmp/out.json" "packages.$index.install")" = ok ] \
+        || fail "packages[$index].install != ok"
+    [ "$(json_get "$tmp/out.json" "packages.$index.uninstall")" = ok ] \
+        || fail "packages[$index].uninstall != ok"
+done
+[ "$(json_get "$tmp/out.json" packages.2.install)" = failed ] || fail "packages[2].install != failed"
+util_line=$(log_line 'ARG bm uninstall -n com.example.app -m util')
+library_line=$(log_line 'ARG bm uninstall -n com.example.app -m library')
+[ -n "$util_line" ] && [ -n "$library_line" ] || fail "missing reverse rollback argv"
+[ "$util_line" -lt "$library_line" ] \
+    || fail "rollback is not reverse order (util=$util_line library=$library_line)"
+grep -q '^HAPSIM-EMU-ROLLBACK pkg=2/3 module=util ok$' "$tmp/err.log" \
+    || fail "missing reverse rollback event for util"
+grep -q '^HAPSIM-EMU-ROLLBACK pkg=1/3 module=library ok$' "$tmp/err.log" \
+    || fail "missing reverse rollback event for library"
+
+echo "== P6-2C: entry in the middle is rolled back before an earlier HSP"
+data=$(new_data p6-entry-rollback)
+run_emu_multi multi-fail-third "$tmp/targets-one" "$data" \
+    --hap "$hap_hsp" --hap "$hap_entry" --hap "$hap_hsp2"
+expect_reason install-failed 1
+grep -q '^HAPSIM-WARN emulator-entry-not-last$' "$tmp/err.log" \
+    || fail "the entry-not-last warning is missing"
+[ "$(json_get "$tmp/out.json" packages.1.role)" = entry ] || fail "packages[1].role != entry"
+[ "$(json_get "$tmp/out.json" packages.1.install)" = ok ] || fail "the entry did not install"
+[ "$(json_get "$tmp/out.json" packages.1.uninstall)" = ok ] || fail "the entry was not rolled back"
+[ "$(json_get "$tmp/out.json" packages.0.uninstall)" = ok ] || fail "the HSP was not rolled back"
+entry_uninstall=$(log_line 'ARG bm uninstall -n com.example.app -m entry')
+hsp_uninstall=$(log_line 'ARG bm uninstall -n com.example.app -m library')
+[ -n "$entry_uninstall" ] && [ -n "$hsp_uninstall" ] || fail "missing module-scoped rollback argv"
+[ "$entry_uninstall" -lt "$hsp_uninstall" ] \
+    || fail "the entry was not uninstalled before the HSP"
+grep -q '^HAPSIM-EMU-ROLLBACK pkg=2/3 module=entry ok$' "$tmp/err.log" \
+    || fail "missing entry rollback event"
+grep -q '^HAPSIM-EMU-ROLLBACK pkg=1/3 module=library ok$' "$tmp/err.log" \
+    || fail "missing HSP rollback event after the entry"
+[ -z "$(ls -A "$data/run/t/evidence" 2>/dev/null)" ] || fail "an entry rollback left evidence"
+
+echo "== P6-2C: role, bundle, token and non-emulator refusals happen before hdc"
+data=$(new_data p6-two-entries)
+run_emu_multi multi-ok "$tmp/targets-one" "$data" \
+    --hap "$hap_hsp" --hap "$hap_entry" --hap "$hap_entry2"
+[ "$rc" -eq 2 ] || fail "two entries exited $rc, expected 2"
+[ "$(json_get "$tmp/out.json" error.code)" = hap-package-role ] || fail "two-entry code is wrong"
+grep -q -- '--hap #2' "$tmp/err.log" || fail "two-entry error did not name package 2"
+grep -q -- '--hap #3' "$tmp/err.log" || fail "two-entry error did not name package 3"
+grep -q 'feature1' "$tmp/err.log" || fail "two-entry error did not name the module"
+[ "$(calls_of)" -eq 0 ] || fail "hdc ran for two entries"
+[ -e "$data/run" ] && fail "a role refusal created a run/ tree" || true
+
+data=$(new_data p6-no-entry)
+run_emu_multi multi-ok "$tmp/targets-one" "$data" --hap "$hap_hsp" --hap "$hap_hsp2"
+[ "$rc" -eq 2 ] || fail "no entry exited $rc, expected 2"
+[ "$(json_get "$tmp/out.json" error.code)" = hap-package-role ] || fail "no-entry code is wrong"
+grep -q 'shared' "$tmp/err.log" || fail "no-entry error did not explain the shared modules"
+[ "$(calls_of)" -eq 0 ] || fail "hdc ran without an entry"
+
+data=$(new_data p6-other-bundle)
+run_emu_multi multi-ok "$tmp/targets-one" "$data" --hap "$hap_other" --hap "$hap_entry"
+[ "$rc" -eq 2 ] || fail "bundle mismatch exited $rc, expected 2"
+[ "$(json_get "$tmp/out.json" error.code)" = hap-bundle-mismatch ] || fail "bundle code is wrong"
+grep -q 'com.example.other' "$tmp/err.log" || fail "bundle error lost the HSP bundle"
+grep -q 'com.example.app' "$tmp/err.log" || fail "bundle error lost the entry bundle"
+[ "$(calls_of)" -eq 0 ] || fail "hdc ran for a bundle mismatch"
+
+data=$(new_data p6-bad-token)
+run_emu_multi multi-ok "$tmp/targets-one" "$data" --hap "$hap_bad_token" --hap "$hap_entry"
+[ "$rc" -eq 2 ] || fail "bad module token exited $rc, expected 2"
+[ "$(json_get "$tmp/out.json" error.code)" = hap-package-role ] || fail "bad-token code is wrong"
+grep -q 'library-x' "$tmp/err.log" || fail "bad-token error did not name the module"
+grep -q -- '--hap #1' "$tmp/err.log" || fail "bad-token error did not name the package"
+[ "$(calls_of)" -eq 0 ] || fail "hdc ran for a non-token module name"
+
+data=$(new_data p6-multi-engine)
+direct run com.example.app --hap "$hap_hsp" --hap "$hap_entry" --json
+[ "$rc" -eq 2 ] || fail "multiple --hap without --via-emulator exited $rc, expected 2"
+grep -q -- '--hap' "$tmp/err.log" || fail "engine-path list error did not name --hap"
+grep -q -- '--via-emulator' "$tmp/err.log" || fail "engine-path list error did not name --via-emulator"
+[ -e "$data/run" ] && fail "the engine-path refusal wrote a run/ tree" || true
 
 echo "P5D3E-INTEGRATION-OK"

@@ -413,6 +413,11 @@ pub mod reason {
     /// The archive's `module.type` is `shared`: it is a shared library (HSP),
     /// not an installable HAP.
     pub const HAP_SHARED_MODULE: &str = "hap-shared-module";
+    /// A repeated `--hap` package list does not contain exactly one
+    /// non-`shared` package (the entry), or the entry package is not the one
+    /// the positional bundle names.  P6-2C: the list is the install order, so
+    /// position is not a role; only the count of entry packages matters.
+    pub const HAP_PACKAGE_ROLE: &str = "hap-package-role";
 
     // ---- bundle installation (P4-B) -------------------------------------
     /// The HAP's metadata has no `app.versionName`, so no install directory

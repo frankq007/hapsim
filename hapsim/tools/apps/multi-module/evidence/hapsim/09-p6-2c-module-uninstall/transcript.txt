@@ -1,0 +1,48 @@
+# P6-2C: image check of module-scoped uninstall (entry and HSP)
+# device: 127.0.0.1:5555, HarmonyOS 7.0.0.130 (phone7 copy)
+
+$ hdc uninstall com.hapsim.p6multi   # establish a clean baseline
+[Info]App uninstall path: msg:error: failed to uninstall bundle. code:9568386 error: uninstall missing installed bundle. 
+AppMod finish
+
+$ hdc shell bm dump -n com.hapsim.p6multi   # must be absent
+error: failed to get information and the parameters may be wrong.
+
+$ hdc install -r tools/apps/multi-module/dist/library-default-signed.hsp
+[Info]App install path:/home/frankq/myapksim/hapsim/tools/apps/multi-module/dist/library-default-signed.hsp msg:install bundle successfully. 
+AppMod finish
+
+$ hdc install -r tools/apps/multi-module/dist/entry-default-signed.hap
+[Info]App install path:/home/frankq/myapksim/hapsim/tools/apps/multi-module/dist/entry-default-signed.hap msg:install bundle successfully. 
+AppMod finish
+
+$ hdc shell bm dump -n com.hapsim.p6multi 2>&1 | sed -n '/"hapModuleInfos"/,$p' | grep -E '"moduleName"|"name"' | head -10
+                    "moduleName": "entry",
+                    "name": "EntryAbility",
+                    "moduleName": "library",
+                "moduleName": "",
+            "moduleName": "entry",
+            "name": "entry",
+                "moduleName": "",
+            "moduleName": "library",
+            "name": "library",
+    "name": "com.hapsim.p6multi",
+
+$ hdc shell bm uninstall -n com.hapsim.p6multi -m entry
+uninstall bundle successfully.
+
+$ hdc shell bm dump -n com.hapsim.p6multi 2>&1 | sed -n '/"hapModuleInfos"/,$p' | grep -E '"moduleName"|"name"' | head -10   # only library remains
+                "moduleName": "",
+            "moduleName": "library",
+            "name": "library",
+    "name": "com.hapsim.p6multi",
+
+$ hdc shell aa start -a EntryAbility -b com.hapsim.p6multi   # entry is gone
+  > For multi-HAP applications, it is necessary to confirm whether the HAP to which the ability belongs has been installed
+
+
+$ hdc shell bm uninstall -n com.hapsim.p6multi -m library
+uninstall bundle successfully.
+
+$ hdc shell bm dump -n com.hapsim.p6multi   # whole bundle is gone
+error: failed to get information and the parameters may be wrong.

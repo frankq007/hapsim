@@ -120,6 +120,7 @@ def module_json(bundle="com.example.app", module="entry", main="EntryAbility", a
     if abilities is None:
         abilities = [main, "Other$Ability"]
     names = ",".join('{"name":"%s"}' % name for name in abilities)
+    main_field = "" if main is None else ', "mainElement": "%s"' % main
     dep_field = ""
     if dependencies:
         dep_field = ',\n             "dependencies": [%s]' % ",".join(
@@ -129,10 +130,10 @@ def module_json(bundle="com.example.app", module="entry", main="EntryAbility", a
     return (
         '{\n'
         '  "app": {"bundleName": "%s"%s},\n'
-        '  "module": {"name": "%s", "type": "%s", "mainElement": "%s",\n'
+        '  "module": {"name": "%s", "type": "%s"%s,\n'
         '             "abilities": [%s]%s}\n'
-        '}\n' % (bundle, version_fields(version, version_code), module, module_type, main,
-                 names, dep_field)
+        '}\n' % (bundle, version_fields(version, version_code), module, module_type,
+                 main_field, names, dep_field)
     ).encode()
 
 
@@ -275,6 +276,34 @@ def main():
               dependencies=[("library", 1000000)]))]))
     write("shared-module.hap",
           zip_bytes([entry("module.json", module_json(module_type="shared"))]))
+
+    # P6-2C: narrow HSP support behind `run --via-emulator`'s repeated
+    # --hap.  The list is the install order (HSPs first, entry last); roles are
+    # read from module.type, never from position.  The entry keeps the real
+    # multi-module app's dependency declaration.
+    write("multi-entry.hap",
+          zip_bytes([entry("module.json", module_json(
+              dependencies=[("library", 1000000)]))]))
+    write("multi-entry-2.hap",
+          zip_bytes([entry("module.json", module_json(
+              module="feature1", module_type="feature", main="FeatureAbility",
+              abilities=["FeatureAbility"]))]))
+    write("multi-hsp.hsp",
+          zip_bytes([entry("module.json", module_json(
+              module="library", module_type="shared", main=None, abilities=[]))]))
+    write("multi-hsp-2.hsp",
+          zip_bytes([entry("module.json", module_json(
+              module="util", module_type="shared", main=None, abilities=[]))]))
+    write("multi-hsp-other-bundle.hsp",
+          zip_bytes([entry("module.json", module_json(
+              bundle="com.example.other", module="library", module_type="shared",
+              main=None, abilities=[]))]))
+    # hap_meta allows '-' in module.name, but it may not reach the rollback's
+    # remote-shell argument; the emulator path must refuse it as a typed
+    # package-role error before any hdc call.
+    write("multi-hsp-bad-token.hsp",
+          zip_bytes([entry("module.json", module_json(
+              module="library-x", module_type="shared", main=None, abilities=[]))]))
 
     # 3: hostile metadata that the hap_meta whitelist must refuse.
     # The newline is a JSON escape (\n) so the JSON itself is valid and the

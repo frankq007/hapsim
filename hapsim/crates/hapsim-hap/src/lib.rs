@@ -169,14 +169,38 @@ fn read_and_verify(path: &Path) -> Result<(Vec<u8>, usize)> {
     Ok((data, real_entries))
 }
 
+/// Which call site is preflighting the archive.  The ZIP, resource and name
+/// validation is identical; only the two P6-2B "one installable HAP" refusals
+/// depend on the caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreflightMode {
+    /// A single HAP that hapsim itself will install or launch: `hapsim <hap>`,
+    /// the engine path and the P4-B installer.  A shared module (HSP) and a
+    /// non-empty `module.dependencies` are refused.
+    SingleHap,
+    /// One package of `run --via-emulator`'s repeated `--hap` list.  Shared
+    /// modules are the normal HSP input and dependency declarations are
+    /// tolerated: the caller supplies the packages in install order and the
+    /// device is the authority on whether they match.  The CLI still requires
+    /// exactly one non-shared package and one bundle for the whole list.
+    EmulatorPackage,
+}
+
 /// Read and validate one HAP's metadata.  No file is created or modified.
+/// Equivalent to [`preflight_with`] in [`PreflightMode::SingleHap`].
 pub fn preflight(path: &Path) -> Result<HapPreflight> {
+    preflight_with(path, PreflightMode::SingleHap)
+}
+
+/// Read and validate one package for the given call site.  No file is created
+/// or modified.
+pub fn preflight_with(path: &Path, mode: PreflightMode) -> Result<HapPreflight> {
     let (data, _verified_entries) = read_and_verify(path)?;
-    preflight_bytes(path, &data)
+    preflight_bytes(path, &data, mode)
 }
 
 /// Parse metadata out of bytes that [`read_and_verify`] has already accepted.
-fn preflight_bytes(path: &Path, data: &[u8]) -> Result<HapPreflight> {
+fn preflight_bytes(path: &Path, data: &[u8], mode: PreflightMode) -> Result<HapPreflight> {
     let mut archive =
         ZipArchive::new(Cursor::new(data)).map_err(|err| archive_error(path, err))?;
 
@@ -284,7 +308,7 @@ fn preflight_bytes(path: &Path, data: &[u8]) -> Result<HapPreflight> {
 
     match (module_text, config_text) {
         (Some(module_text), config) => {
-            let stage = parse_module_json(path, &module_text)?;
+            let stage = parse_module_json(path, &module_text, mode)?;
             // Both files present: module.json wins.  A differing config.json
             // bundleName is a contradiction, not something to ignore.
             if let Some(config_text) = config {
@@ -325,7 +349,7 @@ impl HapPackage {
     /// verified bytes are retained.
     pub fn open(path: &Path) -> Result<(HapPackage, HapPreflight)> {
         let (data, _verified_entries) = read_and_verify(path)?;
-        let preflight = preflight_bytes(path, &data)?;
+        let preflight = preflight_bytes(path, &data, PreflightMode::SingleHap)?;
         Ok((
             HapPackage {
                 path: path.to_path_buf(),
@@ -788,7 +812,7 @@ fn ability_names(path: &Path, entry: &str, module: &Json) -> Result<Vec<String>>
     Ok(names)
 }
 
-fn parse_module_json(path: &Path, text: &str) -> Result<ParsedMeta> {
+fn parse_module_json(path: &Path, text: &str, mode: PreflightMode) -> Result<ParsedMeta> {
     const ENTRY: &str = "module.json";
     let root = parse_document(path, ENTRY, text)?;
     let app = object(path, ENTRY, &root, "app")?;
@@ -799,9 +823,9 @@ fn parse_module_json(path: &Path, text: &str) -> Result<ParsedMeta> {
     let module_name = string_field(path, ENTRY, module, "name", "module.name")?;
     let module_type = string_field(path, ENTRY, module, "type", "module.type")?;
     // A shared module is an HSP: a library package, not an installable HAP.
-    // hapsim is single-HAP only, so refuse it rather than report `ok` for
-    // something `hdc install` cannot install without its consumer.
-    if module_type == "shared" {
+    // The single-HAP paths refuse it; `--via-emulator` accepts it as one
+    // package of a caller-ordered list (P6-2C).
+    if module_type == "shared" && mode == PreflightMode::SingleHap {
         return Err(hap_error(
             path,
             reason::HAP_SHARED_MODULE,
@@ -811,10 +835,12 @@ fn parse_module_json(path: &Path, text: &str) -> Result<ParsedMeta> {
     // `module.dependencies` lists external shared modules (HSPs) the built
     // HAP needs; HAR dependencies are compiled into the HAP and are absent
     // here (hvigor documents the field as "moduleName/versionCode of the HSP
-    // dependencies").  hapsim cannot provide that module, so a non-empty list
-    // must fail closed instead of passing preflight and failing on device.
+    // dependencies").  A single HAP cannot provide them, so it fails closed
+    // instead of passing preflight and failing on device.  The emulator path
+    // accepts the declaration because the caller supplies the HSP packages;
+    // hapsim does not resolve or reorder them (the device is the authority).
     let dependencies = module_dependencies(path, ENTRY, module)?;
-    if !dependencies.is_empty() {
+    if !dependencies.is_empty() && mode == PreflightMode::SingleHap {
         return Err(hap_error(
             path,
             reason::HAP_MODULE_DEPENDENCY,
@@ -1062,6 +1088,33 @@ mod tests {
             assert_eq!(err.code(), reason::HAP_MODULE_DEPENDENCY);
             assert!(err.to_string().contains("library"), "{err}");
         });
+    }
+
+    #[test]
+    fn emulator_packages_accept_shared_and_dependency_declarations() {
+        // The single-HAP refusals must not move: the same bytes are refused
+        // by `preflight` and accepted as one package of an emulator run.
+        let shared = GOOD_MODULE.replace("\"type\": \"entry\"", "\"type\": \"shared\"");
+        let dependency = GOOD_MODULE.replace(
+            "\"name\": \"entry\",",
+            "\"name\": \"entry\",\n            \
+             \"dependencies\": [{\"moduleName\": \"library\", \"versionCode\": 1000000}],",
+        );
+        for (label, json) in [("shared", shared), ("dependency", dependency)] {
+            let bytes = zip_bytes(&[("module.json", json.as_bytes(), true)]);
+            with_temp_hap(label, &bytes, |path| {
+                let accepted = preflight_with(path, PreflightMode::EmulatorPackage).unwrap();
+                assert_eq!(accepted.bundle_name, "com.example.app");
+                let strict = preflight(path).unwrap_err();
+                assert!(
+                    matches!(
+                        strict.code(),
+                        reason::HAP_SHARED_MODULE | reason::HAP_MODULE_DEPENDENCY
+                    ),
+                    "{label}: {strict}"
+                );
+            });
+        }
     }
 
     #[test]

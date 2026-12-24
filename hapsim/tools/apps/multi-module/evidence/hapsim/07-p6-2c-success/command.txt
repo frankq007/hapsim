@@ -1,0 +1,7 @@
+hapsim run com.hapsim.p6multi \
+  --hap tools/apps/multi-module/dist/library-default-signed.hsp \
+  --hap tools/apps/multi-module/dist/entry-default-signed.hap \
+  --via-emulator --hdc <argv-log wrapper around openharmony/toolchains/hdc> \
+  --data-root /tmp/p6c/r7 --instance r7 \
+  --profile config/profiles/phone.json --hilog-tag HAPSIM_P6MULTI
+# exit 0, appStarted=true; UITree contains FROM-HSP-LIBRARY, hilog has the marker.

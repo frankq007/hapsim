@@ -1,0 +1,12 @@
+# third package is a deliberately unsigned HSP copied to /tmp (not in the repo):
+cp tools/apps/multi-module/dist/library-default-unsigned.hsp /tmp/p6c/broken-library.hsp
+hapsim run com.hapsim.p6multi \
+  --hap tools/apps/multi-module/dist/library-default-signed.hsp \
+  --hap tools/apps/multi-module/dist/entry-default-signed.hap \
+  --hap /tmp/p6c/broken-library.hsp \
+  --via-emulator --hdc <argv-log wrapper around openharmony/toolchains/hdc> \
+  --data-root /tmp/p6c/c5 --instance c5 \
+  --profile config/profiles/phone.json --hilog-tag HAPSIM_P6MULTI
+# exit 1, install-failed (sign info inconsistent); entry then HSP rolled back.
+# stdout-c4.json / stderr-c4.txt: same case without the argv wrapper.
+# entry is the middle of three → HAPSIM-WARN emulator-entry-not-last is expected.

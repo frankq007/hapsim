@@ -3757,11 +3757,54 @@ engine 字段。
 
 | 项 | 契约 |
 |---|---|
-| stdout | **进入 `run_emulator` 之后**恒为一个 JSON 文档（`schemaVersion: 1`、`viaEmulator: true`、`bundle/module/ability/hap/hapSha256/device/evidenceDir/evidence/hilogLines/hilogTag/appStarted/exitCode`，失败时另有 `failureReason` 与 `failureDetail`），无论是否 `--json`。接管前的用法/解析、HAP 预检、profile 失败沿用既有 CLI 错误契约：`--json` 时 stdout 是既有 error 文档（无 `viaEmulator` 键），无 `--json` 时 stdout 为空；调用方不能假设 exit 2 时 stdout 一定是 JSON |
-| stderr | `HAPSIM-EMU-START/INSTALL/LAUNCH/COLLECT`，失败时单个 `HAPSIM-EMU-FAIL reason=<token> detail=<sanitized>`；不打印伪造的 `HAPSIM-RUN exit` |
+| stdout | **进入 `run_emulator` 之后**恒为一个 JSON 文档（`schemaVersion: 1`、`viaEmulator: true`、`bundle/module/ability/hap/hapSha256/device/evidenceDir/evidence/hilogLines/hilogTag/packages/appStarted/exitCode`，失败时另有 `failureReason` 与 `failureDetail`），无论是否 `--json`。接管前的用法/解析、HAP 预检、profile 失败沿用既有 CLI 错误契约：`--json` 时 stdout 是既有 error 文档（无 `viaEmulator` 键），无 `--json` 时 stdout 为空；调用方不能假设 exit 2 时 stdout 一定是 JSON |
+| stderr | `HAPSIM-EMU-START/INSTALL/LAUNCH/COLLECT`，失败时单个 `HAPSIM-EMU-FAIL reason=<token> detail=<sanitized>`；多包时另有 additive 的 `HAPSIM-EMU-INSTALL pkg=<i>/<n> module=<m> ok` 与 `HAPSIM-EMU-ROLLBACK pkg=<i>/<n> module=<m> ok\|failed`；不打印伪造的 `HAPSIM-RUN exit` |
 | reason | `hdc-missing` `emulator-not-running` `device-ambiguous` `install-failed` `launch-failed` `collect-failed` `evidence-dir-invalid` `config` |
-| exit | 0 成功；1 设备/安装/启动/采集失败；2 配置/环境（非法组合、hdc 缺失、evidence 目录非法） |
+| exit | 0 成功；1 设备/安装/启动/采集失败；2 配置/环境（非法组合、包角色/bundle 错误、hdc 缺失、evidence 目录非法） |
 | `appStarted` | 只有“启动成功且采证成功”才为 true；安装/启动/采集失败恒 false |
+
+**重复 `--hap`（P6-2C，窄口径 HSP）**
+
+- **只在 `--via-emulator` 下允许**；列表就是安装顺序，**不重排、不解析
+  依赖、不扫描同目录找 HSP**。engine 路径（`run --hap` 不带
+  `--via-emulator`）仍只接受一个 HAP，多给一个是 usage error、exit 2，
+  错误同时点名 `--hap` 与 `--via-emulator`。
+- **预检先于任何 hdc 调用与 data root 写入**：每个包走
+  `hapsim_hap::preflight_with(EmulatorPackage)`，它只放宽 P6-2B 的两条
+  “单 HAP”拒绝（`module.type == "shared"`、非空 `module.dependencies`），
+  ZIP/metadata/名字校验面与 `preflight` 完全相同。任一包预检失败 → 直接
+  exit 2，一个包都不装。单 `--hap` 同样走 `EmulatorPackage`：声明
+  `module.dependencies` 的 entry 会进入安装并由设备以 `install-failed`
+  失败（exit 1），不在预检拒绝；`hapsim <hap>` 与 engine 路径仍保持
+  P6-2B 的 `hap-shared-module`/`hap-module-dependency` exit 2。
+- **角色与 bundle**：恰好一个 `module.type != "shared"` 的包是 entry
+  （提供启动的 bundle/ability、顶层 `hap`/`hapSha256`），其余必须
+  `shared`；所有包的 `app.bundleName` 必须相同且等于位置参数。角色错误
+  （0 个/多个非 shared、任一个包的 `module.name` 不是
+  `^[A-Za-z0-9_.]+$`）
+  → `hap-package-role`；bundle 不一致 → `hap-bundle-mismatch`；均 exit 2、
+  错误点名第几个 `--hap`、路径与模块。entry 不是最后一个包时只打
+  `HAPSIM-WARN emulator-entry-not-last`（stderr，不阻断、不改退出码）。
+- **安装/回滚**：按给定顺序逐包
+  `hdc -t <device> install -r <file>`，每包都必须看到
+  `install bundle successfully`（hdc rc=0 不算成功）。任一包失败 →
+  把**本次已成功安装**的包按相反顺序 best-effort 卸载（每包都用模块级
+  `bm uninstall -n <bundle> -m <module>`；镜像实测 entry 也只移除该
+  module，反序回滚因此逐包成功；不用一次删整 bundle 的
+  `hdc uninstall <bundle>`），
+  报 `install-failed`（多包 detail 点名包序号/module 与 hdc 输出摘要，
+  并附回滚结果）、`appStarted=false`、exit 1，且不产生证据文件。
+- **JSON `packages`（additive，schemaVersion 仍 1）**：按安装顺序记录
+  `role`（entry/hsp）、`hap`、`hapSha256`、`module`、`install`
+  （ok/failed/skipped），尝试过回滚的包另有 `uninstall`（ok/failed）。
+  顶层 `hap`/`hapSha256` 保持 entry 的值。单 `--hap` 的 `packages`
+  长度为 1；既有字段、事件与退出码不变。
+- **安全不变式**：回滚参数只能由常量与已校验 token 拼成（bundle/module
+  走 `is_app_token`；所有包的模块 token 校验在 hdc 之前完成）；子进程
+  仍是 argv 数组，无 host shell。
+- **已知限制**：无法区分“本次新装”与“设备上原先已装”（`install -r`
+  会覆盖），回滚按“本次已装”处理；本批不做 `bm dump` 预探测。engine
+  路径不支持多包/HSP。
 
 **启动与就绪**：launch 先对目标 bundle 做 best-effort `aa force-stop`
 （`install -r` 可能仍在拆除旧进程，紧接着的 `aa start` 会丢失启动请求并
@@ -3783,7 +3826,9 @@ engine 字段。
 - 子进程一律 `std::process::Command` 的 argv 数组，绝不拼 host shell；
 - hdc 唯一的远程 shell 参数只由固定常量与匹配 `^[A-Za-z0-9_.]+$` 的
   bundle/module/ability、匹配 `^[A-Za-z0-9_.-]+$` 且首字符非 `-` 的 hilog tag
-  组成；
+  组成；多包回滚的 `bm uninstall -n <bundle> -m <module>` 同样只用
+  预检后通过 `is_app_token` 的 token（所有包的 `module.name` 在 hdc
+  之前校验）；
   device id 匹配 `^[A-Za-z0-9_.:-]+$`；
   guest 临时路径是固定常量，用户文本永不进入 guest shell；
 - evidence 目录按词法规范化后必须留在实例根内；逐级 `lstat`，目录须为
@@ -3806,7 +3851,8 @@ hilog 允许为空并照常写文件（`hilogLines=0`）。
 
 **验收**：`tests/integration/p5d3e.sh`（fake hdc，硬门禁：成功流、设备
 0/多/显式选择、hostile token、安装/启动/采集失败矩阵、evidence 逃逸与
-符号链接、双向 flag 互斥、off 路径 golden、umask 000 权限、消毒）；
+符号链接、双向 flag 互斥、off 路径 golden、umask 000 权限、消毒；
+P6-2C 多包正序/缺包/反序 WARN/反序回滚/角色与 bundle 拒绝）；
 `tests/integration/p5d3e-real.sh`（真模拟器 e2e 软门：前置缺失时
 `HAPSIM-EMU-SKIPPED reason=…` + exit 2，`HAPSIM_ALLOW_EMU_SKIP=1` 才
 exit 0；前置存在时必须真跑通过）。产品细节与限制见

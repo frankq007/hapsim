@@ -115,8 +115,8 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 220 个：198 单元 + 22 CLI 黑盒契约）+ `p1.sh` |
-| `run --via-emulator`（默认关闭）：既有 HAP 预检 → hdc 设备选择 → 安装 → 启动 → 截图/UITree/hilog → 单个 JSON 文档 + `HAPSIM-EMU-*` 事件；**不启动 engine**，关闭时既有输出逐字节不变 | 已实现 | `cargo test`（emulator 单测）+ `p5d3e.sh`（fake hdc 硬门禁，含 golden 回归）+ `p5d3e-real.sh`（真模拟器软门禁，缺前置时 skip 不是 pass） |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 226 个：204 单元 + 22 CLI 黑盒契约）+ `p1.sh` |
+| `run --via-emulator`（默认关闭）：既有 HAP 预检 → hdc 设备选择 → 安装（可重复 `--hap`，按给定顺序装 entry+HSP，失败反序回滚）→ 启动 → 截图/UITree/hilog → 单个 JSON 文档 + `HAPSIM-EMU-*` 事件；**不启动 engine**，关闭时既有输出逐字节不变 | 已实现 | `cargo test`（emulator 单测）+ `p5d3e.sh`（fake hdc 硬门禁，含 golden 回归与 P6-2C 多包矩阵）+ `p5d3e-real.sh`（真模拟器软门禁，缺前置时 skip 不是 pass） |
 | `profiles`、`instances [--json]`、`path`、`completion`、`version` | 已实现 | `cargo test` + `p1.sh` + `p4.sh`（安装布局/缺失/降级/信任边界）；S1-R 在任何 uid 下都运行，以 root 运行时只有 S2-R 子用例跳过并在 **stderr** 打印 `HAPSIM-P4-S2R-SKIPPED reason=root`；`uid-unknown` 分支仅单测覆盖（Linux 上 euid 恒可读，黑盒锁不住） |
 | launcher.conf 生成、实例目录、flock、`control.sock` bind、param 灌入 | 已实现 | `selftest.sh` + `p1.sh` |
 | OHOS 版 engine 加载镜像 `libark_jsruntime.so` 并按 `main_module`/`main_function` 调用 `Bootstrap.main(args)` | 已实现（依赖本地镜像 sysroot）；入口缺失 `bootstrap-entry-missing`，`main` 未捕获异常 `bootstrap-failed`，缺 `HasPendingException` 降级 `bootstrap-unverified` | `selftest.sh`（fake VM：入口名/argv 逐元素、entry-missing、throw、成功事件）+ `p3.sh` |
@@ -1148,11 +1148,19 @@ hapsim run com.hapsim.o4demo \
   --hap tools/emulator/app/dist/entry-default-signed.hap \
   --via-emulator --hdc /opt/command-line-tools/sdk/default/openharmony/toolchains/hdc \
   --data-root /tmp/hapsim-emu --instance demo
+
+# entry HAP + HSP：重复 --hap，列表就是安装顺序（HSP 先、entry 后）
+hapsim run com.hapsim.p6multi \
+  --hap tools/apps/multi-module/dist/library-default-signed.hsp \
+  --hap tools/apps/multi-module/dist/entry-default-signed.hap \
+  --via-emulator --hilog-tag HAPSIM_P6MULTI \
+  --data-root /tmp/hapsim-multi --instance p6multi
 ```
 
 | 开关 | 默认 | 说明 |
 |---|---|---|
-| `--via-emulator` | off | 模拟器路径；与 `--with-arkui`/`--with-wm`/`--with-etsstdlib`/`--frame-*`/`--trace-sa`/`--config-only`/`--dry-run` 互斥，且要求 `--hap` |
+| `--via-emulator` | off | 模拟器路径；与 `--with-arkui`/`--with-wm`/`--with-etsstdlib`/`--frame-*`/`--trace-sa`/`--config-only`/`--dry-run` 互斥，且要求至少一个 `--hap` |
+| `--hap FILE` | 必需 | 可重复；只在 `--via-emulator` 下允许多个。列表即安装顺序，恰好一个非 shared 包（entry）、其余为 shared（HSP），所有包同 bundle；多给时 engine 路径是 usage error（exit 2） |
 | `--emulator-dir DIR` | `$HOME/Huawei/Emulator` | hdc 推导根（仅在 `--via-emulator` 下可用） |
 | `--device-id ID` | 恰好一个 target | 指定 hdc target；不猜设备 |
 | `--hilog-tag TAG` | `HAPSIM_O4` | 采证的 hilog tag；`^[A-Za-z0-9_.-]+$` 且首字符不得为 `-`（guest hilog 会把 `-r`/`-x`/`--help` 当选项），非法值在 hdc 前 exit 2（仅在 `--via-emulator` 下可用） |
@@ -1164,21 +1172,29 @@ hapsim run com.hapsim.o4demo \
 
 **进入模拟器路径后** stdout 恒为一个 JSON 文档（`schemaVersion: 1`、
 `viaEmulator: true`、`hapSha256`、`evidence` 的路径+sha256、`hilogLines`、
-`hilogTag`、`appStarted`、`exitCode`、失败时 `failureReason`/`failureDetail`），全部
-`HAPSIM-EMU-START/INSTALL/LAUNCH/COLLECT/FAIL` 事件走 stderr；退出码 0 成功、
+`hilogTag`、`packages`（每包 role/hap/sha/module/install，回滚包另有
+uninstall）、`appStarted`、`exitCode`、失败时
+`failureReason`/`failureDetail`），全部
+`HAPSIM-EMU-START/INSTALL/LAUNCH/COLLECT/FAIL` 事件走 stderr（多包另有
+additive 的 `INSTALL pkg=…`/`ROLLBACK pkg=…` 行）；退出码 0 成功、
 1 设备/安装/启动/采集失败、2 配置/环境（`hdc-missing`、
-`evidence-dir-invalid`、`config`）。接管前的用法/预检/profile 失败沿用既有
+`evidence-dir-invalid`、`config`、包角色/bundle 错误）。接管前的用法/预检/profile 失败沿用既有
 错误契约：仅 `--json` 时 stdout 是既有 error 文档（无 `viaEmulator` 键），
 否则 stdout 为空，调用方不能假设 exit 2 一定有 JSON。证据文件 0600、
 目录 0700、`O_EXCL|O_NOFOLLOW`，采集失败不留任何 claimed-good 文件；
 事件值使用与 engine 相同的消毒规则。完整契约与限制见
 [docs/O4-EMULATOR.md](docs/O4-EMULATOR.md) §7 与 [DESIGN.md](DESIGN.md) §19。
 
-**边界（P6-2B）**：`--via-emulator` 与预检都只支持单 HAP / 单 module。
-HAP 若在 `module.dependencies` 声明外部 shared module（HSP），预检在接触
-`hdc` 之前以 `hap-module-dependency` exit 2 拒绝；`.hsp` 本身以
-`hap-shared-module` 拒绝。实测与 HSP 支持计划见
-[docs/P6-MULTI-MODULE.md](docs/P6-MULTI-MODULE.md)。
+**边界（P6-2C，窄口径 HSP）**：`--via-emulator` 接受重复 `--hap`，列表
+就是安装顺序；**不解析依赖、不重排、不扫描同目录**。设备上必须 HSP 先、
+entry 后；entry 不是最后一个包时只打 `HAPSIM-WARN
+emulator-entry-not-last`，由设备安装失败并按反序回滚（只回滚本次已装包，
+不区分设备原有安装）。角色/bundle/module-token 错误在 hdc 前 exit 2。
+engine 路径与 `hapsim <hap>` 仍是单 HAP：P6-2B 的
+`hap-shared-module`/`hap-module-dependency` 拒绝不变。模拟器路径上的单
+`--hap` 也按包预检：声明 HSP 依赖的 entry 会进入安装并由设备以
+`install-failed` 失败（exit 1），而不是在预检 exit 2。实测与更宽 scope
+的工程量见 [docs/P6-MULTI-MODULE.md](docs/P6-MULTI-MODULE.md)。
 
 验收：`tests/integration/p5d3e.sh`（**硬门禁**，fake hdc，永远可跑）与
 `tests/integration/p5d3e-real.sh`（**软门禁**，真模拟器；缺前置时

@@ -1,0 +1,8 @@
+    "hapModuleNames": [
+        "entry",
+        "library"
+    ],
+    "installTime": 1798091581561,
+    "isDifferentName": false,
+    "isKeepAlive": false,
+    "isNativeApp": false,

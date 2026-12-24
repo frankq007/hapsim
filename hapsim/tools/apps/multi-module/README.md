@@ -52,6 +52,26 @@ dist/library-default-unsigned.hsp  hvigor 原始产物（不入库）
 dist/build.log                     hvigor + ohpm 输出
 ```
 
+## 运行（P6-2C 窄口径）
+
+`run --via-emulator` 接受重复 `--hap`；列表就是安装顺序，设备上必须
+**HSP 先、entry 后**。CLI 不解析依赖、不重排：
+
+```sh
+hapsim run com.hapsim.p6multi \
+  --hap dist/library-default-signed.hsp \
+  --hap dist/entry-default-signed.hap \
+  --via-emulator --hilog-tag HAPSIM_P6MULTI \
+  --data-root /tmp/hapsim-multi --instance p6multi
+```
+
+成功时 stdout 是一个 JSON，`packages` 按顺序记录两个包的 role/sha/install，
+`appStarted=true`，UITree 含 `FROM-HSP-LIBRARY`。只给 entry（或把 entry
+放在 HSP 前）不会假绿：设备安装失败 → `install-failed`、exit 1、无证据
+文件；已经装上的包会按反序回滚（entry 在前时另打
+`HAPSIM-WARN emulator-entry-not-last`）。回滚不区分本次新装与原有安装。
+引擎路径（`run --hap` 不带 `--via-emulator`）仍只接受单个 HAP。
+
 ## 关键事实
 
 - 一个 HAP 只带一个 `module.json`，其 `module.type` 是 `entry` 或 `feature`；

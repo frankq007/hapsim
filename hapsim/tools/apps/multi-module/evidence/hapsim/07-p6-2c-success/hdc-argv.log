@@ -1,0 +1,74 @@
+CALL
+ARG list
+ARG targets
+CALL
+ARG -t
+ARG 127.0.0.1:5555
+ARG install
+ARG -r
+ARG tools/apps/multi-module/dist/library-default-signed.hsp
+CALL
+ARG -t
+ARG 127.0.0.1:5555
+ARG install
+ARG -r
+ARG tools/apps/multi-module/dist/entry-default-signed.hap
+CALL
+ARG -t
+ARG 127.0.0.1:5555
+ARG shell
+ARG aa force-stop com.hapsim.p6multi
+CALL
+ARG -t
+ARG 127.0.0.1:5555
+ARG shell
+ARG aa start -a EntryAbility -b com.hapsim.p6multi
+CALL
+ARG -t
+ARG 127.0.0.1:5555
+ARG shell
+ARG rm -f /data/local/tmp/hapsim-emu-ready.json
+CALL
+ARG -t
+ARG 127.0.0.1:5555
+ARG shell
+ARG uitest dumpLayout -p /data/local/tmp/hapsim-emu-ready.json -b com.hapsim.p6multi -m false; cat /data/local/tmp/hapsim-emu-ready.json
+CALL
+ARG -t
+ARG 127.0.0.1:5555
+ARG shell
+ARG rm -f /data/local/tmp/hapsim-emu-ready.json
+CALL
+ARG -t
+ARG 127.0.0.1:5555
+ARG shell
+ARG snapshot_display -i 0 -f /data/local/tmp/hapsim-emu.png -t png
+CALL
+ARG -t
+ARG 127.0.0.1:5555
+ARG file
+ARG recv
+ARG /data/local/tmp/hapsim-emu.png
+ARG /tmp/p6c/r7/run/r7/evidence/screenshot.png
+CALL
+ARG -t
+ARG 127.0.0.1:5555
+ARG shell
+ARG uitest dumpLayout -p /data/local/tmp/hapsim-emu.json -b com.hapsim.p6multi -m false
+CALL
+ARG -t
+ARG 127.0.0.1:5555
+ARG file
+ARG recv
+ARG /data/local/tmp/hapsim-emu.json
+ARG /tmp/p6c/r7/run/r7/evidence/uitree.json
+CALL
+ARG -t
+ARG 127.0.0.1:5555
+ARG shell
+ARG hilog -x -T HAPSIM_P6MULTI
+CALL
+ARG -t
+ARG 127.0.0.1:5555
+ARG shell
+ARG rm -f /data/local/tmp/hapsim-emu.png /data/local/tmp/hapsim-emu.json

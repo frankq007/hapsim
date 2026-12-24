@@ -1,0 +1,3 @@
+5ea3be00ab2db7776e9acfd6c414f0cd8fd96ac20b43112cc543b8880d07bfdc  tools/apps/multi-module/evidence/hapsim/07-p6-2c-success/evidence/screenshot.png
+60dc0976f3223f9119c98e69a0037160ed6f31d21d5264f83b2261a16804e3f5  tools/apps/multi-module/evidence/hapsim/07-p6-2c-success/evidence/uitree.json
+30431eaedfc8c5de790d064eeb6cbb0b8c877884c5425b59979f2bd5e2999e84  tools/apps/multi-module/evidence/hapsim/07-p6-2c-success/evidence/hilog.txt

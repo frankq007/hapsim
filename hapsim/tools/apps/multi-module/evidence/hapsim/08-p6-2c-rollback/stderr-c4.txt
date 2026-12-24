@@ -1,0 +1,7 @@
+HAPSIM-WARN emulator-entry-not-last
+HAPSIM-EMU-START hap=/home/frankq/myapksim/hapsim/tools/apps/multi-module/dist/entry-... device=127.0.0.1:5555
+HAPSIM-EMU-INSTALL pkg=1/3 module=library ok
+HAPSIM-EMU-INSTALL pkg=2/3 module=entry ok
+HAPSIM-EMU-ROLLBACK pkg=2/3 module=entry ok
+HAPSIM-EMU-ROLLBACK pkg=1/3 module=library ok
+HAPSIM-EMU-FAIL reason=install-failed detail=package_3/3_module_library_role_hsp:_hdc_install_rc_0__output:__...

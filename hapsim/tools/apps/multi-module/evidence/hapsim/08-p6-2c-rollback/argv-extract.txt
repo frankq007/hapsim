@@ -1,0 +1,5 @@
+install tools/apps/multi-module/dist/library-default-signed.hsp
+install tools/apps/multi-module/dist/entry-default-signed.hap
+install /tmp/p6c/broken-library.hsp
+rollback bm uninstall -n com.hapsim.p6multi -m entry
+rollback bm uninstall -n com.hapsim.p6multi -m library

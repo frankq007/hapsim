@@ -117,9 +117,12 @@ shim 的诚实边界：它只拦截不实现，ABI 只是“调用不崩”的�
 
 ### 测试计数（README 为单一来源）
 
-- workspace `cargo test`：**220 = 198 单元 + 22 CLI 黑盒契约**
-  （[README.md](../README.md)「状态」表）。`P6-2B`（多模块 fail-closed）
-  复核 `cargo test --workspace` 为 220，与 README 一致（`P6-2A` 时为 216）。
+- workspace `cargo test`：**226 = 204 单元 + 22 CLI 黑盒契约**
+  （[README.md](../README.md)「状态」表）。P6-2C 新增 6 个单元：预检模式
+  1、多包编排/角色/回滚 3、CLI 重复 `--hap` 与角色错误 2。
+  `P6-2B`（多模块 fail-closed）
+  复核 `cargo test --workspace` 为 226，与 README 一致（`P6-2A` 时为 216，
+  `P6-2B` 时为 220）。
 - native shim 宿主语义：**198 checks**（`native/shims/tests/run.sh`，
   [README.md](../README.md)「P5-A/P5-B/P5-C native shim」）。
 - 若门禁跑出不同数字，先报告差异，不自行改口径。

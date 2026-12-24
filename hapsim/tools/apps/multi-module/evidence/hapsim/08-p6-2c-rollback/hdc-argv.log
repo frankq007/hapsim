@@ -1,0 +1,31 @@
+CALL
+ARG list
+ARG targets
+CALL
+ARG -t
+ARG 127.0.0.1:5555
+ARG install
+ARG -r
+ARG tools/apps/multi-module/dist/library-default-signed.hsp
+CALL
+ARG -t
+ARG 127.0.0.1:5555
+ARG install
+ARG -r
+ARG tools/apps/multi-module/dist/entry-default-signed.hap
+CALL
+ARG -t
+ARG 127.0.0.1:5555
+ARG install
+ARG -r
+ARG /tmp/p6c/broken-library.hsp
+CALL
+ARG -t
+ARG 127.0.0.1:5555
+ARG shell
+ARG bm uninstall -n com.hapsim.p6multi -m entry
+CALL
+ARG -t
+ARG 127.0.0.1:5555
+ARG shell
+ARG bm uninstall -n com.hapsim.p6multi -m library

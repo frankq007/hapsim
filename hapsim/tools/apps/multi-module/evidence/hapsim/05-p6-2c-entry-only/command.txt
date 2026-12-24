@@ -1,0 +1,6 @@
+hapsim run com.hapsim.p6multi \
+  --hap tools/apps/multi-module/dist/entry-default-signed.hap \
+  --via-emulator --hdc <argv-log wrapper around openharmony/toolchains/hdc> \
+  --data-root /tmp/p6c/r5 --instance r5 \
+  --profile config/profiles/phone.json --hilog-tag HAPSIM_P6MULTI
+# exit 1, install-failed; the device reports the missing dependent module.

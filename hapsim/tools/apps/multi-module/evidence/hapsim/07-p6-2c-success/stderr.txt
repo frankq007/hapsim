@@ -1,0 +1,6 @@
+HAPSIM-EMU-START hap=/home/frankq/myapksim/hapsim/tools/apps/multi-module/dist/entry-... device=127.0.0.1:5555
+HAPSIM-EMU-INSTALL pkg=1/2 module=library ok
+HAPSIM-EMU-INSTALL pkg=2/2 module=entry ok
+HAPSIM-EMU-INSTALL ok device=127.0.0.1:5555
+HAPSIM-EMU-LAUNCH ok device=127.0.0.1:5555 bundle=com.hapsim.p6multi ability=EntryAbility
+HAPSIM-EMU-COLLECT ok dir=/tmp/p6c/r7/run/r7/evidence files=screenshot,uitree,hilog

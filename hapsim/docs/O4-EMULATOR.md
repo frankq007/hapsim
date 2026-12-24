@@ -252,7 +252,7 @@ python3 -I tools/emulator/png_sample.py evidence/initial/screenshot.png \
 ### 7.1 命令与开关
 
 ```bash
-hapsim run <bundle> --hap <signed.hap> --via-emulator   [--emulator-dir DIR] [--device-id ID] [--hilog-tag TAG] [--evidence-dir DIR] [--hdc PATH]   [--instance NAME] [--data-root DIR] [--profile NAME|FILE] [--timeout SEC]
+hapsim run <bundle> --hap <signed.hap> [--hap <more.hsp> ...] --via-emulator   [--emulator-dir DIR] [--device-id ID] [--hilog-tag TAG] [--evidence-dir DIR] [--hdc PATH]   [--instance NAME] [--data-root DIR] [--profile NAME|FILE] [--timeout SEC]
 ```
 
 | 开关 | 默认 | 说明 |
@@ -271,6 +271,26 @@ hapsim run <bundle> --hap <signed.hap> --via-emulator   [--emulator-dir DIR] [--
 真实 HAP）。反向也成立：`--emulator-dir`/`--device-id`/`--hilog-tag`/
 `--evidence-dir`/`--hdc` 不带 `--via-emulator` 是显式错误。
 
+**重复 `--hap`（P6-2C，窄口径 HSP）**：只在 `--via-emulator` 下允许；
+列表就是**安装顺序**，位置不决定角色。CLI 在任何 data root 写入或 hdc
+调用之前预检每个包（`hapsim_hap::preflight_with(EmulatorPackage)`）。
+单 `--hap` 也走这个预检：声明 `module.dependencies` 的 entry 不再于预检
+exit 2，而是进入安装、由设备以 `install-failed`（exit 1）失败——这正是
+“只给 entry 不装 HSP 就失败、无假绿”的真机矩阵第 1 项；`hapsim <hap>`
+与 engine 路径的 P6-2B `hap-module-dependency` 拒绝逐字不变。然后要求：
+- 恰好一个 `module.type != "shared"` 的包是 entry；它的 bundle/ability
+  用于启动，它的路径与 sha 是顶层 `hap`/`hapSha256`；
+- 其余每个包必须 `module.type == "shared"`（HSP）；
+- 所有包 `app.bundleName` 相同（也等于位置参数 `<bundle>`）；
+- 每个包的 `module.name` 匹配 `^[A-Za-z0-9_.]+$`（entry 与 HSP 都会
+  进入回滚的 remote-shell 参数；单 `--hap` 无回滚命令，不额外限制）。
+
+角色错误（0 个或多于 1 个非 shared 包、HSP module 名不是 token）是
+`hap-package-role`；bundle 不一致是 `hap-bundle-mismatch`；两者都 exit 2、
+零副作用。**不做依赖解析、不重排、不扫描同目录找 HSP**：entry 不是最后
+一个包时只打一条 `HAPSIM-WARN emulator-entry-not-last`（stderr，不阻断、
+不改 exit），然后照常按给定顺序安装，由设备失败并按反序回滚。
+
 ### 7.2 hdc 解析顺序
 
 1. `--hdc PATH`（必须是可执行普通文件；不可用即 `hdc-missing`，不回退）；
@@ -283,13 +303,17 @@ hapsim run <bundle> --hap <signed.hap> --via-emulator   [--emulator-dir DIR] [--
 ### 7.3 步骤
 
 ```text
-HAP 预检（既有 hapsim_hap::preflight，hap-* 错误契约不变）
+HAP 预检（既有 hapsim_hap::preflight_with，hap-* 错误契约不变）
   → data root / 实例目录（与 run 相同的数据根契约）
   → evidence 目录（创建 0700，逐级 lstat）
   → hdc 解析
   → hdc list targets（argv，无 host shell）
   → [START]
-  → hdc -t <id> install -r <hap>          [INSTALL]
+  → 按给定顺序逐包 hdc -t <id> install -r <pkg>   [INSTALL pkg=i/n ...]
+    每包都必须看到 install bundle successfully（hdc rc=0 不算成功）；
+    任一包失败 → 反序卸载本次已安装的包（best-effort）→ [ROLLBACK ...]
+    → install-failed、无采证、exit 1
+  → [INSTALL ok]（全部安装成功后一条汇总事件）
   → hdc -t <id> shell "aa force-stop <bundle>"              （best-effort 冷启动）
   → hdc -t <id> shell "aa start -a <ability> -b <bundle>"   [LAUNCH]
   → 固定 settle（默认 3 s，HAPSIM_EMU_SETTLE_MS 可调，受 --timeout 约束）
@@ -303,6 +327,15 @@ HAP 预检（既有 hapsim_hap::preflight，hap-* 错误契约不变）
     HAPSIM_O4，--hilog-tag 覆盖；首字符不得为 `-`）
   → 清理 guest 临时文件（best-effort）     [COLLECT]
 ```
+
+回滚命令只由常量与已校验 token 组成：**每个包都用模块级
+`bm uninstall -n <bundle> -m <module>`**（P6-2B 真机证据验证过 HSP 只移除
+该 module；P6-2C 矩阵同样验证 entry 的模块级卸载只移除 entry，见
+`tools/apps/multi-module/evidence/hapsim/09-p6-2c-module-uninstall/`，
+运行中的反序 entry→HSP 卸载见 `08-p6-2c-rollback/`）。不用 bundle 级
+`hdc uninstall <bundle>`：它一次删除整 bundle，会让反序回滚里先前的 HSP
+步骤变成“卸载已不存在的包”的假失败。只回滚**本次已成功安装**的包，按
+相反顺序；失败包本身不卸载。
 
 设备选择与 O4 脚本一致：跳过 `[Empty]` 与整行 `[...]` banner；0 个 →
 `emulator-not-running`；多个且无 `--device-id` → `device-ambiguous`；
@@ -325,6 +358,13 @@ best-effort `aa force-stop`：`install -r` 可能仍在拆除旧进程，紧接�
   `evidence`（每文件绝对路径 + sha256）、`hilogLines`、`hilogTag`（本次采集
   用的 tag，默认 `HAPSIM_O4`，显式 `--hilog-tag` 时是传入值）、`appStarted`、
   `exitCode`；失败时另有 `failureReason` 与 `failureDetail`。
+- **`packages`（P6-2C，additive，schemaVersion 仍为 1）**：按给定/安装
+  顺序记录每个 `--hap`：`role`（`entry`/`hsp`，由 `module.type` 决定）、
+  `hap`（绝对路径）、`hapSha256`、`module`（包自身的 `module.name`）、
+  `install`（`ok`/`failed`/`skipped`）；只有尝试过回滚的包另有
+  `uninstall`（`ok`/`failed`）。顶层 `hap`/`hapSha256` 保持 entry 包的值，
+  现有消费方不受影响。单 `--hap` 也带长度为 1 的 `packages`，其行为与
+  既有字段不变。
 - **接管前的失败不进入上一条契约**：flag 组合/解析、HAP 预检、profile 解析
   等发生在 `run_emulator` 之前的错误沿用既有 CLI 错误契约——带 `--json` 时
   stdout 是既有 error 文档（`{"error":…,"schemaVersion":1}`，**没有**
@@ -334,8 +374,18 @@ best-effort `aa force-stop`：`install -r` 可能仍在拆除旧进程，紧接�
   流（走 stdout）不同：模拟器模式选择“stdout 纯净”，因为它的结果本身
   就是给 agent 的单个文档。
 - 成功事件顺序固定：`START` → `INSTALL ok` → `LAUNCH ok` → `COLLECT ok`。
+  多包时每包另有 additive 行
+  `HAPSIM-EMU-INSTALL pkg=<i>/<n> module=<m> ok`，全部成功后再发既有的
+  汇总 `INSTALL ok device=<id>`；回滚时每包一条
+  `HAPSIM-EMU-ROLLBACK pkg=<i>/<n> module=<m> ok|failed`。值按既有消毒
+  规则。单 `--hap` 不新增 per-package 行，stderr 与旧版一致。
   任何失败只发一个 `HAPSIM-EMU-FAIL reason=<token> detail=<sanitized>`；
   已成功的事件保留（例如安装成功后才失败）。
+- 安装失败沿用 `install-failed`（exit 1）；多包时 `failureDetail` 以
+  `package <i>/<n> module=<m> role=<r>:` 开头，并附 hdc 输出摘要与
+  `rollback: pkg=… ok|failed` 摘要。单包 detail 仍是
+  `hdc install rc=<rc>`，与旧版逐字一致。`appStarted` 恒 false，且不
+  创建任何证据文件（证据目录本身可能已按计划存在但为空）。
 - 模拟器模式**不打印** engine 的 `HAPSIM-RUN exit` 行（没有 engine，
   伪造字段会撒谎）。
 
@@ -346,7 +396,7 @@ best-effort `aa force-stop`：`install -r` 可能仍在拆除旧进程，紧接�
 | `config` | 2 | 数据根/实例目录不可用、HAP 读取失败等配置问题 |
 | `emulator-not-running` | 1 | `list targets` 为 0，或指定 id 未连接 |
 | `device-ambiguous` | 1 | 多个 target 且未给 `--device-id`，或指定 id 不在列表 |
-| `install-failed` | 1 | 安装 rc≠0 或缺成功标记 |
+| `install-failed` | 1 | 任一包安装 rc≠0 或缺成功标记（多包时 detail 点名包序号/module 与 hdc 输出摘要；已装包先反序回滚） |
 | `launch-failed` | 1 | `aa start` rc≠0 或缺成功标记 |
 | `collect-failed` | 1 | 启动后窗口未就绪（超时）、截图/传输/PNG 校验、UITree 传输/JSON、hilog 任一失败 |
 
@@ -380,7 +430,7 @@ best-effort `aa force-stop`：`install -r` 可能仍在拆除旧进程，紧接�
 
 | 脚本 | 角色 |
 |---|---|
-| `tests/integration/p5d3e.sh` | **硬门禁**，fake hdc，永远可跑：成功流 + 事件顺序 + JSON/hash/权限、hilog tag 默认/显式/非法（argv 与证据）、设备 0/多/显式、hostile token 在 hdc 前 exit 2、安装/启动/采集失败矩阵（后续步骤不得发生）、evidence 逃逸/绝对逃逸/符号链接、双向 flag 互斥、off 路径 golden 逐字节、umask 000、消毒 |
+| `tests/integration/p5d3e.sh` | **硬门禁**，fake hdc，永远可跑：成功流 + 事件顺序 + JSON/hash/权限、hilog tag 默认/显式/非法（argv 与证据）、设备 0/多/显式、hostile token 在 hdc 前 exit 2、安装/启动/采集失败矩阵（后续步骤不得发生）、evidence 逃逸/绝对逃逸/符号链接、双向 flag 互斥、off 路径 golden 逐字节、umask 000、消毒；**P6-2C**：多包正序（argv 顺序 = 给定顺序、每包标记、JSON packages 角色/sha/顺序、只启动 entry）、只给 entry 的依赖失败、entry 在前只 WARN 且失败、失败包之前的包反序回滚（含三包 util→library 顺序）、角色/bundle/token/非 emulator 多 `--hap` 在 hdc 前 exit 2 |
 | `tests/integration/p5d3e-real.sh` | **软门禁**，真模拟器：前置（Emulator、hdc、`/dev/kvm`、签名 HAP、DISPLAY/WAYLAND）缺失时 stderr 打 `HAPSIM-EMU-SKIPPED reason=…` 并 exit 2；`run-all.sh` 消费者在 `HAPSIM_ALLOW_EMU_SKIP=1` 时 exit 0，否则 exit 2，**都不打印** `HAPSIM-P1-P3-OK`。前置存在时真跑两次并通过 |
 
 `run-all.sh` 用 `HAPSIM_EMU_FORCE_MISSING=1` 自钻两个分支
@@ -413,10 +463,16 @@ best-effort `aa force-stop`：`install -r` 可能仍在拆除旧进程，紧接�
 - 不点击、不做像素/文本断言（真实脚本只断言 UITree 含应用标题与 bundle、
   hilog 非空）。截图 SHA 两次运行可能不同（状态栏时钟），这是预期；两次
   运行的可复现性只锁“结构/权限/字段/UITree 文本”。
-- **只支持单 HAP / 单 module（P6-2B）**：HAP 声明外部 shared module（HSP）
-  依赖时，preflight 在 hdc 之前以 `hap-module-dependency` exit 2；`.hsp`
-  以 `hap-shared-module` 拒绝。安装顺序、实测与支持计划见
-  [P6-MULTI-MODULE.md](P6-MULTI-MODULE.md)。
+- **窄口径 HSP（P6-2C）**：`--via-emulator` 接受重复 `--hap`，列表即安装
+  顺序；entry 必须在设备上最后安装才能成功（HSP 先装、entry 后装），但
+  CLI 不重排、不解析 `module.dependencies`、不扫描同目录：顺序由调用方
+  负责，entry 在前只 WARN，失败由设备报出并按反序回滚。不做 bundle 级
+  包数据模型/版本管理；engine 路径（`run --hap` 不带 `--via-emulator`）
+  仍只接受单个 HAP，多 `--hap` 是 usage error（exit 2）。`hapsim <hap>`
+  与 engine 路径的 P6-2B 拒绝不变（HSP → `hap-shared-module`，依赖声明
+  → `hap-module-dependency`）。**回滚不区分“本次新装”与“设备原有安装”**：
+  `install -r` 会覆盖，回滚按“本次已装”处理，可能移除运行前已存在的
+  同名包；本批不做 `bm dump` 预探测。同一 device 串行不变。
 - 原始 deployed 实例不被写：`start.sh` 复制实例到 `$O4_WORK`；e2e 前后
   比较 `config.ini`/`hardware-qemu.ini`/`huawei-settings.cfg` 的 sha 与
   qcow2 的 mtime/size。

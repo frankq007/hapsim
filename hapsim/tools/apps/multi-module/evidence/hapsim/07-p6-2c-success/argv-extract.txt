@@ -1,0 +1,3 @@
+install tools/apps/multi-module/dist/library-default-signed.hsp
+install tools/apps/multi-module/dist/entry-default-signed.hap
+launch aa start -a EntryAbility -b com.hapsim.p6multi

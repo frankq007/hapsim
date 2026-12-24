@@ -1,0 +1,34 @@
+{
+  "ability": "EntryAbility",
+  "appStarted": false,
+  "bundle": "com.hapsim.p6multi",
+  "device": "127.0.0.1:5555",
+  "evidence": {},
+  "evidenceDir": "/tmp/p6c/r6/run/r6/evidence",
+  "exitCode": 1,
+  "failureDetail": "package 1/2 module=entry role=entry: hdc install rc=0; output: [Info]App install path:/home/frankq/myapksim/hapsim/tools/apps/multi-module/dist/entry-default-signed.hap msg:error: failed to install bundle. code:9568305 error: Failed to install the HAP or HSP because the dependent module does not exist....; rollback: nothing installed",
+  "failureReason": "install-failed",
+  "hap": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/dist/entry-default-signed.hap",
+  "hapSha256": "8289a3747b3bde26fd178b198b801f894df76378ab7397bf632f5671884d3581",
+  "hilogLines": 0,
+  "hilogTag": "HAPSIM_P6MULTI",
+  "module": "entry",
+  "packages": [
+    {
+      "hap": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/dist/entry-default-signed.hap",
+      "hapSha256": "8289a3747b3bde26fd178b198b801f894df76378ab7397bf632f5671884d3581",
+      "install": "failed",
+      "module": "entry",
+      "role": "entry"
+    },
+    {
+      "hap": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/dist/library-default-signed.hsp",
+      "hapSha256": "a79c82a59a9d60aca6ac61dcdabf72c991cda9ae6b798d61febf2888d1f4da38",
+      "install": "skipped",
+      "module": "library",
+      "role": "hsp"
+    }
+  ],
+  "schemaVersion": 1,
+  "viaEmulator": true
+}

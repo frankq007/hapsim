@@ -159,7 +159,11 @@ RUN OPTIONS
                         the HAP.  A real run installs it atomically under
                         <data-root>/data/bundles/<bundle>/<versionName> and
                         then launches.  With --dry-run/--config-only it only
-                        preflights: no install, no data root, no writes
+                        preflights: no install, no data root, no writes.
+                        Repeatable only with --via-emulator: the list is the
+                        install order (shared HSP packages first, the one
+                        non-shared entry last on a working device); hapsim
+                        does not resolve dependencies or reorder.
   --instance NAME       data sandbox ~/.hapsim/run/NAME
   --fresh               clear app data (data/app, data/storage, cache); a
                         failure lists deleted/remaining subtrees and exits
@@ -206,9 +210,11 @@ RUN OPTIONS
                         hilog.  Default off; no engine is launched.  Cannot be
                         combined with --with-arkui, --with-wm, --with-etsstdlib,
                         --frame-out/--frame-size/--frame-format/--frame-force,
-                        --trace-sa, --config-only or --dry-run; --hap is
-                        required.  stdout is one JSON document (also without
-                        --json); HAPSIM-EMU-* events go to stderr
+                        --trace-sa, --config-only or --dry-run; at least one
+                        --hap is required, and --hap may repeat (install
+                        order; exactly one non-shared entry, every other
+                        package shared).  stdout is one JSON document (also
+                        without --json); HAPSIM-EMU-* events go to stderr
   --emulator-dir DIR    emulator install root for hdc discovery (default
                         $HOME/Huawei/Emulator; requires --via-emulator)
   --device-id ID        exact hdc target to use; without it exactly one
@@ -715,7 +721,10 @@ struct ParsedRun {
     profile: String,
     module: String,
     ability: Option<String>,
-    hap: Option<PathBuf>,
+    /// Repeated `--hap`s in the order given.  With `--via-emulator` this is
+    /// the install order (HSPs first, entry last on a working device); the
+    /// engine path still accepts exactly one.
+    haps: Vec<PathBuf>,
     instance: Option<String>,
     data_root: Option<PathBuf>,
     host: Option<PathBuf>,
@@ -871,7 +880,7 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
         profile: "phone".into(),
         module: "entry".into(),
         ability: None,
-        hap: None,
+        haps: Vec::new(),
         instance: None,
         data_root: None,
         host: None,
@@ -916,7 +925,12 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
             "--profile" => parsed.profile = take_value(head, &mut i, "--profile", inline)?,
             "--module" => parsed.module = take_value(head, &mut i, "--module", inline)?,
             "--ability" => parsed.ability = Some(take_value(head, &mut i, "--ability", inline)?),
-            "--hap" => parsed.hap = Some(PathBuf::from(take_value(head, &mut i, "--hap", inline)?)),
+            "--hap" => parsed.haps.push(PathBuf::from(take_value(
+                head,
+                &mut i,
+                "--hap",
+                inline,
+            )?)),
             "--instance" => parsed.instance = Some(take_value(head, &mut i, "--instance", inline)?),
             "--data-root" => {
                 parsed.data_root = Some(PathBuf::from(take_value(
@@ -1077,6 +1091,14 @@ fn validate_emulator_flags(parsed: &ParsedRun) -> Result<()> {
                 )));
             }
         }
+        // The engine path installs one HAP into one version directory; only
+        // the emulator path knows how to install a package list.
+        if parsed.haps.len() > 1 {
+            return Err(Error::usage(
+                "run: multiple --hap requires --via-emulator \
+                 (the engine path accepts exactly one HAP)",
+            ));
+        }
         return Ok(());
     }
     let conflicts = [
@@ -1102,7 +1124,7 @@ fn validate_emulator_flags(parsed: &ParsedRun) -> Result<()> {
             )));
         }
     }
-    if parsed.hap.is_none() {
+    if parsed.haps.is_empty() {
         return Err(Error::usage(
             "--via-emulator requires --hap (preflight needs a real HAP)",
         ));
@@ -1155,7 +1177,7 @@ fn run_cmd(args: &[String]) -> Result<u8> {
     // `--dry-run`/`--config-only` that is the whole command; a real run
     // continues to P4-B's install below.
     let preflight_only = parsed.dry_run || parsed.config_only;
-    let install = if let Some(hap) = &parsed.hap {
+    let install = if let Some(hap) = parsed.haps.first() {
         let preflight = hapsim_hap::preflight(hap)?;
         if preflight.bundle_name != parsed.bundle {
             return Err(Error::hap(
@@ -1220,7 +1242,7 @@ fn run_cmd(args: &[String]) -> Result<u8> {
         ability: parsed.ability,
         profile,
         instance: parsed.instance,
-        hap: parsed.hap,
+        hap: parsed.haps.first().cloned(),
         headless: parsed.headless,
         fresh: parsed.fresh,
         system_bars: parsed.system_bars,
@@ -1345,29 +1367,69 @@ fn run_cmd(args: &[String]) -> Result<u8> {
     Ok(outcome.exit_code as u8)
 }
 
-/// `run --via-emulator`: the HAP preflight contract is the same as the
-/// engine path (a refusal is the usual `hap-*` error document/exit), then the
-/// emulator module owns device selection, install, launch and evidence.  The
-/// plan is used only for `--instance`/`--data-root` resolution, so profile and
-/// instance naming keep their current meaning without building a launcher
-/// conf or touching the engine.
+/// `run --via-emulator`: every `--hap` is preflighted before any data-root
+/// write or hdc call, roles come from `module.type` (exactly one non-shared
+/// entry), and the list is the install order.  A refusal is the usual `hap-*`
+/// error document/exit.  Then the emulator module owns device selection,
+/// install/rollback, launch and evidence.  The plan is used only for
+/// `--instance`/`--data-root` resolution, so profile and instance naming keep
+/// their current meaning without building a launcher conf or touching the
+/// engine.
 fn run_emulator(parsed: &ParsedRun) -> Result<u8> {
-    let hap = parsed
-        .hap
-        .as_ref()
-        .expect("parse_run requires --hap with --via-emulator");
-    let preflight = hapsim_hap::preflight(hap)?;
-    if preflight.bundle_name != parsed.bundle {
+    let mut metas = Vec::with_capacity(parsed.haps.len());
+    let mut preflights = Vec::with_capacity(parsed.haps.len());
+    for hap in &parsed.haps {
+        // The emulator path accepts shared HSP packages and dependency
+        // declarations; the single-HAP paths keep the P6-2B refusals.
+        let preflight = hapsim_hap::preflight_with(
+            hap,
+            hapsim_hap::PreflightMode::EmulatorPackage,
+        )?;
+        metas.push(hapsim_run::emulator::PackageMeta {
+            hap: hap.clone(),
+            bundle: preflight.bundle_name.clone(),
+            module: preflight.module_name.clone(),
+            module_type: preflight.module_type.clone(),
+        });
+        preflights.push(preflight);
+    }
+    let roles = match hapsim_run::emulator::assign_roles(&metas) {
+        Ok(roles) => roles,
+        Err(problem) => return Err(package_problem(&metas, problem)),
+    };
+    let entry = roles
+        .iter()
+        .position(|role| *role == hapsim_run::emulator::PackageRole::Entry)
+        .expect("assign_roles returns exactly one entry");
+    // Rollback uses `bm uninstall -n <bundle> -m <module>` for every package,
+    // so only a token may reach that remote-shell argument.  A single --hap
+    // has no rollback command, so its module name is not constrained here.
+    for (index, meta) in metas.iter().enumerate() {
+        if parsed.haps.len() > 1 && !hapsim_run::emulator::is_app_token(&meta.module) {
+            return Err(Error::hap(
+                meta.hap.clone(),
+                reason::HAP_PACKAGE_ROLE,
+                format!(
+                    "--hap #{} module.name '{}' must match [A-Za-z0-9_.]+ \
+                     (it is used in the rollback command)",
+                    index + 1,
+                    meta.module
+                ),
+            ));
+        }
+    }
+    // The positional bundle names the entry, exactly as on the engine path.
+    if metas[entry].bundle != parsed.bundle {
         return Err(Error::hap(
-            hap.clone(),
+            metas[entry].hap.clone(),
             reason::HAP_BUNDLE_MISMATCH,
             format!(
                 "run bundle '{}' does not match HAP app.bundleName '{}'",
-                parsed.bundle, preflight.bundle_name
+                parsed.bundle, metas[entry].bundle
             ),
         ));
     }
-    let ability = match parsed.ability.clone().or_else(|| preflight.ability.clone()) {
+    let ability = match parsed.ability.clone().or_else(|| preflights[entry].ability.clone()) {
         Some(ability) => ability,
         None => {
             return Err(Error::usage(
@@ -1379,6 +1441,12 @@ fn run_emulator(parsed: &ParsedRun) -> Result<u8> {
         return Err(Error::usage(format!(
             "--via-emulator: ability '{ability}' must match [A-Za-z0-9_.]+"
         )));
+    }
+    // An entry that is not the last package is statically wrong for a package
+    // that declares HSP dependencies, but the caller owns the order and the
+    // device is the authority: warn, never block or reorder.
+    if entry + 1 != parsed.haps.len() {
+        eprintln!("HAPSIM-WARN emulator-entry-not-last");
     }
     if !hapsim_profile::spec_is_path(&parsed.profile) {
         warn_skipped_profile_sources();
@@ -1395,7 +1463,7 @@ fn run_emulator(parsed: &ParsedRun) -> Result<u8> {
         ability: Some(ability.clone()),
         profile,
         instance: parsed.instance.clone(),
-        hap: parsed.hap.clone(),
+        hap: parsed.haps.first().cloned(),
         headless: parsed.headless,
         fresh: parsed.fresh,
         system_bars: parsed.system_bars,
@@ -1426,8 +1494,18 @@ fn run_emulator(parsed: &ParsedRun) -> Result<u8> {
             _ => PathBuf::new(),
         },
     };
+    let packages = metas
+        .into_iter()
+        .zip(roles)
+        .map(|(meta, role)| hapsim_run::emulator::EmulatorPackage {
+            hap: meta.hap,
+            role,
+            module: meta.module,
+        })
+        .collect();
     let request = hapsim_run::emulator::EmulatorRequest {
-        hap: hap.clone(),
+        packages,
+        entry,
         bundle: parsed.bundle.clone(),
         module: parsed.module.clone(),
         ability,
@@ -1448,6 +1526,63 @@ fn run_emulator(parsed: &ParsedRun) -> Result<u8> {
     // HAPSIM-EMU-* line went to stderr.
     println!("{}", json::to_string(&report.to_json()));
     Ok(report.exit_code)
+}
+
+/// Turn a role/bundle problem from the pure package planner into the typed
+/// `hap-*` refusal (exit 2) the rest of the CLI uses.  Every message names the
+/// offending `--hap` position, path and module so an agent can fix the order
+/// or the package set without reading the archive.
+fn package_problem(
+    metas: &[hapsim_run::emulator::PackageMeta],
+    problem: hapsim_run::emulator::PackageProblem,
+) -> Error {
+    use hapsim_run::emulator::PackageProblem;
+    match problem {
+        PackageProblem::NoEntry => Error::hap(
+            metas[0].hap.clone(),
+            reason::HAP_PACKAGE_ROLE,
+            format!(
+                "none of the {} --hap packages is an entry: every package has \
+                 module.type 'shared'; pass the non-shared entry package too",
+                metas.len()
+            ),
+        ),
+        PackageProblem::MultipleEntries { second } => {
+            let first = metas
+                .iter()
+                .position(|meta| meta.module_type != "shared")
+                .unwrap_or(0);
+            Error::hap(
+                metas[second].hap.clone(),
+                reason::HAP_PACKAGE_ROLE,
+                format!(
+                    "--hap #{} '{}' module '{}' and --hap #{} '{}' module '{}' \
+                     are both non-shared; exactly one entry package is allowed",
+                    first + 1,
+                    metas[first].hap.display(),
+                    metas[first].module,
+                    second + 1,
+                    metas[second].hap.display(),
+                    metas[second].module
+                ),
+            )
+        }
+        PackageProblem::BundleMismatch { first, second } => Error::hap(
+            metas[second].hap.clone(),
+            reason::HAP_BUNDLE_MISMATCH,
+            format!(
+                "--hap #{} '{}' app.bundleName '{}' differs from --hap #{} '{}' \
+                 app.bundleName '{}'; every package in one run must share the \
+                 entry bundle",
+                first + 1,
+                metas[first].hap.display(),
+                metas[first].bundle,
+                second + 1,
+                metas[second].hap.display(),
+                metas[second].bundle
+            ),
+        ),
+    }
 }
 
 /// The failure token worth reporting.  `ok`/`config-check` are internal
@@ -1919,6 +2054,97 @@ mod tests {
         assert_eq!(err.exit_code(), 2);
         assert!(err.to_string().contains("--hilog-tag"), "{err}");
         assert!(err.to_string().contains("--via-emulator"), "{err}");
+    }
+
+    /// P6-2C repeated --hap: a list is emulator-only, the list itself parses
+    /// in order, and the engine path still accepts exactly one.
+    #[test]
+    fn repeated_hap_requires_via_emulator_and_keeps_the_order() {
+        let args: Vec<String> = [
+            "com.example.app",
+            "--hap",
+            "tests/hap/multi-hsp.hsp",
+            "--hap",
+            "tests/hap/multi-entry.hap",
+        ]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+        let err = parse_run(&args).unwrap_err();
+        assert!(matches!(err, Error::Usage(_)), "{err}");
+        assert_eq!(err.exit_code(), 2);
+        assert!(err.to_string().contains("--hap"), "{err}");
+        assert!(err.to_string().contains("--via-emulator"), "{err}");
+
+        let mut emulator_args = args.clone();
+        emulator_args.insert(1, "--via-emulator".to_string());
+        let parsed = parse_run(&emulator_args).unwrap();
+        assert_eq!(
+            parsed.haps,
+            vec![
+                PathBuf::from("tests/hap/multi-hsp.hsp"),
+                PathBuf::from("tests/hap/multi-entry.hap")
+            ]
+        );
+
+        let single: Vec<String> = ["com.example.app", "--hap", "tests/hap/good-both.hap"]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+        assert_eq!(parse_run(&single).unwrap().haps.len(), 1);
+    }
+
+    /// A role/bundle refusal is a typed `hap-*` document (exit 2) naming the
+    /// offending positions, modules and bundles.
+    #[test]
+    fn package_role_and_bundle_problems_are_typed() {
+        use hapsim_run::emulator::{PackageMeta, PackageProblem};
+        let metas = vec![
+            PackageMeta {
+                hap: PathBuf::from("hsp.hsp"),
+                bundle: "com.example.app".to_string(),
+                module: "library".to_string(),
+                module_type: "shared".to_string(),
+            },
+            PackageMeta {
+                hap: PathBuf::from("entry.hap"),
+                bundle: "com.example.app".to_string(),
+                module: "entry".to_string(),
+                module_type: "entry".to_string(),
+            },
+            PackageMeta {
+                hap: PathBuf::from("feature.hap"),
+                bundle: "com.example.app".to_string(),
+                module: "feature1".to_string(),
+                module_type: "feature".to_string(),
+            },
+        ];
+
+        let err = package_problem(&metas[..1], PackageProblem::NoEntry);
+        assert_eq!(err.code(), reason::HAP_PACKAGE_ROLE);
+        assert_eq!(err.exit_code(), 2);
+
+        let err = package_problem(&metas, PackageProblem::MultipleEntries { second: 2 });
+        assert_eq!(err.code(), reason::HAP_PACKAGE_ROLE);
+        assert_eq!(err.exit_code(), 2);
+        for needle in ["--hap #2", "entry", "--hap #3", "feature1"] {
+            assert!(err.to_string().contains(needle), "{needle}: {err}");
+        }
+
+        let mut other = metas[0].clone();
+        other.bundle = "com.example.other".to_string();
+        let err = package_problem(
+            &[other, metas[1].clone()],
+            PackageProblem::BundleMismatch {
+                first: 0,
+                second: 1,
+            },
+        );
+        assert_eq!(err.code(), reason::HAP_BUNDLE_MISMATCH);
+        assert_eq!(err.exit_code(), 2);
+        for needle in ["com.example.other", "com.example.app", "--hap #1", "--hap #2"] {
+            assert!(err.to_string().contains(needle), "{needle}: {err}");
+        }
     }
 
     /// P5-D2 --with-wm: off by default, on sets the switch, and the plan

@@ -1,0 +1,45 @@
+{
+  "ability": "EntryAbility",
+  "appStarted": true,
+  "bundle": "com.hapsim.p6multi",
+  "device": "127.0.0.1:5555",
+  "evidence": {
+    "hilog": {
+      "path": "/tmp/p6c/r7/run/r7/evidence/hilog.txt",
+      "sha256": "30431eaedfc8c5de790d064eeb6cbb0b8c877884c5425b59979f2bd5e2999e84"
+    },
+    "screenshot": {
+      "path": "/tmp/p6c/r7/run/r7/evidence/screenshot.png",
+      "sha256": "5ea3be00ab2db7776e9acfd6c414f0cd8fd96ac20b43112cc543b8880d07bfdc"
+    },
+    "uitree": {
+      "path": "/tmp/p6c/r7/run/r7/evidence/uitree.json",
+      "sha256": "60dc0976f3223f9119c98e69a0037160ed6f31d21d5264f83b2261a16804e3f5"
+    }
+  },
+  "evidenceDir": "/tmp/p6c/r7/run/r7/evidence",
+  "exitCode": 0,
+  "hap": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/dist/entry-default-signed.hap",
+  "hapSha256": "8289a3747b3bde26fd178b198b801f894df76378ab7397bf632f5671884d3581",
+  "hilogLines": 5,
+  "hilogTag": "HAPSIM_P6MULTI",
+  "module": "entry",
+  "packages": [
+    {
+      "hap": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/dist/library-default-signed.hsp",
+      "hapSha256": "a79c82a59a9d60aca6ac61dcdabf72c991cda9ae6b798d61febf2888d1f4da38",
+      "install": "ok",
+      "module": "library",
+      "role": "hsp"
+    },
+    {
+      "hap": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/dist/entry-default-signed.hap",
+      "hapSha256": "8289a3747b3bde26fd178b198b801f894df76378ab7397bf632f5671884d3581",
+      "install": "ok",
+      "module": "entry",
+      "role": "entry"
+    }
+  ],
+  "schemaVersion": 1,
+  "viaEmulator": true
+}

@@ -1,9 +1,12 @@
 # P6-2B：多模块 HAP / HSP 支持现状评估
 
-> 状态：**评估 + 最小 fail-closed 修复（2026-12-24）**。
+> 状态：**评估 + 最小 fail-closed 修复（2026-12-24）；P6-2C 起窄口径 HSP
+> 已实现（仅 `run --via-emulator`）**。
 > Demo：[tools/apps/multi-module/](../tools/apps/multi-module/)（entry HAP +
 > shared HSP）。本文件记录工具链版本、实测矩阵、结论、修复内容与 HSP 支持
-> 工程量。**HSP 支持本身本次不做**（理由与分阶段计划见 §6）。
+> 工程量。P6-2C 的 CLI/JSON/回滚契约见
+> [DESIGN.md](../DESIGN.md) §19 与 [O4-EMULATOR.md](O4-EMULATOR.md) §7；
+> **引擎路径与更宽的包管理 scope 仍不做**（§6）。
 
 ## 1. 结论
 
@@ -24,9 +27,9 @@
    - 不读 `pack.info`（删掉、或伪造成多 module，都仍 OK）；
    - 把 `.hsp` 当 HAP 预检，同样报告 OK（`moduleType=shared`、`ability=null`）。
    这属于“对一个无法单独安装的包声称 OK”，本批已修（§5）。
-4. **HSP 支持工程量：窄口径（只 `--via-emulator`）约 10–12 个工作日，处在
-   1–2 周边界；含引擎路径/包数据模型则 2–4 周。** 建议 PM 明确 scope 后再立
-   项，本次不做（§6）。
+4. **HSP 支持工程量**：P6-2C 的窄口径（只 `--via-emulator`，重复
+   `--hap`，不解析依赖、不做包数据模型）估时 ≤5 个工作日，已实现（§6）。
+   含引擎路径/包数据模型/依赖与版本解析的宽口径仍约 2–4 周，本批不做。
 
 ## 2. Demo 与工具链
 
@@ -161,14 +164,15 @@ uitest dumpLayout                              → bounds [0,0][0,0]，children 
 - `bm uninstall -n <bundle> -m library` 只移除 HSP，entry 保留但无法启动（3.5）。
   未来支持路径必须把“卸载 HSP 前先移除/停用依赖它的 HAP”纳入设计。
 
-## 4. 当前判定（修复前）
+## 4. 当前判定（P6-2B 修复前；P6-2C 变更见末行）
 
 | 层 | 行为 | 判定 |
 |---|---|---|
-| `hapsim <hap>` 静态预检 | 对 HSP 依赖/HSP 本体报 OK | **误判**（已修） |
+| `hapsim <hap>` 静态预检 | 对 HSP 依赖/HSP 本体报 OK | **误判**（P6-2B 已修） |
 | `run --via-emulator` 只装 entry | `install-failed` exit 1，无证据 | fail-closed，但 reason 不点明缺 HSP |
 | `run --via-emulator` 安装成功但运行失败 | 就绪轮询 `collect-failed` exit 1 | fail-closed |
 | 引擎路径（`run --hap`，无 `--via-emulator`） | 预检后安装到本地 data root，不涉及真机 | 见 §5：与预检同步拒绝多模块 |
+| `run --via-emulator` 重复 `--hap`（P6-2C） | 按给定顺序装；HSP 先、entry 后成功；失败反序回滚 | 已实现，见 §6 |
 
 ## 5. 修复：多模块/HSP fail-closed
 
@@ -185,6 +189,13 @@ uitest dumpLayout                              → bounds [0,0][0,0]，children 
 `code`/`reason`/`path`。因为 CLI 在 `--via-emulator` 接触 hdc 之前、以及
 `run --hap` 写 data root 之前都会先预检，所以三条入口同时变成“明确报错、
 零副作用”：
+
+> P6-2C 起，`--via-emulator` 的每个 `--hap` 改用
+> `preflight_with(EmulatorPackage)`：只放宽“shared 类型”和“非空
+> `module.dependencies`”这两条单 HAP 拒绝，ZIP/metadata/名字校验不变；
+> 角色（恰好一个非 shared entry）、同 bundle、HSP module token 由 CLI
+> 另行校验。`hapsim <hap>` 与 engine 路径仍走 `preflight`，上面的两条
+> 拒绝逐字不变。
 
 ```text
 $ hapsim tools/apps/multi-module/dist/entry-default-signed.hap --json
@@ -238,36 +249,63 @@ rc=0
 ```
 
 native shim 宿主语义仍为 198 checks（`native/shims/tests/run.sh`，未被本批
-改动）。计数已同步 README 与 `docs/P5-SUMMARY.md`（220 = 198 + 22）。
+改动）。计数已同步 README 与 `docs/P5-SUMMARY.md`（220 = 198 + 22；
+P6-2C 后为 226 = 204 + 22）。
 
-## 6. HSP 支持：工程量与计划（本次不做）
+## 6. HSP 支持：窄口径已实现，更宽 scope 不做
 
-### 6.1 为什么不是“顺手加个参数”
+### 6.1 P6-2C 已实现的范围（只 `--via-emulator`）
 
-- **安装顺序/原子性**：必须先装全部 HSP 再装 HAP；中途失败要回滚已装包，
-  否则设备留下半套 bundle。当前 `--via-emulator` 是单包、无回滚。
-- **依赖解析**：读每个包的 `module.dependencies`，校验 bundleName 一致、
-  `moduleName` 唯一、`versionCode` 满足、HSP 依赖 HSP 的传递闭包与环。
-- **CLI 形态**：`--hap` 单值 → 需要 `--hsp FILE…` 或 `--bundle-dir`，并定义
-  与 `--hap` 的互斥/组合、preflight 的多输入错误口径、JSON 文档形状。
-- **证据与卸载**：证据 JSON 需要记录每个包的 sha/安装结果；卸载要按
-  HAP→HSP 顺序，且处理“只删 HSP”导致 HAP 起不来的状态（§3.5）。
-- **引擎路径**：P4-B 的 data-root 安装是“一个 HAP 一个版本目录”，bundle 级
-  多包安装、bootstrap 选哪个 abc 都是新的语义决策；1.1 VM 一进程一个 abc。
-  建议明确 **引擎路径不支持 HSP**，只做 `--via-emulator`。
+- **CLI 形态**：`--hap FILE` 可重复；只有 `--via-emulator` 允许多个，engine
+  路径多给一个是 usage error（exit 2，点名 `--hap`/`--via-emulator`）。
+  列表就是**安装顺序**，角色由 `module.type` 决定：恰好一个非 shared 包
+  （entry），其余必须 shared（HSP）；所有包 bundleName 相同；每个包的
+  `module.name` 必须是 token（entry 与 HSP 都会进入回滚命令）。错误在
+  hdc/data root 之前以 `hap-package-role` / `hap-bundle-mismatch` exit 2。
+- **不做依赖解析/重排**：不读 `module.dependencies` 来决定顺序，不扫描
+  同目录找 HSP。entry 在前只打 `HAPSIM-WARN emulator-entry-not-last`，
+  由设备安装失败。
+- **安装/回滚**：按给定顺序逐包 `hdc install -r`，每包必须见
+  `install bundle successfully`；任一失败 → 本次已装包反序 best-effort
+  卸载（每个包都用模块级 `bm uninstall -n <bundle> -m <module>`，镜像
+  实测 entry 也只移除该 module），`install-failed`、exit 1、
+  `appStarted=false`、无证据文件。
+- **JSON/事件**：`packages` 数组（role/hap/hapSha256/module/install，
+  回滚包另有 uninstall），顶层 `hap`/`hapSha256` 保持 entry；新增
+  `HAPSIM-EMU-INSTALL pkg=…` 与 `HAPSIM-EMU-ROLLBACK pkg=…` additive
+  事件。既有字段、事件顺序与不声明 HSP 依赖的单 `--hap` 行为不变；
+  单 `--hap` 的 entry 若声明 `module.dependencies`，现在会进入安装并由
+  设备以 `install-failed` 失败（exit 1），不再在预检 exit 2（真机矩阵
+  第 1 项；`hapsim <hap>` 与 engine 路径仍拒绝）。
+- **测试/证据**：`p5d3e.sh` 多包正序/缺包/反序 WARN/反序回滚/角色与
+  bundle 拒绝；真机矩阵与产物见
+  `tools/apps/multi-module/evidence/hapsim/05-*` … `09-*`（§7）。
 
-### 6.2 窄口径计划（只 `--via-emulator`，约 10–12 个工作日）
+### 6.2 已知限制（已文档化，不在本批扩大）
 
-| 阶段 | 内容 | 估时 |
+- 顺序完全由调用方负责；设备上必须 HSP 先、entry 后。CLI 只 warn，
+  不自动修正。
+- 回滚无法区分“本次新装”与设备上原有安装（`install -r` 覆盖），按
+  “本次已装”处理；不做 `bm dump` 预探测。
+- 不做版本匹配、重复 module、HSP 依赖 HSP 的传递闭包/环检测——由设备
+  安装结果决定（fail-closed）。
+- 不做 bundle 级安装目录/清单/版本管理。
+- **引擎路径不支持 HSP**：`run --hap`（无 `--via-emulator`）仍只接受单个
+  HAP，`hapsim <hap>` 的 `hap-shared-module` / `hap-module-dependency`
+  拒绝不变。P4-B 的 data-root 安装是“一个 HAP 一个版本目录”，bundle 级
+  多包、bootstrap 选哪个 abc 都是新的语义决策；1.1 VM 一进程一个 abc。
+
+### 6.3 若将来扩大 scope 的工程量（本批不做）
+
+| 项 | 内容 | 估时 |
 |---|---|---|
-| 1 | CLI：`--hsp`（可重复）与多输入预检；同 bundle/唯一 module/版本校验；类型化 reason；JSON 文档扩展 | 3d |
-| 2 | 安装编排：HSP 先、entry 后；逐包失败回滚；卸载反序；证据 JSON 记录每包 sha/结果 | 3d |
-| 3 | fake-hdc 硬门禁：安装顺序/回滚/缺包/版本不符/重复 module/卸载矩阵 | 2d |
-| 4 | 真模拟器 e2e：两包安装→启动→证据；删 HSP 的负例；文档 | 2–4d |
+| 依赖/版本解析 | 读 `module.dependencies`，校验 moduleName 唯一、versionCode、HSP→HSP 传递闭包与环，自动决定顺序 | 3d |
+| 包数据模型 | bundle 级安装目录/清单/版本/原子事务；与 P4-B 单 HAP 模型合并 | 3–5d |
+| 引擎路径 | data-root 多包安装与 bootstrap 选择 abc 的语义 | 5d+ |
+| 回滚精确性 | `bm dump` 预探测区分原有安装，或安装前快照 | 1–2d |
 
-**风险**：签名/版本匹配在真机上的行为、回滚时 `bm uninstall` 的幂等性、
-以及并发/重装竞态（§3.4）；若要求引擎路径或跨 bundle HSP，则超出 1–2 周。
-**建议**：本批不做；由 PM 决定是否按 6.2 立项，scope 明确排除引擎路径。
+**风险**：签名/版本匹配在真机上的行为、`bm uninstall` 的幂等性、重装
+竞态（§3.4）。上述总计约 2–4 周，超出 P6-2C 窄口径。
 
 ## 7. 证据索引
 
@@ -281,5 +319,10 @@ native shim 宿主语义仍为 198 checks（`native/shims/tests/run.sh`，未被
 | `evidence/hapsim/02-with-hsp-via-emulator/` | 两包已装时成功运行 + 截图/UITree/hilog |
 | `evidence/hapsim/03-postfix-entry-preflight/` | 修复后 entry 预检 exit 2 |
 | `evidence/hapsim/04-postfix-via-emulator/` | 修复后 `--via-emulator` 在 hdc 前 exit 2 |
+| `evidence/hapsim/05-p6-2c-entry-only/` | P6-2C 真机：只给 entry，安装失败 exit 1，设备无残留（`command.txt`、JSON/stderr、argv、`bm dump`） |
+| `evidence/hapsim/06-p6-2c-entry-first/` | P6-2C 真机：entry 在前 → `HAPSIM-WARN emulator-entry-not-last`，安装失败 exit 1，第二个包 skipped |
+| `evidence/hapsim/07-p6-2c-success/` | P6-2C 真机：HSP→entry 正序成功，`packages` 两包 ok、`appStarted=true`；UITree `FROM-HSP-LIBRARY`、hilog 标记、截图（sha 见 `evidence-sha256.txt`） |
+| `evidence/hapsim/08-p6-2c-rollback/` | P6-2C 真机：第三个包（/tmp 的坏 HSP）失败 → entry/library 反序模块级回滚，`bm dump` 由有到无、进程消失；`argv-extract.txt` 证明卸载顺序与 argv |
+| `evidence/hapsim/09-p6-2c-module-uninstall/` | 镜像实测：`bm uninstall -n <bundle> -m <module>` 对 entry 也只移除该 module（作为 entry 回滚命令依据） |
 | `evidence/fixtures/` | pack.info 删除/伪造、dependencies 清空三种变体与构造脚本说明 |
 | `evidence/environment/` | 版本、产物 sha/大小、build.log、两个 pack.info |

@@ -1,0 +1,43 @@
+{
+  "ability": "EntryAbility",
+  "appStarted": false,
+  "bundle": "com.hapsim.p6multi",
+  "device": "127.0.0.1:5555",
+  "evidence": {},
+  "evidenceDir": "/tmp/p6c/c4/run/c4/evidence",
+  "exitCode": 1,
+  "failureDetail": "package 3/3 module=library role=hsp: hdc install rc=0; output: [Info]App install path:/tmp/p6c/broken-library.hsp msg:error: failed to install bundle. code:9568332 error: install sign info inconsistent. | AppMod finish; rollback: pkg=2/3 module=entry ok, pkg=1/3 module=library ok",
+  "failureReason": "install-failed",
+  "hap": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/dist/entry-default-signed.hap",
+  "hapSha256": "8289a3747b3bde26fd178b198b801f894df76378ab7397bf632f5671884d3581",
+  "hilogLines": 0,
+  "hilogTag": "HAPSIM_P6MULTI",
+  "module": "entry",
+  "packages": [
+    {
+      "hap": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/dist/library-default-signed.hsp",
+      "hapSha256": "a79c82a59a9d60aca6ac61dcdabf72c991cda9ae6b798d61febf2888d1f4da38",
+      "install": "ok",
+      "module": "library",
+      "role": "hsp",
+      "uninstall": "ok"
+    },
+    {
+      "hap": "/home/frankq/myapksim/hapsim/tools/apps/multi-module/dist/entry-default-signed.hap",
+      "hapSha256": "8289a3747b3bde26fd178b198b801f894df76378ab7397bf632f5671884d3581",
+      "install": "ok",
+      "module": "entry",
+      "role": "entry",
+      "uninstall": "ok"
+    },
+    {
+      "hap": "/tmp/p6c/broken-library.hsp",
+      "hapSha256": "8bfb7e3706a42e878e4e8ae80c396b2da5b7a376fb854fdb799b4183442d4893",
+      "install": "failed",
+      "module": "library",
+      "role": "hsp"
+    }
+  ],
+  "schemaVersion": 1,
+  "viaEmulator": true
+}

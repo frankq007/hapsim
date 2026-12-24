@@ -1,0 +1,3 @@
+HAPSIM-WARN emulator-entry-not-last
+HAPSIM-EMU-START hap=/home/frankq/myapksim/hapsim/tools/apps/multi-module/dist/entry-... device=127.0.0.1:5555
+HAPSIM-EMU-FAIL reason=install-failed detail=package_1/2_module_entry_role_entry:_hdc_install_rc_0__output:__...
