@@ -72,6 +72,7 @@ tools/                                  tools/
 | [docs/O4-EMULATOR.md](docs/O4-EMULATOR.md) | P5-D4-O4：在真实模拟器上跑真实 HAP 的验证结果、脚本、证据、角色分工与接口草案（2026-12-24） |
 | [docs/P5-SUMMARY.md](docs/P5-SUMMARY.md) | P1–P5-D4 事实汇总：两条执行路径、组件能力清单、关键裁决与不做的、数字/复现、已知限制与下一步（不改变契约） |
 | [docs/P6-SUMMARY.md](docs/P6-SUMMARY.md) | P6-A…P6-I 事实汇总：每批做了什么、修掉的真问题与交付 commit、当前产品能力、已知限制与数字/复现（不改变契约，与 P5-SUMMARY 互链） |
+| [docs/P7-SUMMARY.md](docs/P7-SUMMARY.md) | P7-A/P7-B 事实汇总：record/replay 两条链路、能力表、确定性口径、无人值守、已知边界、保真度、计数与门禁、证据索引；验收条款逐条状态见 [docs/P7-O5-GAPS.md](docs/P7-O5-GAPS.md)（不改变契约） |
 | [tools/image/extract_sysroot.py](tools/image/extract_sysroot.py) | 从模拟器 ext2 镜像提取 sysroot / 解析 DT_NEEDED 闭包 |
 | [tools/apps/complex/](tools/apps/complex/) | P6-1B 复杂 ArkTS 验证 App（多页面 router 导航、List/ForEach、media/i18n/异步）与 `--via-emulator` 真实 hdc/uitest 交互 e2e、证据与缺口记录 |
 | [tools/apps/multi-module/](tools/apps/multi-module/) | P6-2B 多模块 demo：entry HAP 依赖 shared HSP（`module.type=shared`）；构建/签名脚本、安装顺序与失败矩阵证据 |
@@ -1428,7 +1429,7 @@ python3 -I tools/o5/compare_frames.py --ace <ace-frames-dir> \
 
 验收：`tests/integration/p7a-replay.sh`（**硬门禁**，无模拟器，≤5s）对
 入库 fixture 断言逐帧 sha/canonical/终态/两遍回放逐字节一致，并跑敌意
-矩阵（21 例：坏 sha 与 manifest 未覆盖→1；缺帧/目录内多余文件/重复跳号/
+矩阵（22 例；下面只列类别，逐例清单以 `p7a_replay.py` 为准：坏 sha 与 manifest 未覆盖→1；缺帧/目录内多余文件/重复跳号/
 符号链接/`../`/绝对路径/反斜杠/盘符/NUL/超限 JSON/超尺寸或超像素 PNG/
 IDAT 超声明/`SHA256SUMS` 或聚合超限/根目录大文件/悬空输入引用/bundle
 不符/out 已存在→2），每个失败都不留半成品。

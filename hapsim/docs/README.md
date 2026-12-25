@@ -8,7 +8,9 @@
 （P6-I 文档批之前的状态）；P6-I 文档批只改文案/索引，不改变各文档的结论。
 P6-J 文档批新增 [P6-SUMMARY.md](P6-SUMMARY.md)，并按 P6 的实际交付校正
 [P5-SUMMARY.md](P5-SUMMARY.md) 中受影响的计数、门禁位置与路径 B 表述；
-仍不改变任何契约。
+仍不改变任何契约。P7 总结批新增 [P7-SUMMARY.md](P7-SUMMARY.md) 与
+[P7-O5-GAPS.md](P7-O5-GAPS.md)，并按 P7 的实际交付校正 P7-B 行的过时状态；
+数字仍以 README 为单一来源。
 `extract` 空提取 exit 2 的行为修正单独改变 RUNTIME-FROM-IMAGE 的提取工具
 结论，已在该行注明。
 
@@ -21,8 +23,10 @@ P6-J 文档批新增 [P6-SUMMARY.md](P6-SUMMARY.md)，并按 P6 的实际交付�
 | [O4-EMULATOR.md](O4-EMULATOR.md) | P5-D4-O4：在真实模拟器上跑真实 HAP 的验证结果、脚本、证据、角色分工与接口草案 | 已验证证据（依赖真模拟器/hdc/签名 HAP）；软门禁 `p5d3e-real.sh` 的契约见 DESIGN §19 | 2026-12-24 `e531bb9` |
 | [P6-MULTI-MODULE.md](P6-MULTI-MODULE.md) | P6-2B 多模块/HSP 现状评估与 fail-closed 修复；P6-2C 窄口径 HSP 的 CLI/JSON/回滚契约与限制 | 当前有效：单 HAP 路径拒绝 HSP 依赖/shared 模块；`--via-emulator` 多包已实现；更宽 HSP 支持未实现 | 2026-12-24 `e531bb9` |
 | [P6-DIFFERENTIAL.md](P6-DIFFERENTIAL.md) | P6-K：静态预检 vs 模拟器 `hdc install` 的 60 样本差分（P6-G 的 23 个保留 + 37 个新形态；sha256/来源、逐条结论与处置、bundleName 语法修复、复现命令、未覆盖项） | 一次性证据（HEAD `6889bf3` 时采集），**不接门禁**；60/60 实跑，0 重试/0 重启 | 2026-12-24 `6889bf3` |
-| [P7-B-NOTES.md](P7-B-NOTES.md) | P7-B（O5 第二段）：六步交互链、Back/Swipe 事件字段、ACE vs D1 保真度对照工具与能力差距表；record ③ 未做 | **①② 已实现**（`evidence-o5/comparison.txt` + `evidence-o5/fidelity/`）；对比工具不进门禁 | 2026-12-24 |
+| [P7-B-NOTES.md](P7-B-NOTES.md) | P7-B（O5 第二段）：六步交互链、Back/Swipe 事件字段、ACE vs D1 保真度对照工具与能力差距表、`--unattended` 一条命令 | **①②③ 已实现**（`evidence-o5/comparison.txt` + `evidence-o5/fidelity/` + `evidence-o5/unattended.txt`）；对比工具不进门禁 | 2026-12-25（P7 总结批校正状态） |
 | [P7-A-O5-DESIGN.md](P7-A-O5-DESIGN.md) | P7-A（O5 第一段）：真 ACE 录制 + 主机确定性回放——录制内容、回放语义、确定性定义、CLI/事件/退出码、证据目录、安全与信任模型、provenance、门禁与竖切结果 | **竖切已实现**（`hapsim record --via-emulator`/`replay`，`p7a-replay.sh` 已进 `run-all.sh`）；record 本身需真模拟器、无自动门禁 | 2026-12-24 P7-A 复核收口 |
+| [P7-SUMMARY.md](P7-SUMMARY.md) | P7-A/P7-B 事实汇总：两条链路、能力表、确定性口径、无人值守、已知边界、保真度、计数与门禁、证据索引 | 当前有效（baseline `0dd961d`）；计数以 README 为单一来源（335 = 310 + 25） | 2026-12-25 本批新建 |
+| [P7-O5-GAPS.md](P7-O5-GAPS.md) | 对照 [P7-A-O5-DESIGN.md](P7-A-O5-DESIGN.md) 的验收条款逐条分类：状态、证据、差距、建议与代价；含候选缺口核实与下一批优先级 | 当前有效（baseline `0dd961d`）；不改契约/计数 | 2026-12-25 本批新建 |
 
 ## 维护工具
 
