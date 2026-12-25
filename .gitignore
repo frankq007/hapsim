@@ -2,6 +2,10 @@
 target/
 **/target/
 
+# hvigor build cache (app builds may run from the repo root)
+.hvigor/
+**/.hvigor/
+
 # Extracted emulator sysroots, local toolchain and probe scratch
 .work/
 **/.work/
