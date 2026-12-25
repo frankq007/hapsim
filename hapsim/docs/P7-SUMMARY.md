@@ -1,17 +1,17 @@
 # P7 成果汇总（P7-A / P7-B，O5 录制与回放）
 
-> 状态：事实汇总，按当前 HEAD `0dd961d`（2026-12-25）核对。本文只汇总仓库里
+> 状态：事实汇总，2026-12-25 按 item 182/183 后的树核对（具体提交见 git log）。本文只汇总仓库里
 > 能核到的事实、数字与出处，**不改变任何契约、退出码、门禁阈值、事件 token
 > 或测试断言**；契约与权威措辞仍以 [DESIGN.md](../DESIGN.md)（§19）与
 > [README.md](../README.md)（P7-A O5 一节）为准。P1–P5-D4 的事实汇总见
 > [P5-SUMMARY.md](P5-SUMMARY.md)，P6 的逐批记录见
 > [P6-SUMMARY.md](P6-SUMMARY.md)；本文链接这两份，三份文档再通过
-> [docs/README.md](README.md) 索引互达（本批未改 P5/P6 文件）。P7 的验收条款逐条分类与差距见
+> [docs/README.md](README.md) 索引互达。P7 的验收条款逐条分类与差距见
 > [P7-O5-GAPS.md](P7-O5-GAPS.md)。
 >
 > 计数以 [README.md](../README.md):133 为**单一来源**：workspace `cargo test`
-> **335 = 310 单元 + 25 CLI 黑盒契约**。本批是 docs-only，没有复跑 `cargo test`；
-> 其余数字都标了各自的实跑出处。
+> **336 = 311 单元 + 25 CLI 黑盒契约**。本文不重复张贴复跑过程，数字都标了
+> 各自的实跑/门禁出处。
 
 P7 分两段：**P7-A** 建立 `record --via-emulator` 与主机 `replay` 的契约和竖切
 （[P7-A-O5-DESIGN.md](P7-A-O5-DESIGN.md)）；**P7-B** 把录制脚本升级为六步交互
@@ -213,7 +213,7 @@ facade 只实现 `ViewPU` + `Column` + `Text` 三个全局；complex 的 app abc
 
 ## 7. 计数与门禁
 
-- **测试计数**：README 单一来源 **335 = 310 单元 + 25 CLI 黑盒**（[README.md](../README.md):133）。`run-all.sh` 里另有 test-count 闸门，会解析 cargo 输出并要求与 README 的这条唯一声明一致（[run-all.sh](../tests/integration/run-all.sh):380-418）。
+- **测试计数**：README 单一来源 **336 = 311 单元 + 25 CLI 黑盒**（[README.md](../README.md):133）。`run-all.sh` 里另有 test-count 闸门，会解析 cargo 输出并要求与 README 的这条唯一声明一致（[run-all.sh](../tests/integration/run-all.sh):380-418）。
 - **硬门禁（在 `run-all.sh`）**：`p7a-replay.sh`（O5 回放 + 22 例敌意矩阵，≤5 s）、`p7b-unattended.sh`（skip 的 2/0 与 stdout 文档）、`p7b-stop-identity.sh`（pidfile + argv 身份校验）分别在 P6-H 之后、P7-A 之后、`p1.sh` 之前运行（[run-all.sh](../tests/integration/run-all.sh):466-487）。
 - **人工门**：`python3 tools/docs-token-check.py` 不进 `run-all`（P6-I 约定）；本次运行 **OK**，0 个 reason/exit/事件映射不一致（[docs/README.md](README.md):31-44）。
 - **软验证**：record 的证据脚本 `repro.sh`（两遍录制 + 两遍回放 + `cmp`）、保真度 `repro.sh --fidelity`、对比工具自检 `tools/o5/self-test.sh` 都不进门禁；缺前置时 exit 2 且不打印成功（[P7-A-O5-DESIGN.md](P7-A-O5-DESIGN.md):516-526、[README.md](../README.md):1398-1415）。

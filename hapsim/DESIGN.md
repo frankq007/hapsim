@@ -4436,6 +4436,12 @@ manifest → 自检回放 → 反序卸载本次命令成功安装的前缀 → 
   行、≤64 个动作；步骤/节点/键名 ≤64 字符且字符集受限；canonical 行
   ≤512、pagePath ≤128；swipe velocity 200..=40000。坏行/未知动作/坏 token
   → `record-steps-invalid` exit 2（detail 指行号）。
+- 表达力边界（P7-B，item 183 记录，零行为）：文件脚本的 `expect` 只能断
+  `<id>|<type>|<text>` 的**存在**，`page` 只能断 `pagePath`；它**不能**断言
+  否定（某 id 不存在）或“与上一步相同/不同”。“canonical 必须与上一
+  capture 不同”由内置脚本的 `changed` 表达，文件语法没有对应 token，也
+  不新增 token；证据里“某节点已滚出/两步相同”一类结论只能是人工核对与
+  设计意图。
 - 符号链接政策（两个入口故意不同，方向都更严）：步骤脚本文件**一律拒绝
   symlink**（含仓内→仓内；`symlink_metadata` 在 realpath 之前判定为非常规
   文件）；入口 HAP 走 **realpath 收敛**（`canonicalize` 后必须在

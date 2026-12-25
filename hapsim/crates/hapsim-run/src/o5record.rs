@@ -4787,6 +4787,165 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// Item 183 F4-1: `check_expectations` is not just a helper -- the `?` in
+    /// the recording loop must actually end the run.  This drives the
+    /// production entry (`record` -> `record_inner`) with a fake hdc and the
+    /// tracked components HAP, so the fake UITree reaches the assertion with
+    /// its expected node missing.  Changing that `?` to `let _ =` makes this
+    /// cell fail (the run then reaches self-check/success instead of
+    /// `record-expect-failed`); breaking the predicate instead reds the
+    /// helper cells.  The fake argv proves install/launch/capture really ran.
+    #[test]
+    fn record_loop_propagates_expect_failure_and_removes_out() {
+        let repo = hapsim_dscore::dev_repo_root()
+            .expect("the test binary must run from inside the dev tree");
+        let hap = repo
+            .join("tools")
+            .join("apps")
+            .join("components")
+            .join("dist")
+            .join("entry-default-signed.hap");
+        assert!(hap.is_file(), "missing fixture HAP: {}", hap.display());
+        let steps_file = repo
+            .join("tools")
+            .join("apps")
+            .join("components")
+            .join("testdata")
+            .join("o5-steps-fail.txt");
+        assert!(
+            steps_file.is_file(),
+            "missing unit-test step script: {}",
+            steps_file.display()
+        );
+        // The tracked 300x120 frame keeps the fake tree's root bounds
+        // (`[0,0][300,120]`) consistent, so decode/normalize pass.
+        let png = repo
+            .join("tests")
+            .join("fixtures")
+            .join("o5")
+            .join("frames")
+            .join("0001-01-home-initial.png");
+        assert!(png.is_file(), "missing PNG fixture: {}", png.display());
+
+        let root = test_dir("record-expect-fail");
+        let tree_path = root.join("tree.json");
+        // Capture succeeds and returns a populated page; only the script's
+        // expected `cmp_home_open` node is absent, which is exactly the
+        // "device collected, state wrong" case `record-expect-failed` names.
+        fs::write(
+            &tree_path,
+            br#"{"attributes":{"id":"","type":"","bounds":"[0,0][300,120]"},"children":[{"attributes":{"id":"","type":"root","pagePath":"pages/Index","bounds":"[0,0][300,120]"},"children":[{"attributes":{"id":"cmp_home_title","type":"Text","text":"P6 COMPONENTS HOME","bounds":"[10,10][200,40]"},"children":[]}]}]}"#,
+        )
+        .unwrap();
+        let log = root.join("hdc-argv");
+        let hdc = fake_executable(
+            &root,
+            "hdc-record-expect-fail",
+            &format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' \"$*\" >> '{}'\n\
+                 for a in \"$@\"; do last=\"$a\"; done\n\
+                 case \"$*\" in\n\
+                   'list targets') printf '%s\\n' '127.0.0.1:5555' ;;\n\
+                   *' install '*) printf '%s\\n' 'install bundle successfully' ;;\n\
+                   *' file recv '*)\n\
+                     case \"$*\" in\n\
+                       *hapsim-o5.png*) cp '{}' \"$last\" ;;\n\
+                       *hapsim-o5.json*) cp '{}' \"$last\" ;;\n\
+                       *) exit 1 ;;\n\
+                     esac ;;\n\
+                   *' shell '*)\n\
+                     case \"$*\" in\n\
+                       *'uitest dumpLayout'*hapsim-emu-ready*)\n\
+                         printf '%s\\n' 'DumpLayout saved to /data/local/tmp/hapsim-emu-ready.json'\n\
+                         cat '{}' ;;\n\
+                       *'uitest dumpLayout'*)\n\
+                         printf '%s\\n' 'DumpLayout saved to /data/local/tmp/hapsim-o5.json' ;;\n\
+                       *'snapshot_display'*)\n\
+                         printf '%s\\n' 'Success: snapshot display /data/local/tmp/hapsim-o5.png' ;;\n\
+                       *'aa start'*) printf '%s\\n' 'start ability successfully' ;;\n\
+                       *'param get'*) printf '%s\\n' 'fake-value' ;;\n\
+                       *'hilog -x'*) : ;;\n\
+                       *) : ;;\n\
+                     esac ;;\n\
+                   version*) printf '%s\\n' 'Ver: 3.2.0f' ;;\n\
+                   *) exit 1 ;;\n\
+                 esac\n",
+                log.display(),
+                png.display(),
+                tree_path.display(),
+                tree_path.display()
+            ),
+        );
+
+        let out = root.join("out");
+        let mut request = dummy_request("com.hapsim.p6components", hap);
+        request.hdc = Some(hdc);
+        request.out = out.clone();
+        request.steps_file = Some(steps_file);
+        // Bounds the launch settle and every hdc call; the fake scripts finish
+        // in milliseconds, so this is headroom, not a hidden timeout.
+        request.timeout_ms = Some(1_500);
+
+        let result = record(&request);
+
+        assert_eq!(result.exit, 1, "document: {:?}", result.document);
+        assert_eq!(
+            result
+                .document
+                .get("failureReason")
+                .and_then(Json::as_str),
+            Some(RECORD_EXPECT_FAILED),
+            "document: {:?}",
+            result.document
+        );
+        let detail = result
+            .document
+            .get("failureDetail")
+            .and_then(Json::as_str)
+            .unwrap_or_default();
+        assert!(
+            detail.contains("canonical line missing: cmp_home_open|Button|OPEN DETAIL"),
+            "{detail}"
+        );
+        assert!(
+            !out.exists(),
+            "a failed record must remove its output directory"
+        );
+
+        let logged = fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = logged.lines().collect();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("-t 127.0.0.1:5555 install -r ")),
+            "install must run: {logged}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains(" shell ") && line.contains("aa start")),
+            "launch must run: {logged}"
+        );
+        assert!(
+            lines.iter().any(|line| line.contains(" shell ")
+                && line.contains("uitest dumpLayout -p /data/local/tmp/hapsim-o5.json")),
+            "the capture dumpLayout must run before the failure: {logged}"
+        );
+        assert!(
+            lines.iter().any(|line| line.contains(" file recv ")
+                && line.contains("/data/local/tmp/hapsim-o5.json")),
+            "the capture tree must be received before the failure: {logged}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("shell snapshot_display")),
+            "the screenshot must be captured before the failure: {logged}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// Every post-spawn non-zero exit stops exactly once.  5/6/7 are the
     /// documented "launched, then failed" codes, but the guard must not be a
     /// code whitelist: each of these cells is its own test so dropping one

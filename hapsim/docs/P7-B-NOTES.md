@@ -43,6 +43,13 @@
 - 任一动作失败仍是 `collect-failed`（exit 1，设备类）。新增的只有
   **步骤断言**失败：`record-expect-failed`（exit 1）——采集成功但树/页面
   与脚本承诺不符，不再继续写一份“看起来成功”的证据。未新增 exit 3/124。
+- **DSL 表达力边界（item 183 记录，零行为）**：文件脚本
+  （`--steps-file`/`o5-steps.txt`）的 `expect` 只能断 `<id>|<type>|<text>`
+  存在，`page` 只能断 `pagePath`；否定和“与上一步相同/不同”都不可表达。
+  上表第 6 行的“canonical 与上一步不同”属于**内置脚本**的 `changed`，
+  文件语法没有该 token，也不新增。`tools/apps/components/evidence-o5/` 里
+  “`cmp_cell_0` 已滚出”“01 与 03 相同”因此是人工核对/设计意图，不是
+  文件脚本断言。
 
 ### 1.2 滚动为什么要高 velocity
 

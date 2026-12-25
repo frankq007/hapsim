@@ -58,9 +58,11 @@ aaf6426458a0d906380e706c030dc348f94677b4c8ee324e61499b463a70a72f  uitree/0003-03
 707e4ed07f1cf77e1311a3631f2a4bd14aae559772afdfc69c43f23649225507  input/events.json  sha_b=707e4ed07f1cf77e1311a3631f2a4bd14aae559772afdfc69c43f23649225507  cmp_rc=0
 
 Note: step 1 and step 3 have the same frame and canonical sha. That is the
-assertion, not a coincidence: `key Back` returns to the untouched home page
-(no counter/state changed in this script), so the re-captured home page is
-byte-identical to the initial one.
+design intent (key Back returns to the untouched home page, no counter/state
+changed in this script), cross-checked here by sha -- not a script assertion:
+the file script cannot assert "same as the previous step" (changed is a
+built-in-script-only directive). The two lines above compare run1/0001 with
+run2/0001 and run1/0003 with run2/0003, not step 1 against step 3.
 
 ## host replays: out1 replays run1, out2 replays run2
 # command: diff -r WORK/out1 WORK/out2; echo rc  -> (no output) rc=0
@@ -103,12 +105,14 @@ bdcb7c615fc5566658a6e94317839b6fc4914538d6c335963a88d23298ada2c4  logs/0003-03-h
 bdcb7c615fc5566658a6e94317839b6fc4914538d6c335963a88d23298ada2c4  logs/0004-04-home-scrolled.hilog.txt  sha_b=681fe19c8cc1610a3dd2cc4f8f5662638b9b1e07e009606399696a701aaddab1  cmp_rc=1
 a612091f168e527747366ff275cabd34c9783dc9a02751c33e8ea2f0745c77a6  record-info.json  sha_b=89baa4f35f10d39b66306c8156b6bd06b0f0a7d00dc1fb63876ab30bd3e3dd2d  cmp_rc=1
 
-## canonical assertions (steps script)
+## canonical assertions (steps script) + manual cross-check
 01-home-initial : cmp_home_title=Text|P6 COMPONENTS HOME, cmp_home_state=CMP-STATE: ready,
                   cmp_cell_0=CMP-CELL-0, pagePath=pages/Index
 02-detail       : cmp_detail_title=CMP DETAIL, cmp_slide_0=CMP-SLIDE-ONE, pagePath=pages/Detail
 03-home-back    : cmp_home_title=P6 COMPONENTS HOME, cmp_home_open=OPEN DETAIL, pagePath=pages/Index
-04-home-scrolled: cmp_cell_59=CMP-CELL-59 present, cmp_cell_0 absent, pagePath=pages/Index
+04-home-scrolled: cmp_cell_59=CMP-CELL-59 present, pagePath=pages/Index
+                  manual cross-check: cmp_cell_0 absent (device fact; the
+                  file script cannot assert a negative)
 
 ## conclusion
 Both recordings succeeded (rc=0, 4 captures each, selfcheck replay ok, package
