@@ -1,0 +1,6 @@
+{
+  "modelVersion": "26.0.0",
+  "description": "P6 components validation app: a two-page ArkTS HAP (router navigation, Grid, Swiper, Image) used as the second multi-step O5 recording target.",
+  "dependencies": {},
+  "devDependencies": {}
+}

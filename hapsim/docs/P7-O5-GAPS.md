@@ -15,7 +15,9 @@
 > skip-rc=2 allow-rc=0 reason=missing-display`；`tests/integration/p7b-stop-identity.sh`
 > → `HAPSIM-P7B-STOP-IDENTITY-OK`；`tools/apps/complex/evidence-o5/repro.sh
 > --replay-only` → `HAPSIM-O5-REPLAY-OK`；`python3 tools/docs-token-check.py`
-> → `docs-token-check: OK`。**未跑真机**，也未跑完整 `run-all`。
+> → `docs-token-check: OK`。本清单批未跑真机，也未跑完整 `run-all`；item 182
+> 另在真机跑过第二个多步 app `tools/apps/components` 的两遍无人值守录制 +
+> 两遍主机回放，见 §6 “app 覆盖”行。
 
 ## 状态定义
 
@@ -96,7 +98,7 @@
 | 候选 | 状态 | 证据 | 差距 | 建议 | 代价 |
 |---|---|---|---|---|---|
 | 回放进 CI 的形态 / 是否有独立 CI 配置 | 已满足 | `run-all.sh` 已含 `p7a-replay.sh`（[run-all.sh](../tests/integration/run-all.sh):466-471）；仓库内**未发现** `.github/`、GitLab/Jenkins/Azure 等独立 CI 配置 | 无独立 CI 配置；但设计 §7.1 的验收载体就是 `run-all.sh`，不构成缺口 | 不做 | ≤2 人日 |
-| app 覆盖：complex 之外第二个 app / `o5-steps.txt` 实测 | **部分** | [unattended.txt](../tools/apps/complex/evidence-o5/unattended.txt):61-82（`com.hapsim.p6multi`，1 步，HSP + entry，自动发现脚本）；[o5-steps.txt](../tools/apps/multi-module/dist/o5-steps.txt) 存在 | 只有 1 个非 complex app、1 步；没有第二个多步 app 的录制/回放证据 | **可选增强**：再录一个多步非 complex app，覆盖 click/key/swipe 与断言 | ≤2 人日 |
+| app 覆盖：complex 之外第二个 app / `o5-steps.txt` 实测 | **已满足** | [unattended.txt](../tools/apps/complex/evidence-o5/unattended.txt):61-82（`com.hapsim.p6multi`，1 步，HSP + entry，自动发现脚本）；[o5-steps.txt](../tools/apps/multi-module/dist/o5-steps.txt) 存在；**第二个多步 app** `com.hapsim.p6components`（Grid + Swiper + Image，4 个 capture，click/key/swipe + id/type/text/page 断言）两遍无人值守录制 rc=0、两遍回放逐字节一致：[README.md](../tools/apps/components/evidence-o5/README.md)、[comparison.txt](../tools/apps/components/evidence-o5/comparison.txt)、[unattended.txt](../tools/apps/components/evidence-o5/unattended.txt) | 无（第二个多步 app 已由 item 182 补齐） | 不做 | ≤2 人日 |
 | manifest 外部锚（§1.5 稳定身份 vs 易变记录） | **设计明确不做（本批）** | [P7-A-O5-DESIGN.md](P7-A-O5-DESIGN.md):407-414、463-474；[README.md](../README.md):1417-1421 | 无签名、无外部 expect sha；只证明自洽，不证明来源 | 不做（不扩大安全模型） | ≤2 人日 |
 | 崩溃级原子性：`OutCleanup` 覆盖错误路径，kill -9/断电后半成品目录如何拒绝 | **部分** | [P7-A-O5-DESIGN.md](P7-A-O5-DESIGN.md):447-450；[o5record.rs](../crates/hapsim-run/src/o5record.rs):2559-2570、1938-1964 | 已满足：正常错误路径 `OutCleanup` 删除本次新建目录、`record-out-exists` 拒绝复用；差距：崩溃/SIGKILL/断电无恢复、无三步式 | 不做（设计仅登记为已知限制；补齐需三步式/崩溃注入，成本高） | 3–5 人日 |
 | 两遍录制/两遍回放一致性：人工 vs 自动化 | 已满足（人工是设计）；自动两遍录制未做 | [P7-A-O5-DESIGN.md](P7-A-O5-DESIGN.md):240-250；[repro.sh](../tools/apps/complex/evidence-o5/repro.sh):200-260；`p7a` 两遍回放 | 自动两遍**录制**不是设计目标；若要做成 CI 门禁，必须先有真模拟器 CI | 不做（设计明确人工）；可选增强成本 >5 人日 | >5 人日 |
@@ -128,10 +130,11 @@
 
 ### 可选
 
-1. **补一个多步非 complex app 的录制/回放证据**（当前只有
-   `com.hapsim.p6multi` 的 1 步）。目的：验证 `--steps-file`/`o5-steps.txt`
-   在 click/key/swipe 与断言组合上的实际覆盖，而不是只证明“能发现文件”。
-   代价 ≤2 人日（需要真机）。
+1. ~~**补一个多步非 complex app 的录制/回放证据**~~ **已完成（item 182，
+   2026-12-25）**：`tools/apps/components`（Grid + Swiper + Image，4 个
+   capture）两遍真机无人值守录制 + 两遍主机回放逐字节一致，证据见
+   [tools/apps/components/evidence-o5/](../tools/apps/components/evidence-o5/)。
+   该项不再是可选增强。
 2. **把另外四支 skip reason 做成黑盒/参数化门禁**（当前 `p7b-unattended.sh`
    只黑盒 `missing-display`，其余四支靠 `o5record` 单测）。目的：让 2/0 的
    五支都有机器看守。代价 ≤2 人日。

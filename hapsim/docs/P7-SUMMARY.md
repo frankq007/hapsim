@@ -42,7 +42,7 @@ P7 新增 **O5：真 ACE 录制 + 主机确定性回放**（[README.md](../READM
 | `record --unattended`（P7-B ③） | 一条命令：环境探测（必要时 `start.sh`）→ 安装 → 录制 → manifest → 自检回放 → 反序卸载 + `bm dump` 缺席证明 → 落盘 `uninstall.json`/刷新 `SHA256SUMS` → 仅本次启动才 `stop.sh` | 真机证据 `unattended.txt`；skip 2/0 由 `p7b-unattended.sh` 硬门禁；停止身份由 `p7b-stop-identity.sh` 硬门禁 | [README.md](../README.md):1378-1396、[P7-B-NOTES.md](P7-B-NOTES.md):193-379、[unattended.txt](../tools/apps/complex/evidence-o5/unattended.txt):9-101 |
 | 默认六步脚本 `--steps default` | 首页 → 详情 → Back → 设置 → Toggle → 一次高 velocity 滚动（`builtin:complex-chain-v1`）；每步有 canonical/`pagePath` 断言，失败 `record-expect-failed` | `cargo test`（断言组合/`short` 组合）；真机两遍录制证据 | [P7-B-NOTES.md](P7-B-NOTES.md):12-45、[o5record.rs](../crates/hapsim-run/src/o5record.rs):59-68 |
 | `--steps short` / `none` | `short` 保留 P7-A 两帧脚本（`builtin:complex-two-step-v1`）；`none` 是单帧 `builtin:complex-capture-only-v1`；三者脚本身份各自独立 | `cargo test`；`p7a-replay.sh` 回放入库两帧 fixture（`short` 语义） | [P7-B-NOTES.md](P7-B-NOTES.md):30-45、[repro.sh](../tools/apps/complex/evidence-o5/repro.sh):60-72 |
-| `--steps-file` / `o5-steps.txt`（P7-B ③） | 非 complex app 的任意步骤脚本；入口 HAP 同目录有 `o5-steps.txt` 即自动发现，也可显式 `--steps-file`；realpath 必须留在 `tools/apps/`，坏行/越界坐标 `record-steps-invalid` | 单测覆盖解析/拒绝；真机对 `com.hapsim.p6multi` 实测 1 步（[unattended.txt](../tools/apps/complex/evidence-o5/unattended.txt):61-82） | [README.md](../README.md):1393-1396、[o5record.rs](../crates/hapsim-run/src/o5record.rs):665-704 |
+| `--steps-file` / `o5-steps.txt`（P7-B ③） | 非 complex app 的任意步骤脚本；入口 HAP 同目录有 `o5-steps.txt` 即自动发现，也可显式 `--steps-file`；realpath 必须留在 `tools/apps/`，坏行/越界坐标 `record-steps-invalid` | 单测覆盖解析/拒绝；真机对 `com.hapsim.p6multi` 实测 1 步（[unattended.txt](../tools/apps/complex/evidence-o5/unattended.txt):61-82）；第二个多步 app `com.hapsim.p6components`（Grid + Swiper + Image，4 个 capture，click/key/swipe + 断言）两遍无人值守录制 + 两遍回放逐字节一致（[components/evidence-o5](../tools/apps/components/evidence-o5/)） | [README.md](../README.md):1393-1396、[o5record.rs](../crates/hapsim-run/src/o5record.rs):665-704 |
 | `replay` | 主机重建 `frames/`（png/rgba/pam）、`uitree/` canonical、`replay.json`、`SHA256SUMS`；失败不留半成品（`--force` 先删旧输出的边界见设计 §5.1）；`--out` 已存在无 `--force` 即 `out-exists` | **硬门禁** `p7a-replay.sh`：真实 fixture 正例 + 合成附加 + 22 例负例矩阵，≤5 s | [P7-A-O5-DESIGN.md](P7-A-O5-DESIGN.md):159-203、[README.md](../README.md):1430-1443、[p7a_replay.py](../tests/integration/p7a_replay.py):75 |
 | 录制后自检回放 | 写出 fixture 后立即主机回放一次，能发现“写出的东西自己都回放不了”；发现不了“两遍录制不一致” | `record-selfcheck-failed`（exit 1）单测/代码路径 | [P7-A-O5-DESIGN.md](P7-A-O5-DESIGN.md):246-250、[o5record.rs](../crates/hapsim-run/src/o5record.rs):2345-2363 |
 | 保真度对照工具 | `compare_frames.py` 逐帧比较 ACE 与 D1 帧，输出两种差异率口径、`report.json`/`report.md`/差异图；阈值默认 8 | **人工门** `tools/o5/self-test.sh`；**不进门禁、不接 run-all** | [P7-B-NOTES.md](P7-B-NOTES.md):145-175、[README.md](../README.md):1398-1415 |
@@ -150,6 +150,16 @@ manifest sha `b4d569…`，两次回放 report sha `87a0f644…`；非 complex �
 `com.hapsim.p6multi`（HSP + entry）用 `o5-steps.txt` 自动发现，1 步，反序卸载
 两包并证明 bundle 不在（[unattended.txt](../tools/apps/complex/evidence-o5/unattended.txt):9-82）。
 
+第二个多步 app（item 182，2026-12-25 真机）：`tools/apps/components`
+（`com.hapsim.p6components`，Grid + Swiper + Image，4 个 capture：
+首页 → `click` 跳详情（`Swiper`）→ `key Back` → `swipe` 滚动到底）两遍
+`--unattended` 录制均 rc=0（各 4 步；自检回放与反序卸载后回放同
+report sha `b908f08e…`；`bm dump` 证明 bundle absent，STOP ok），manifest
+`d0e0c01a…`、4 帧、4 份 canonical 与 `input/events.json` 两遍逐字节一致；
+两次主机回放整目录逐字节一致，回放 PNG 与录制帧逐字节相同
+（[comparison.txt](../tools/apps/components/evidence-o5/comparison.txt)、
+[unattended.txt](../tools/apps/components/evidence-o5/unattended.txt)）。
+
 ## 5. 已知边界
 
 以下都是仓库里已登记的边界，不是本文新造的结论：
@@ -223,6 +233,7 @@ facade 只实现 `ViewPU` + `Column` + `Text` 三个全局；complex 的 app abc
 | [P7-B-NOTES.md](P7-B-NOTES.md) | 六步链、swipe 字段、ACE vs D1 保真度、无人值守全流程与已知边界 |
 | [P7-O5-GAPS.md](P7-O5-GAPS.md) | 对照设计验收条款的逐条状态、证据、差距与建议 |
 | [tools/apps/complex/evidence-o5/](../tools/apps/complex/evidence-o5/) | 两遍录制/回放比较（`comparison.txt`）、无人值守事件与卸载证明（`unattended.txt`）、复现脚本（`repro.sh`）、保真度报告与能力差距（`fidelity/`） |
+| [tools/apps/components/evidence-o5/](../tools/apps/components/evidence-o5/) | 第二个多步 app（Grid + Swiper + Image，4 步）的两遍无人值守录制 + 两遍回放证据：`README.md`、`comparison.txt`、`unattended.txt`、`repro.sh` |
 | [tests/fixtures/o5/](../tests/fixtures/o5/) | 真实 phone7 录制裁剪 fixture（2 帧 300×120，322,759 B） |
 | [tests/fixtures/o5-synthetic/](../tests/fixtures/o5-synthetic/) | 48×32 合成附加 fixture（PAM/RGBA 与尺寸边界） |
 | [tests/integration/p7a-replay.sh](../tests/integration/p7a-replay.sh) / [p7a_replay.py](../tests/integration/p7a_replay.py) | 回放硬门禁与敌意矩阵 |

@@ -1,0 +1,90 @@
+P7-B ③ unattended record evidence — tools/apps/components (2026-12-25)
+
+Device: phone7 emulator (Emulator 26.0.1.200, hdc 3.2.0f), windowed + software
+Mesa (llvmpipe), started from a copy of the deployed instance by
+tools/emulator/start.sh and stopped by stop.sh within the same command.
+O4_DEPLOYED_ROOT=/tmp/o4m/deployed, O4_WORK=/tmp/o4m,
+HAPSIM_EMU_READY_MS=120000. No emulator or hdc target was running before each
+run; each run started and stopped its own instance.
+
+App: com.hapsim.p6components (entry HAP, abilities EntryAbility; pages
+pages/Index + pages/Detail). Steps script auto-discovered next to the entry HAP
+(tools/apps/components/dist/o5-steps.txt, sha256 d2c2240b…); the command also
+passed --steps-file explicitly.
+
+Command (identical for both runs except --out; from REPO):
+  hapsim record --via-emulator --unattended \
+    --hap tools/apps/components/dist/entry-default-signed.hap \
+    --bundle com.hapsim.p6components \
+    --steps-file tools/apps/components/dist/o5-steps.txt \
+    --hdc <command-line-tools>/sdk/default/openharmony/toolchains/hdc \
+    --profile config/profiles/phone.json --hilog-tag HAPSIM_CMP \
+    --max-runtime 900 --out WORK/run1        (then WORK/run2)
+
+Result: rc=0 for both. Each run started the emulator, installed the HAP,
+recorded 4 captures, ran the in-record selfcheck replay, uninstalled the
+package, proved the bundle absent with `bm dump -n`, ran a second host replay
+including emulator/uninstall.json, stopped the emulator, and only then printed
+HAPSIM-RECORD-DONE.
+
+1. run1 (WORK = /tmp/o5-components)
+
+  HAPSIM-RECORD-START bundle=com.hapsim.p6components out=WORK/run1 hap_sha256=424eaf47a6c3d134190507e1554b7ed90b45454f39098448aa0d286ea521d714 device_sha256=6460677a198b1872315bae7231fb6131092f3569882742677a6ee620177b668b
+  HAPSIM-RECORD-LOG seq=1 lines=5 truncated=0
+  HAPSIM-RECORD-STEP seq=1 id=01-home-initial frame=1 w=418 h=920 sha256=546ccb556b98842f0db3be0ec1683fe7ef5062fe946866788bd21e81ab06afe4 ui_sha256=aaf6426458a0d906380e706c030dc348f94677b4c8ee324e61499b463a70a72f
+  HAPSIM-RECORD-INPUT seq=1 kind=click id=cmp_home_open x=441 y=765 duration_ms=0
+  HAPSIM-RECORD-LOG seq=2 lines=7 truncated=0
+  HAPSIM-RECORD-STEP seq=2 id=02-detail frame=2 w=418 h=920 sha256=7fa804fdc4782b36ef2a611bee51a678d1828bed1dcea1a5897c852bcf12ed2e ui_sha256=25cfabe60e53a60804da42d84e5a83d0915d2a666faad3aaa14d544926855ec6
+  HAPSIM-RECORD-INPUT seq=2 kind=key id=Back duration_ms=0
+  HAPSIM-RECORD-LOG seq=3 lines=7 truncated=0
+  HAPSIM-RECORD-STEP seq=3 id=03-home-back frame=3 w=418 h=920 sha256=546ccb556b98842f0db3be0ec1683fe7ef5062fe946866788bd21e81ab06afe4 ui_sha256=aaf6426458a0d906380e706c030dc348f94677b4c8ee324e61499b463a70a72f
+  HAPSIM-RECORD-INPUT seq=3 kind=swipe id=cmp_grid x=628 y=2532 x2=628 y2=957 velocity=20000
+  HAPSIM-RECORD-LOG seq=4 lines=7 truncated=0
+  HAPSIM-RECORD-STEP seq=4 id=04-home-scrolled frame=4 w=418 h=920 sha256=364777bc9417c44235bd0a33bfa3a1aec00d384ae65f470dc5544f33962bf790 ui_sha256=1b97041283aa15711b09d6f95d2e7961bcdb44cde4537de0316bf48d335057d9
+  HAPSIM-O5-UNINSTALL ok packages=1 absent=true probeRc=0
+  HAPSIM-O5-EMULATOR-STOP ok detail=stopped
+  HAPSIM-RECORD-DONE steps=4 frames=4 out=WORK/run1 manifest_sha256=d0e0c01aadb6743f40f965677b78fb413136761583ad7700416516a992dde50d
+
+  In-record selfcheck replay:   report_sha256=b908f08ed26cb2b4c12764d8feddb6315fb3bdd4b7115bf2d5de9562498a0859
+  Post-uninstall replay:        report_sha256=b908f08ed26cb2b4c12764d8feddb6315fb3bdd4b7115bf2d5de9562498a0859
+
+2. run2
+
+  HAPSIM-RECORD-START bundle=com.hapsim.p6components out=WORK/run2 hap_sha256=424eaf47a6c3d134190507e1554b7ed90b45454f39098448aa0d286ea521d714 device_sha256=6460677a198b1872315bae7231fb6131092f3569882742677a6ee620177b668b
+  HAPSIM-RECORD-LOG seq=1 lines=5 truncated=0
+  HAPSIM-RECORD-STEP seq=1 id=01-home-initial frame=1 w=418 h=920 sha256=546ccb556b98842f0db3be0ec1683fe7ef5062fe946866788bd21e81ab06afe4 ui_sha256=aaf6426458a0d906380e706c030dc348f94677b4c8ee324e61499b463a70a72f
+  HAPSIM-RECORD-INPUT seq=1 kind=click id=cmp_home_open x=441 y=765 duration_ms=0
+  HAPSIM-RECORD-LOG seq=2 lines=2 truncated=0
+  HAPSIM-RECORD-STEP seq=2 id=02-detail frame=2 w=418 h=920 sha256=7fa804fdc4782b36ef2a611bee51a678d1828bed1dcea1a5897c852bcf12ed2e ui_sha256=25cfabe60e53a60804da42d84e5a83d0915d2a666faad3aaa14d544926855ec6
+  HAPSIM-RECORD-INPUT seq=2 kind=key id=Back duration_ms=0
+  HAPSIM-RECORD-LOG seq=3 lines=2 truncated=0
+  HAPSIM-RECORD-STEP seq=3 id=03-home-back frame=3 w=418 h=920 sha256=546ccb556b98842f0db3be0ec1683fe7ef5062fe946866788bd21e81ab06afe4 ui_sha256=aaf6426458a0d906380e706c030dc348f94677b4c8ee324e61499b463a70a72f
+  HAPSIM-RECORD-INPUT seq=3 kind=swipe id=cmp_grid x=628 y=2532 x2=628 y2=957 velocity=20000
+  HAPSIM-RECORD-LOG seq=4 lines=2 truncated=0
+  HAPSIM-RECORD-STEP seq=4 id=04-home-scrolled frame=4 w=418 h=920 sha256=364777bc9417c44235bd0a33bfa3a1aec00d384ae65f470dc5544f33962bf790 ui_sha256=1b97041283aa15711b09d6f95d2e7961bcdb44cde4537de0316bf48d335057d9
+  HAPSIM-O5-UNINSTALL ok packages=1 absent=true probeRc=0
+  HAPSIM-O5-EMULATOR-STOP ok detail=stopped
+  HAPSIM-RECORD-DONE steps=4 frames=4 out=WORK/run2 manifest_sha256=d0e0c01aadb6743f40f965677b78fb413136761583ad7700416516a992dde50d
+
+  The RECORD-LOG line counts differ (7 vs 2) because each line is a
+  `hilog -x` ring snapshot, not a per-run buffer; logs are an explicitly
+  exempt asset and the manifest is identical. All frame and canonical shas are
+  identical to run1 (see comparison.txt).
+
+Uninstall proof (emulator/uninstall.json, listed in SHA256SUMS; identical in
+both runs):
+  {"absent": true, "bundle": "com.hapsim.p6components",
+   "kind": "hapsim-o5-uninstall", "ok": true,
+   "packages": [{"module": "entry", "uninstall": "ok"}],
+   "probeRc": 0,
+   "probeSummary": "error: failed to get information and the parameters may be wrong.",
+   "probeVerdict": "absent", "schemaVersion": 1,
+   "stop": {"detail": "stopped", "rc": 0, "state": "stopped"}}
+The probeSummary is the device's own `bm dump -n com.hapsim.p6components`
+answer: no bundle information. `absent` requires the probe to succeed and hit
+that registered not-found reply; an offline `need connect-key` reply would be
+recorded as unproven and fail the run.
+
+Large artifacts (frames, raw UITree, logs, record-info.json) stay under WORK
+and are not committed; the sha anchors in comparison.txt and this file are the
+reproducible evidence.

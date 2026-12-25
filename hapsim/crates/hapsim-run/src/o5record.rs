@@ -1615,15 +1615,6 @@ fn probe_targets_once(hdc: &Path, timeout: Duration) -> Result<Vec<String>, O5Er
     Ok(parse_targets(&out.text()))
 }
 
-/// Sample the target list twice and only accept a stable answer.  A truncated
-/// first read can turn two targets into one; comparing a second sample after a
-/// bounded settle catches that instead of silently installing onto a guessed
-/// device.  The residual boundary — two identically truncated reads — is
-/// recorded in docs/P7-B-NOTES.md.
-///
-/// An explicit `--device-id` is an intentional choice, not a guess: it must
-/// appear exactly once in each probe, but the list may legitimately hold other
-/// targets.  Every later hdc command names the selected target with `-t`.
 /// Render one probe's target list for the change detail.
 fn describe_targets(targets: &[String]) -> String {
     if targets.is_empty() {
@@ -1633,6 +1624,15 @@ fn describe_targets(targets: &[String]) -> String {
     }
 }
 
+/// Sample the target list twice and only accept a stable answer.  A truncated
+/// first read can turn two targets into one; comparing a second sample after a
+/// bounded settle catches that instead of silently installing onto a guessed
+/// device.  The residual boundary — two identically truncated reads — is
+/// recorded in docs/P7-B-NOTES.md.
+///
+/// An explicit `--device-id` is an intentional choice, not a guess: it must
+/// appear exactly once in each probe, but the list may legitimately hold other
+/// targets.  Every later hdc command names the selected target with `-t`.
 fn probe_targets_twice(
     hdc: &Path,
     timeout: Duration,

@@ -1,0 +1,119 @@
+O5 two-run unattended record + two host replays — tools/apps/components
+com.hapsim.p6components (Grid + Swiper + Image, 4 captures)
+Generated 2026-12-25 on phone7 (Emulator 26.0.1.200, hdc 3.2.0f, Linux
+6.6.87.2-microsoft-standard-WSL2, llvmpipe/software Mesa).
+Session labels: REPO = checkout root, WORK = /tmp/o5-components.
+
+This file is a snapshot of one full run: records and replays stay under WORK;
+only these text anchors are committed. The HAP sha256 changes on every
+rebuild/re-sign (signing timestamp); manifest/report anchors below are for the
+HAP named in the header.
+
+Header values
+  HAP            tools/apps/components/dist/entry-default-signed.hap
+  HAP sha256     424eaf47a6c3d134190507e1554b7ed90b45454f39098448aa0d286ea521d714
+  HAP size       80587 bytes
+  steps script   tools/apps/components/dist/o5-steps.txt
+                 sha256 d2c2240b1eb66902ff13fc430afe72f2f9810e267c4f9f7aaab435eb05303a05
+  recordScript   path tools/apps/components/dist/o5-steps.txt (as written in manifest)
+  device_sha256  6460677a198b1872315bae7231fb6131092f3569882742677a6ee620177b668b
+  manifest       d0e0c01aadb6743f40f965677b78fb413136761583ad7700416516a992dde50d
+                 (identical in run1 and run2)
+  replay report  b908f08ed26cb2b4c12764d8feddb6315fb3bdd4b7115bf2d5de9562498a0859
+                 (identical for in-record selfcheck, post-uninstall check,
+                  replay out1 and replay out2)
+
+Records (each from "no emulator running", --unattended starts and stops it)
+  hapsim record --via-emulator --unattended \
+    --hap tools/apps/components/dist/entry-default-signed.hap \
+    --bundle com.hapsim.p6components \
+    --steps-file tools/apps/components/dist/o5-steps.txt \
+    --hdc <command-line-tools>/sdk/default/openharmony/toolchains/hdc \
+    --profile config/profiles/phone.json --hilog-tag HAPSIM_CMP \
+    --max-runtime 900 --out WORK/run1
+  (same command with --out WORK/run2)
+
+  run1 rc=0  HAPSIM-RECORD-DONE steps=4 frames=4 manifest_sha256=d0e0c01a…
+  run2 rc=0  HAPSIM-RECORD-DONE steps=4 frames=4 manifest_sha256=d0e0c01a…
+
+Replays (host only, no device)
+  hapsim replay --bundle com.hapsim.p6components \
+    --manifest WORK/run1/manifest.json --out WORK/out1
+  hapsim replay --bundle com.hapsim.p6components \
+    --manifest WORK/run2/manifest.json --out WORK/out2
+  both rc=0  HAPSIM-REPLAY-DONE steps=4 frames=4 report_sha256=b908f08e…
+
+## byte-identical across the two recordings
+# command: for the files below, sha256sum run1/<f>; sha256sum run2/<f>; cmp -s
+#          run1/<f> run2/<f>; echo rc
+d0e0c01aadb6743f40f965677b78fb413136761583ad7700416516a992dde50d  manifest.json  sha_b=d0e0c01aadb6743f40f965677b78fb413136761583ad7700416516a992dde50d  cmp_rc=0
+546ccb556b98842f0db3be0ec1683fe7ef5062fe946866788bd21e81ab06afe4  frames/0001-01-home-initial.png  sha_b=546ccb556b98842f0db3be0ec1683fe7ef5062fe946866788bd21e81ab06afe4  cmp_rc=0
+7fa804fdc4782b36ef2a611bee51a678d1828bed1dcea1a5897c852bcf12ed2e  frames/0002-02-detail.png  sha_b=7fa804fdc4782b36ef2a611bee51a678d1828bed1dcea1a5897c852bcf12ed2e  cmp_rc=0
+546ccb556b98842f0db3be0ec1683fe7ef5062fe946866788bd21e81ab06afe4  frames/0003-03-home-back.png  sha_b=546ccb556b98842f0db3be0ec1683fe7ef5062fe946866788bd21e81ab06afe4  cmp_rc=0
+364777bc9417c44235bd0a33bfa3a1aec00d384ae65f470dc5544f33962bf790  frames/0004-04-home-scrolled.png  sha_b=364777bc9417c44235bd0a33bfa3a1aec00d384ae65f470dc5544f33962bf790  cmp_rc=0
+aaf6426458a0d906380e706c030dc348f94677b4c8ee324e61499b463a70a72f  uitree/0001-01-home-initial.canon.txt  sha_b=aaf6426458a0d906380e706c030dc348f94677b4c8ee324e61499b463a70a72f  cmp_rc=0
+25cfabe60e53a60804da42d84e5a83d0915d2a666faad3aaa14d544926855ec6  uitree/0002-02-detail.canon.txt  sha_b=25cfabe60e53a60804da42d84e5a83d0915d2a666faad3aaa14d544926855ec6  cmp_rc=0
+aaf6426458a0d906380e706c030dc348f94677b4c8ee324e61499b463a70a72f  uitree/0003-03-home-back.canon.txt  sha_b=aaf6426458a0d906380e706c030dc348f94677b4c8ee324e61499b463a70a72f  cmp_rc=0
+1b97041283aa15711b09d6f95d2e7961bcdb44cde4537de0316bf48d335057d9  uitree/0004-04-home-scrolled.canon.txt  sha_b=1b97041283aa15711b09d6f95d2e7961bcdb44cde4537de0316bf48d335057d9  cmp_rc=0
+707e4ed07f1cf77e1311a3631f2a4bd14aae559772afdfc69c43f23649225507  input/events.json  sha_b=707e4ed07f1cf77e1311a3631f2a4bd14aae559772afdfc69c43f23649225507  cmp_rc=0
+
+Note: step 1 and step 3 have the same frame and canonical sha. That is the
+assertion, not a coincidence: `key Back` returns to the untouched home page
+(no counter/state changed in this script), so the re-captured home page is
+byte-identical to the initial one.
+
+## host replays: out1 replays run1, out2 replays run2
+# command: diff -r WORK/out1 WORK/out2; echo rc  -> (no output) rc=0
+diff -r out1 out2  rc=0
+
+# command: for the files below, sha256sum out1/<f>; sha256sum out2/<f>; cmp -s
+#          out1/<f> out2/<f>; echo rc
+b908f08ed26cb2b4c12764d8feddb6315fb3bdd4b7115bf2d5de9562498a0859  replay.json  sha_b=b908f08ed26cb2b4c12764d8feddb6315fb3bdd4b7115bf2d5de9562498a0859  cmp_rc=0
+2806fc3f3751f6c5779726eed4ad31ea2791a5111c1ba23f1aaa07d85c0d5dca  SHA256SUMS  sha_b=2806fc3f3751f6c5779726eed4ad31ea2791a5111c1ba23f1aaa07d85c0d5dca  cmp_rc=0
+546ccb556b98842f0db3be0ec1683fe7ef5062fe946866788bd21e81ab06afe4  frames/0001-01-home-initial.png  sha_b=546ccb556b98842f0db3be0ec1683fe7ef5062fe946866788bd21e81ab06afe4  cmp_rc=0
+7fa804fdc4782b36ef2a611bee51a678d1828bed1dcea1a5897c852bcf12ed2e  frames/0002-02-detail.png  sha_b=7fa804fdc4782b36ef2a611bee51a678d1828bed1dcea1a5897c852bcf12ed2e  cmp_rc=0
+546ccb556b98842f0db3be0ec1683fe7ef5062fe946866788bd21e81ab06afe4  frames/0003-03-home-back.png  sha_b=546ccb556b98842f0db3be0ec1683fe7ef5062fe946866788bd21e81ab06afe4  cmp_rc=0
+364777bc9417c44235bd0a33bfa3a1aec00d384ae65f470dc5544f33962bf790  frames/0004-04-home-scrolled.png  sha_b=364777bc9417c44235bd0a33bfa3a1aec00d384ae65f470dc5544f33962bf790  cmp_rc=0
+aaf6426458a0d906380e706c030dc348f94677b4c8ee324e61499b463a70a72f  uitree/0001-01-home-initial.canon.txt  sha_b=aaf6426458a0d906380e706c030dc348f94677b4c8ee324e61499b463a70a72f  cmp_rc=0
+25cfabe60e53a60804da42d84e5a83d0915d2a666faad3aaa14d544926855ec6  uitree/0002-02-detail.canon.txt  sha_b=25cfabe60e53a60804da42d84e5a83d0915d2a666faad3aaa14d544926855ec6  cmp_rc=0
+aaf6426458a0d906380e706c030dc348f94677b4c8ee324e61499b463a70a72f  uitree/0003-03-home-back.canon.txt  sha_b=aaf6426458a0d906380e706c030dc348f94677b4c8ee324e61499b463a70a72f  cmp_rc=0
+1b97041283aa15711b09d6f95d2e7961bcdb44cde4537de0316bf48d335057d9  uitree/0004-04-home-scrolled.canon.txt  sha_b=1b97041283aa15711b09d6f95d2e7961bcdb44cde4537de0316bf48d335057d9  cmp_rc=0
+# SHA256SUMS of both replays and both recordings verifies:
+#   (cd WORK/runN && sha256sum -c SHA256SUMS)   -> all OK
+#   (cd WORK/outN && sha256sum -c SHA256SUMS)   -> all OK
+
+## replay PNG == recording PNG (out1 vs run1)
+# command: sha256sum out1/<f>; sha256sum run1/<f>; cmp -s out1/<f> run1/<f>
+546ccb556b98842f0db3be0ec1683fe7ef5062fe946866788bd21e81ab06afe4  frames/0001-01-home-initial.png  sha_b=546ccb556b98842f0db3be0ec1683fe7ef5062fe946866788bd21e81ab06afe4  cmp_rc=0
+7fa804fdc4782b36ef2a611bee51a678d1828bed1dcea1a5897c852bcf12ed2e  frames/0002-02-detail.png  sha_b=7fa804fdc4782b36ef2a611bee51a678d1828bed1dcea1a5897c852bcf12ed2e  cmp_rc=0
+546ccb556b98842f0db3be0ec1683fe7ef5062fe946866788bd21e81ab06afe4  frames/0003-03-home-back.png  sha_b=546ccb556b98842f0db3be0ec1683fe7ef5062fe946866788bd21e81ab06afe4  cmp_rc=0
+364777bc9417c44235bd0a33bfa3a1aec00d384ae65f470dc5544f33962bf790  frames/0004-04-home-scrolled.png  sha_b=364777bc9417c44235bd0a33bfa3a1aec00d384ae65f470dc5544f33962bf790  cmp_rc=0
+
+## exempt assets (design allows these to differ; both sides listed)
+# command: same sha256sum/cmp shape as above.  Raw UITree embeds volatile
+# window ids; hilog slices are ring snapshots (run2's ring had fewer matching
+# lines); record-info.json holds wall clock/host paths/durations.
+eff803439533eacf645681a1225b1b0891be27c89864953e3990f5effa79c245  uitree/0001-01-home-initial.json  sha_b=eda62372b306bd00bad85796a6af1d1b954e2a263467bc00542dbfc8756d5d1f  cmp_rc=1
+06d986f6bc9f1ab5dca2285bcc16e8730cd236db1f5238c278755c47075ba6fe  uitree/0002-02-detail.json  sha_b=dba02a8493bc6223878a30a54a07c2983ba2c7bb87d7958ec823a93fba50e09b  cmp_rc=1
+eff803439533eacf645681a1225b1b0891be27c89864953e3990f5effa79c245  uitree/0003-03-home-back.json  sha_b=eda62372b306bd00bad85796a6af1d1b954e2a263467bc00542dbfc8756d5d1f  cmp_rc=1
+1777187972dbea7f9142adfe54075ec99535c08e63c3f109854d413f0b489d1c  uitree/0004-04-home-scrolled.json  sha_b=93f3e7a837bfff8da8caea9aa44fe0dee4ba49d95cfcccf491e62f3834183d1d  cmp_rc=1
+0d6995a4d9bdb63e1e0278bf7c343fbec22120eefc288087b199cc128698726f  logs/0001-01-home-initial.hilog.txt  sha_b=273cb629ba94102b588fe75794e6cdf3f1fe84e61ee3be8dc3c28c628cee9bdf  cmp_rc=1
+bdcb7c615fc5566658a6e94317839b6fc4914538d6c335963a88d23298ada2c4  logs/0002-02-detail.hilog.txt  sha_b=681fe19c8cc1610a3dd2cc4f8f5662638b9b1e07e009606399696a701aaddab1  cmp_rc=1
+bdcb7c615fc5566658a6e94317839b6fc4914538d6c335963a88d23298ada2c4  logs/0003-03-home-back.hilog.txt  sha_b=681fe19c8cc1610a3dd2cc4f8f5662638b9b1e07e009606399696a701aaddab1  cmp_rc=1
+bdcb7c615fc5566658a6e94317839b6fc4914538d6c335963a88d23298ada2c4  logs/0004-04-home-scrolled.hilog.txt  sha_b=681fe19c8cc1610a3dd2cc4f8f5662638b9b1e07e009606399696a701aaddab1  cmp_rc=1
+a612091f168e527747366ff275cabd34c9783dc9a02751c33e8ea2f0745c77a6  record-info.json  sha_b=89baa4f35f10d39b66306c8156b6bd06b0f0a7d00dc1fb63876ab30bd3e3dd2d  cmp_rc=1
+
+## canonical assertions (steps script)
+01-home-initial : cmp_home_title=Text|P6 COMPONENTS HOME, cmp_home_state=CMP-STATE: ready,
+                  cmp_cell_0=CMP-CELL-0, pagePath=pages/Index
+02-detail       : cmp_detail_title=CMP DETAIL, cmp_slide_0=CMP-SLIDE-ONE, pagePath=pages/Detail
+03-home-back    : cmp_home_title=P6 COMPONENTS HOME, cmp_home_open=OPEN DETAIL, pagePath=pages/Index
+04-home-scrolled: cmp_cell_59=CMP-CELL-59 present, cmp_cell_0 absent, pagePath=pages/Index
+
+## conclusion
+Both recordings succeeded (rc=0, 4 captures each, selfcheck replay ok, package
+uninstalled and proved absent, emulator stopped) and the deterministic assets
+are byte-identical across the two recordings; the two host replays are
+byte-identical to each other and their PNG frames are byte-identical to the
+recorded frames. "Real" happens at record time: replay proves fixture integrity
+and materialization determinism, not a re-run of ACE.

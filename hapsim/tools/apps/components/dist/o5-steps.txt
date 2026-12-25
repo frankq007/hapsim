@@ -1,0 +1,19 @@
+capture 01-home-initial
+expect 01-home-initial cmp_home_title|Text|P6 COMPONENTS HOME
+expect 01-home-initial cmp_home_state|Text|CMP-STATE: ready
+expect 01-home-initial cmp_cell_0|Text|CMP-CELL-0
+page 01-home-initial pages/Index
+click cmp_home_open
+capture 02-detail
+expect 02-detail cmp_detail_title|Text|CMP DETAIL
+expect 02-detail cmp_slide_0|Text|CMP-SLIDE-ONE
+page 02-detail pages/Detail
+key Back
+capture 03-home-back
+expect 03-home-back cmp_home_title|Text|P6 COMPONENTS HOME
+expect 03-home-back cmp_home_open|Button|OPEN DETAIL
+page 03-home-back pages/Index
+swipe cmp_grid 20000
+capture 04-home-scrolled
+expect 04-home-scrolled cmp_cell_59|Text|CMP-CELL-59
+page 04-home-scrolled pages/Index
