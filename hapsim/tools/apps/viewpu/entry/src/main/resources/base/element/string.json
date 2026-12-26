@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "P8-D ViewPU semantics fixture module"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "P8-D ViewPU semantics fixture ability"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Hapsim P8 ViewPU"
+    }
+  ]
+}

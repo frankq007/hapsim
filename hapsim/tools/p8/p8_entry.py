@@ -218,7 +218,8 @@ def host_pack(sysroot: Path, scratch: Path) -> Path:
     return overlay
 
 
-def build_artifacts(prereq: dict, scratch: Path) -> tuple[Path, Path, Path]:
+def build_artifacts(prereq: dict, scratch: Path,
+                    shell: Path | None = None) -> tuple[Path, Path, Path]:
     cargo, cargo_env = prereq["cargo"], prereq["cargo_env"]
     proc = run_checked(cargo + ["build", "-q", "-p", "hapsim-cli"],
                        env=cargo_env)
@@ -233,26 +234,31 @@ def build_artifacts(prereq: dict, scratch: Path) -> tuple[Path, Path, Path]:
         raise GateRed("HAPSIM-P8-ENTRY-ASSERT-FAIL reason=engine-build")
     env = os.environ.copy()
     env["ES2ABC"] = str(prereq["es2abc"])
-    preload = scratch / "hapsim-p8-preload.abc"
-    proc = run_checked([str(REPO / "arkts" / "p8" / "build.sh"), str(preload)],
-                       env=env)
+    preload = scratch / ("hapsim-p8-preload.abc" if shell is None
+                         else "hapsim-p8-driver.abc")
+    build_cmd = [str(REPO / "arkts" / "p8" / "build.sh"), str(preload)]
+    if shell is not None:
+        build_cmd.append(str(shell))
+    proc = run_checked(build_cmd, env=env)
     if proc.returncode != 0 or not preload.is_file():
         raise GateRed("HAPSIM-P8-ENTRY-ASSERT-FAIL reason=preload-build")
     return cli, engine, preload
 
 
 def run_entry(prereq: dict, cli: Path, engine: Path, preload: Path,
-              scratch: Path, host: Path) -> tuple[int, str]:
+              scratch: Path, host: Path, *, hap: Path | None = None,
+              bundle: str | None = None, ohm: str | None = None,
+              instance: str = "p8-entry") -> tuple[int, str]:
     sysroot = prereq["sysroot"]
     data_root = scratch / "data"
     env = os.environ.copy()
     env["LD_LIBRARY_PATH"] = image_libpath(sysroot)
     cmd = [
-        str(cli), "run", BUNDLE,
-        "--hap", str(HAP),
-        "--entry-ohm", OHM,
+        str(cli), "run", bundle or BUNDLE,
+        "--hap", str(hap or HAP),
+        "--entry-ohm", ohm or OHM,
         "--entry-preload-abc", str(preload),
-        "--instance", "p8-entry",
+        "--instance", instance,
         "--data-root", str(data_root),
         "--host", str(host),
         "--sysroot", str(sysroot),

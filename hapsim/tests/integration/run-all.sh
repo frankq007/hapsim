@@ -550,6 +550,29 @@ if [ "$entry_rc" -ne 0 ]; then
 fi
 rm -f "$entry_log"
 
+# P8-D ViewPU semantics hard gate: on the same product CLI/engine path, drive
+# the committed complex Index's real @State/ForEach setters and the committed
+# ViewPU fixture's if/else, @Prop, @Link, ForEach and lifecycle, asserting
+# every before/after UITree snapshot.  Baseline mode is the ratchet; the
+# mutation drill proves a facade that stops marking dependents dirty turns the
+# gate red.  Host-only plus the image runtime, no emulator.
+echo "== P8-D ViewPU semantics (partial update / if / ForEach / @Prop @Link / lifecycle)"
+viewpu_log=$(mktemp "${TMPDIR:-/tmp}/hapsim-p8-viewpu-runall.XXXXXX")
+set +e
+timeout 180 "$root/tests/integration/p8-facade-viewpu.sh" \
+    --baseline "$root/tools/p8/viewpu-expected.tsv" >"$viewpu_log" 2>&1
+viewpu_rc=$?
+set -e
+tail -1 "$viewpu_log"
+if [ "$viewpu_rc" -ne 0 ]; then
+    sed -n '1,60p' "$viewpu_log" >&2
+    rm -f "$viewpu_log"
+    echo "run-all: P8-D ViewPU gate failed rc=$viewpu_rc" >&2
+    exit "$viewpu_rc"
+fi
+rm -f "$viewpu_log"
+timeout 300 "$root/tests/integration/p8-facade-viewpu-mutation.sh" | tail -1
+
 echo "== P5-D2 local libwm window facade over the D1 sink"
 "$root/tests/integration/p5d2.sh" | tail -1
 

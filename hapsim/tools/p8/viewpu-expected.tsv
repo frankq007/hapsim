@@ -1,0 +1,44 @@
+# P8-D ViewPU semantics gate baseline (green ratchet for run-all).
+#
+# Written from a real run (not hand-filled) on 2026-12-26 by:
+#   tests/integration/p8-facade-viewpu.sh --emit-baseline
+#
+# Two scenarios share one shared facade (arkts/facade/facade.js):
+#   complex = committed P6 complex HAP pages/Index, driver-complex.js
+#   fixture = committed unsigned HAP tools/apps/viewpu/dist, driver-viewpu.js
+#
+# Frame meaning:
+#   complex 1 first frame, 2 @State count=1, 3 ForEach +foxtrot, 4 slice(0,4)
+#   fixture 1 first frame, 2 if/else show=false, 3 @Link value=5,
+#           4 @Prop label=beta, 5 ForEach +four, 6 slice(0,2)
+#
+# Columns: key<TAB>value.  text_sha256 is sha256 of the exact HAPSIM-VIEW-TREE
+# `text=` field.  Duplicate keys are rejected by p8_viewpu.py, like P8-A/P8-C.
+# HAP inputs (sha256 sidecars are verified by the gate):
+#   complex  tools/apps/complex/dist/entry-default-signed.hap
+#   fixture  tools/apps/viewpu/dist/entry-default-unsigned.hap
+complex_frame1_n	22
+complex_frame1_text_sha256	08d49ef9540033ad725b588512feaa017fd8f81d64e058d58b3eef8f7267247d
+complex_frame2_n	22
+complex_frame2_text_sha256	8f0f7cd7ab978501a9f12f19f74999f84d00a48f30f0d79fb07519734a59c669
+complex_frame3_n	24
+complex_frame3_text_sha256	e50bd9f80aa88fd494344f58304b0cd717a5e31f485f06f3939080926552d7f3
+complex_frame4_n	20
+complex_frame4_text_sha256	bfb8502f05f1e1918c9e934d681c075b7ebe8c407f8c8ca949583f19afb9f309
+complex_ohm	@bundle:&entry/src/main/ets/pages/Index&
+complex_record	entry.src.main.ets.pages.Index
+fixture_frame1_n	17
+fixture_frame1_text_sha256	bbb2c697d288033f2e55f989fba82b5257b9ab7adaf7f5c2be6a0086ca4f8e7e
+fixture_frame2_n	17
+fixture_frame2_text_sha256	7634bd2b1c349561eeae28cfa3aedd37fc2244318406c13a1e9bf93adca82948
+fixture_frame3_n	17
+fixture_frame3_text_sha256	2a93ce1ec99b120b372f79f6e126425f27ed525e98bb6995233d32119b271d13
+fixture_frame4_n	17
+fixture_frame4_text_sha256	f72485bdcafdde649416f118620cbbb717750e4d7bad055c6fef9cf52b3187c2
+fixture_frame5_n	19
+fixture_frame5_text_sha256	b07e2605d3cff2447d935f06b0aa54e58e1f93227ac0ab09ac35a260d0111634
+fixture_frame6_n	15
+fixture_frame6_text_sha256	4199589df559ab20cdb356e46d85d26e3d0e55a22f71cb1abf8f8dbf7686f042
+fixture_lifecycle	aboutToAppear=appeared aboutToDisappear=1
+fixture_ohm	@bundle:&entry/src/main/ets/pages/Index&
+fixture_record	entry.src.main.ets.pages.Index

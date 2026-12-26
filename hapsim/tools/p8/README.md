@@ -9,8 +9,11 @@ entry**: the same record now runs through the real CLI/engine
 `arkts/facade/facade.js`; `arkts/p8/preload.js` is a thin shell and
 `arkts/bootstrap/bootstrap.js` installs the same core in D0 mode.
 
-The narrative, the full 71-name table, and the P8-B/P8-C boundary list are in
-[docs/P8-FACADE-GAP.md](../../docs/P8-FACADE-GAP.md).
+The narrative, the full 71-name table, and the P8-B/P8-C/P8-D boundary list are
+in [docs/P8-FACADE-GAP.md](../../docs/P8-FACADE-GAP.md).  P8-D adds our own
+ViewPU semantics (partial update, if/else, ForEach, `@Prop`/`@Link`, lifecycle)
+to the same shared facade; the gate runs the committed complex Index and the
+committed `tools/apps/viewpu` fixture through the product CLI.
 
 ## Files
 
@@ -23,6 +26,8 @@ The narrative, the full 71-name table, and the P8-B/P8-C boundary list are in
 | `expected-gap.tsv` | the 59-row `(app, record, name, calls)` missing baseline used as the run-all ratchet; duplicate `(app, record, name)` rows are rejected |
 | `p8_entry.py` | P8-C gate driver: sha-check the HAP, build CLI + engine + preload into scratch, run the product CLI, parse `HAPSIM-P8-*`/`HAPSIM-VIEW-TREE`, assert strict or compare baseline |
 | `entry-expected.tsv` | P8-C ratchet: real observed `state=ok` entry result (`record`, `ohm`, `tree_n`, `tree_text`, sha256 of the text field); `state=missing` + `missing`/`stage` when entry is still red |
+| `p8_viewpu.py` | P8-D gate driver: builds the product CLI/engine and two driver preloads from the shared facade, runs the complex Index and the ViewPU fixture, asserts every before/after UITree snapshot, strict/baseline/emit-baseline |
+| `viewpu-expected.tsv` | P8-D ratchet: per-frame `n` and `text_sha256` for complex (4 frames) and fixture (6 frames) plus lifecycle; written from a real run, duplicate keys rejected |
 
 ## Commands
 
@@ -44,6 +49,12 @@ tests/integration/p8-facade-entry.sh
 tests/integration/p8-facade-entry.sh --baseline tools/p8/entry-expected.tsv
 tests/integration/p8-facade-entry-mutation.sh
 tests/integration/p8-facade-entry-baseline-negative.sh
+
+# P8-D ViewPU semantics gate (complex @State/ForEach + committed fixture)
+tests/integration/p8-facade-viewpu.sh
+tests/integration/p8-facade-viewpu.sh --baseline tools/p8/viewpu-expected.tsv
+tests/integration/p8-facade-viewpu-mutation.sh
+tests/integration/p8-facade-viewpu-baseline-negative.sh
 ```
 
 Environment overrides: `HAPSIM_IMAGE_SYSROOT`, `HAPSIM_ENGINE`,
@@ -94,8 +105,13 @@ its two consumers:
   `bootstrap.js`; `hapsimFacadeInstall("d0")` installs the three D0 globals and
   returns the shared tree core.
 * `arkts/p8/build.sh` compiles it with the thin `arkts/p8/preload.js` script;
-  `hapsimFacadeInstall("p8")` installs the 17 entry globals and checks its own
-  `REQUIRED` roster.
+  `hapsimFacadeInstall("p8")` installs the entry globals and checks its own
+  `REQUIRED` roster.  As of P8-D that is 20 names (the original 17 plus
+  `If`, `SynchedPropertySimpleOneWayPU`, `SynchedPropertySimpleTwoWayPU`);
+  the complex Index first frame still only loads 17 of them.
+* `arkts/p8/driver-complex.js` and `arkts/p8/driver-viewpu.js` are gate-only
+  shells passed as `build.sh OUT SHELL`.  They add only `options.drive`, so
+  they are not a second facade and do not add a global.
 
 The facade deliberately has no `{}`/Proxy fallback: an unimplemented global
 stays absent and surfaces as the runtime's own `ReferenceError`. Deleting an
@@ -157,3 +173,38 @@ uses `state missing`, the name parsed from the real `ReferenceError`, and
 `record`, `ohm`, `tree_n`, `tree_text`, and `tree_text_sha256`. Keys are
 unique: like P8-A, a repeated key is rejected instead of silently replacing
 the earlier value. Never add a name that the engine did not actually report.
+
+## P8-D ViewPU semantics gate
+
+`arkts/facade/facade.js` now keeps a stable elmtId registry, records which
+component read which property, and on `ObservedProperty*.set()` marks only
+those elmtIds dirty; `updateDirtyElements()` runs just their update functions.
+`observeComponentCreation2` reuses the node on update, `ForEach` clears and
+rebuilds its rows, `If`/`ifElseBranchUpdateFunction` replaces a changed branch,
+and `SynchedPropertySimpleOneWayPU`/`TwoWayPU` back `@Prop`/`@Link`.
+`options.lifecycle` (fixture driver) enables `aboutToAppear`;
+`options.drive(instance, flush, teardown)` is the only thing a gate shell adds.
+
+Two scenarios share that one facade:
+
+* complex Index (`tools/apps/complex`, committed signed HAP), driven through
+  compiled `@State` setters: first frame, `count=1`, `items+foxtrot`,
+  `items.slice(0,4)` → `n=22/22/24/20`.
+* `tools/apps/viewpu` (committed unsigned HAP + sha256 sidecar, built by its
+  own `build.sh`), driven through compiled setters: first frame, if/else
+  `show=false`, `@Link value=5`, `@Prop label=beta`, ForEach add/remove →
+  `n=17/17/17/17/19/15`, plus `aboutToAppear`/`aboutToDisappear`.
+
+Complex Index's real `aboutToAppear` imports hilog and calls `setTimeout`;
+neither exists on the host facade, so the complex driver does **not** call it
+and lifecycle is proven on the fixture instead. That is a documented GAP
+(§11.4 of the doc), not a faked implementation. The removed-row/elmtId-update
+behavior follows the real compiled records; if a real record ever disagrees,
+the facade changes to match it and the difference is recorded in §11.4.
+
+The gate prints `HAPSIM-P8-VIEWPU-FIRST/STATE/LIST-ADD/LIST-REMOVE/IF-ELSE/
+PROP-LINK/LIFECYCLE/OK`; `--baseline` compares every frame's `n` and the
+sha256 of its exact `text=` field (duplicate keys rejected); the mutation
+drill comments out the single `owner.dirt_[id] = true;` line and requires
+`STRICT-RED` + exit 1, then restores from `/tmp` with `cp`. A 120 s wrapper
+timeout is an explicit red (`reason=timeout`), never a pass.

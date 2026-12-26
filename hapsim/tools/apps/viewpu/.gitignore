@@ -1,0 +1,9 @@
+# hvigor / build outputs (recreated by build.sh)
+.hvigor/
+**/.hvigor/
+entry/build/
+**/oh_modules/
+local.properties
+
+# Keep dist/entry-default-unsigned.hap, its .sha256 and build.log as the
+# committed reproducible artifact the P8-D gate executes.

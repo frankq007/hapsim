@@ -10,9 +10,11 @@
  *       D0-only frame sink, layout and draw-list code on its side.
  *
  *   arkts/p8/build.sh                               P8 entry preload script:
- *       hapsimFacadeInstall("p8") installs the 17 globals the committed
+ *       hapsimFacadeInstall("p8") installs the entry globals the committed
  *       complex HAP's Index record loads, checks its own REQUIRED roster and
- *       prints HAPSIM-P8-FACADE-OK.
+ *       prints HAPSIM-P8-FACADE-OK.  An optional `options.drive(instance,
+ *       flush, teardown)` hook (used only by the P8-D gate driver shells;
+ *       arkts/p8/preload.js passes none) runs after the first frame.
  *
  * There is exactly one implementation of component/tree/state semantics
  * below; the `mode` argument only selects which globals are installed and the
@@ -27,21 +29,30 @@
  * a name the first frame never calls (SubscriberManager is loaded only by
  * aboutToBeDeleted) cannot silently disappear.
  *
- * The compiled page's `this.forEachUpdateFunction(...)` is a ViewPU method:
- * ForEach.create() only opens a node; the ViewPU method then calls the item
- * builder once per array element, in array order.  ListItem.create(builder,
- * true) enters the item's deep render function, which re-enters
- * ListItem.create; the re-entry opens no second node (the compiled lazy
- * create and its paired pops cancel out), leaving one ListItem per item.
+ * P8 ViewPU partial update (P8-D):
+ *   - observeComponentCreation2 allocates a stable elmtId, registers the
+ *     compiled update function, and wraps the call in ArkUI's dependency
+ *     recording (ViewStackProcessor.StartGetAccessRecordingFor / Stop).
+ *   - ObservedProperty* / SynchedProperty* get() records the currently
+ *     rendering elmtId; set() marks those elmtIds dirty and runs the owning
+ *     ViewPU's updateDirtyElements(), which runs each dirty update function
+ *     once and nothing else (sibling nodes are not rebuilt).
+ *   - A component create() called while an update function is running reuses
+ *     the node registered for that elmtId and updates it in place; ForEach
+ *     clears its child rows and re-runs the item builder, If replaces its
+ *     branch subtree.
+ *   - The compiled Index record's own element id / partial-update shape wins
+ *     over any assumption here; deviations are recorded in docs/P8-FACADE-GAP.
  *
- * Dynamic state updates, dynamic ForEach, List virtualization/scroll,
- * Detail/Settings, aboutToAppear and setTimeout remain out of scope.
+ * Detail/Settings pages, List virtualization/scroll, scroll events and real
+ * layout/rendering remain out of scope.
  */
 function hapsimFacadeInstall(mode, options) {
     "use strict";
 
     var opts = options || {};
     var isP8 = mode === "p8";
+    var lifecycleEnabled = opts.lifecycle === true;
     var failFn = typeof opts.fail === "function" ? opts.fail : function (reason, detail) {
         print("HAPSIM-P8-FACADE-FAIL reason=" + reason +
             (detail ? " detail=" + detail : ""));
@@ -52,6 +63,15 @@ function hapsimFacadeInstall(mode, options) {
     var stack = [root];
     var frames = 0;
     var nextElmtId = 1;
+
+    /* P8 partial-update bookkeeping.  elmtId -> record:
+     *   { owner: ViewPU, type: string, node: node|undefined,
+     *     updateFn: function, ifBranchId: number|undefined }
+     * renderStack_ is the elmtId whose update/create function is running;
+     * recording_ mirrors ViewStackProcessor's get-access recording stack. */
+    var registry = {};
+    var renderStack = [];
+    var recording = [];
 
     function fail(reason, detail) {
         failFn(reason, detail);
@@ -91,6 +111,62 @@ function hapsimFacadeInstall(mode, options) {
         }
         stack.pop();
     }
+    /* Patch A: the elmtId whose update function is executing, or -1 outside a
+     * P8 update/create.  D0 never sets it, so create() always pushes there. */
+    function renderingElmtId() {
+        return renderStack.length === 0 ? -1 : renderStack[renderStack.length - 1];
+    }
+    /* Create-on-first-render / reuse-on-update.  The compiled update function
+     * calls exactly one <Type>.create(...) at its top level; nested components
+     * get their own observeComponentCreation2/elmtId and are unaffected. */
+    function createNode(type) {
+        var elmtId = renderingElmtId();
+        if (isP8 && elmtId >= 0 && registry[elmtId] !== undefined) {
+            var rec = registry[elmtId];
+            if (rec.node === undefined) {
+                var created = push(type);
+                created.elmtId = elmtId;
+                rec.node = created;
+                rec.type = type;
+                return created;
+            }
+            if (rec.type !== type) {
+                fail("update-type", type + "!=" + rec.type);
+            }
+            closeAuto();
+            stack.push(rec.node);
+            return rec.node;
+        }
+        return push(type);
+    }
+    /* Remove every descendant node and forget the elmtId registrations that
+     * still point at them.  Used by ForEach (rows) and If (branch subtree). */
+    function clearChildren(node) {
+        if (!node || node.children === undefined) {
+            return;
+        }
+        for (var i = 0; i < node.children.length; i++) {
+            clearSubtree(node.children[i]);
+        }
+        node.children = [];
+    }
+    function clearSubtree(node) {
+        if (!node) {
+            return;
+        }
+        if (node.children !== undefined) {
+            for (var i = 0; i < node.children.length; i++) {
+                clearSubtree(node.children[i]);
+            }
+        }
+        if (node.elmtId !== undefined) {
+            var rec = registry[node.elmtId];
+            if (rec !== undefined && rec.node === node) {
+                delete registry[node.elmtId];
+            }
+        }
+        node.children = [];
+    }
     function applyOptions(node, options) {
         if (options === null || typeof options !== "object") {
             return;
@@ -116,7 +192,7 @@ function hapsimFacadeInstall(mode, options) {
         var textAlways = !!(flags && flags.textAlways);
         var obj = {};
         obj.create = function (a, b) {
-            var node = push(type);
+            var node = createNode(type);
             if (!withLabel && (textAlways ||
                     typeof a === "string" || typeof a === "number")) {
                 node.text = textOf(a);
@@ -125,7 +201,7 @@ function hapsimFacadeInstall(mode, options) {
             applyOptions(node, b);
         };
         obj.createWithLabel = function (label, options) {
-            var node = push(type);
+            var node = createNode(type);
             node.text = textOf(label);
             applyOptions(node, options);
         };
@@ -152,13 +228,17 @@ function hapsimFacadeInstall(mode, options) {
     };
     var List = component("List", null);
     var ForEach = component("ForEach", null);
+    /* if/else: the compiled code opens an If node, calls
+     * ifElseBranchUpdateFunction(branchId, build) and lets initialRender pop.
+     * canRetake is the reuse fast path; this facade never retakes. */
+    var If = component("If", null);
+    If.canRetake = function () { return false; };
 
     /* The compiled item builder re-enters ListItem.create from inside the
      * item's own deep render (deepRender -> itemCreation -> ListItem.create).
      * Enter the builder once per item and ignore the re-entrant create; pops
      * emitted by the deep render pair with that ignored create. */
     var activeDeep = [];
-    var itemCtx = { item: undefined, index: 0 };
     var ListItem = {
         create: function (builder, isLazy) {
             if (typeof builder === "function") {
@@ -168,16 +248,19 @@ function hapsimFacadeInstall(mode, options) {
                     }
                 }
             }
-            push("ListItem");
+            var node = createNode("ListItem");
             if (typeof builder !== "function") {
                 return;
             }
             activeDeep.push(builder);
             try {
-                builder(0, true, undefined, itemCtx.item, itemCtx.index);
+                /* deepRenderFunction's real signature is (elmtId,
+                 * isInitialRender); item/index come from its closure. */
+                builder(renderingElmtId(), true);
             } finally {
                 activeDeep.pop();
             }
+            return node;
         },
         pop: function () {
             if (activeDeep.length > 0) {
@@ -192,74 +275,386 @@ function hapsimFacadeInstall(mode, options) {
         })(MODIFIERS[mi]);
     }
 
+    /* ---- dependency tracking -------------------------------------------
+     * ArkUI records the reads made while an update function runs.  The
+     * recording stack is process-wide (the compiled code also pushes/pops it
+     * around ForEach item creation), exactly like ViewStackProcessor. */
+    function recordDependency(property) {
+        var elmtId = ViewStackProcessor.GetElmtIdToAccountFor();
+        if (elmtId >= 0) {
+            property.dependentElmtIds_[elmtId] = true;
+        }
+    }
+    function markDependentsDirty(property) {
+        var owner = property.owner_;
+        if (!owner) {
+            return;
+        }
+        for (var id in property.dependentElmtIds_) {
+            if (Object.prototype.hasOwnProperty.call(property.dependentElmtIds_, id)) {
+                owner.dirt_[id] = true;
+            }
+        }
+    }
+    function notifyPropertyChanged(property) {
+        markDependentsDirty(property);
+        var subs = property.subscribers_;
+        for (var i = 0; i < subs.length; i++) {
+            subs[i].syncPeerHasChanged(property);
+        }
+        if (property.owner_ &&
+                typeof property.owner_.updateDirtyElements === "function") {
+            property.owner_.updateDirtyElements();
+        }
+    }
+    function setObservedValue(property, value) {
+        if (property.value_ === value) {
+            return;
+        }
+        property.value_ = value;
+        notifyPropertyChanged(property);
+    }
+    function addSubscriber(property, subscriber) {
+        for (var i = 0; i < property.subscribers_.length; i++) {
+            if (property.subscribers_[i] === subscriber) {
+                return;
+            }
+        }
+        property.subscribers_.push(subscriber);
+    }
+    function removeSubscriber(property, subscriber) {
+        for (var i = 0; i < property.subscribers_.length; i++) {
+            if (property.subscribers_[i] === subscriber) {
+                property.subscribers_.splice(i, 1);
+                return;
+            }
+        }
+    }
+    function initProperty(property) {
+        property.dependentElmtIds_ = {};
+        property.subscribers_ = [];
+    }
+
+    /* @State: a plain observed value. */
+    function ObservedPropertySimplePU(value, owner, name) {
+        this.value_ = value;
+        this.owner_ = owner;
+        this.name_ = name;
+        initProperty(this);
+    }
+    ObservedPropertySimplePU.prototype.get = function () {
+        recordDependency(this);
+        return this.value_;
+    };
+    ObservedPropertySimplePU.prototype.getUnmonitored = function () {
+        return this.value_;
+    };
+    ObservedPropertySimplePU.prototype.set = function (value) {
+        setObservedValue(this, value);
+    };
+    ObservedPropertySimplePU.prototype.notifyPropertyHasChangedPU = function () {
+        notifyPropertyChanged(this);
+    };
+    ObservedPropertySimplePU.prototype.addSubscriber = function (subscriber) {
+        addSubscriber(this, subscriber);
+    };
+    ObservedPropertySimplePU.prototype.removeSubscriber = function (subscriber) {
+        removeSubscriber(this, subscriber);
+    };
+    ObservedPropertySimplePU.prototype.purgeDependencyOnElmtId = function (elmtId) {
+        delete this.dependentElmtIds_[elmtId];
+    };
+    ObservedPropertySimplePU.prototype.aboutToBeDeleted = function () {
+        initProperty(this);
+    };
+
+    /* @State for objects/arrays.  The page always assigns a new value
+     * (`this.items = ...`), so reference inequality is the change signal. */
+    function ObservedPropertyObjectPU(value, owner, name) {
+        this.value_ = value;
+        this.owner_ = owner;
+        this.name_ = name;
+        initProperty(this);
+    }
+    ObservedPropertyObjectPU.prototype.get = ObservedPropertySimplePU.prototype.get;
+    ObservedPropertyObjectPU.prototype.getUnmonitored = ObservedPropertySimplePU.prototype.getUnmonitored;
+    ObservedPropertyObjectPU.prototype.set = ObservedPropertySimplePU.prototype.set;
+    ObservedPropertyObjectPU.prototype.notifyPropertyHasChangedPU = ObservedPropertySimplePU.prototype.notifyPropertyHasChangedPU;
+    ObservedPropertyObjectPU.prototype.addSubscriber = ObservedPropertySimplePU.prototype.addSubscriber;
+    ObservedPropertyObjectPU.prototype.removeSubscriber = ObservedPropertySimplePU.prototype.removeSubscriber;
+    ObservedPropertyObjectPU.prototype.purgeDependencyOnElmtId = ObservedPropertySimplePU.prototype.purgeDependencyOnElmtId;
+    ObservedPropertyObjectPU.prototype.aboutToBeDeleted = ObservedPropertySimplePU.prototype.aboutToBeDeleted;
+
+    /* @Prop: one-way child copy, reset by the parent's updateStateVars. */
+    function SynchedPropertySimpleOneWayPU(value, owner, name) {
+        this.value_ = value;
+        this.owner_ = owner;
+        this.name_ = name;
+        initProperty(this);
+    }
+    SynchedPropertySimpleOneWayPU.prototype.get = ObservedPropertySimplePU.prototype.get;
+    SynchedPropertySimpleOneWayPU.prototype.getUnmonitored = ObservedPropertySimplePU.prototype.getUnmonitored;
+    SynchedPropertySimpleOneWayPU.prototype.set = ObservedPropertySimplePU.prototype.set;
+    SynchedPropertySimpleOneWayPU.prototype.notifyPropertyHasChangedPU = ObservedPropertySimplePU.prototype.notifyPropertyHasChangedPU;
+    SynchedPropertySimpleOneWayPU.prototype.addSubscriber = ObservedPropertySimplePU.prototype.addSubscriber;
+    SynchedPropertySimpleOneWayPU.prototype.removeSubscriber = ObservedPropertySimplePU.prototype.removeSubscriber;
+    SynchedPropertySimpleOneWayPU.prototype.purgeDependencyOnElmtId = ObservedPropertySimplePU.prototype.purgeDependencyOnElmtId;
+    SynchedPropertySimpleOneWayPU.prototype.aboutToBeDeleted = ObservedPropertySimplePU.prototype.aboutToBeDeleted;
+    SynchedPropertySimpleOneWayPU.prototype.reset = function (value) {
+        if (this.value_ !== value) {
+            this.value_ = value;
+            notifyPropertyChanged(this);
+        }
+    };
+    SynchedPropertySimpleOneWayPU.prototype.syncPeerHasChanged = function () {
+        notifyPropertyChanged(this);
+    };
+
+    /* @Link: two-way bridge to the parent's backing ObservedProperty.  The
+     * child reads through getUnmonitored() so only the child's own elmtIds
+     * are recorded here; the parent's property keeps its own dependents. */
+    function SynchedPropertySimpleTwoWayPU(source, owner, name) {
+        this.source_ = source;
+        this.owner_ = owner;
+        this.name_ = name;
+        initProperty(this);
+        if (source && typeof source.addSubscriber === "function") {
+            source.addSubscriber(this);
+        }
+    }
+    SynchedPropertySimpleTwoWayPU.prototype.get = function () {
+        recordDependency(this);
+        return this.source_ ? this.source_.getUnmonitored() : undefined;
+    };
+    SynchedPropertySimpleTwoWayPU.prototype.getUnmonitored = function () {
+        return this.source_ ? this.source_.getUnmonitored() : undefined;
+    };
+    SynchedPropertySimpleTwoWayPU.prototype.set = function (value) {
+        if (this.source_) {
+            this.source_.set(value);
+        }
+    };
+    SynchedPropertySimpleTwoWayPU.prototype.notifyPropertyHasChangedPU = function () {
+        notifyPropertyChanged(this);
+    };
+    SynchedPropertySimpleTwoWayPU.prototype.syncPeerHasChanged = function () {
+        notifyPropertyChanged(this);
+    };
+    SynchedPropertySimpleTwoWayPU.prototype.addSubscriber = function (subscriber) {
+        addSubscriber(this, subscriber);
+    };
+    SynchedPropertySimpleTwoWayPU.prototype.removeSubscriber = function (subscriber) {
+        removeSubscriber(this, subscriber);
+    };
+    SynchedPropertySimpleTwoWayPU.prototype.purgeDependencyOnElmtId = function (elmtId) {
+        delete this.dependentElmtIds_[elmtId];
+    };
+    SynchedPropertySimpleTwoWayPU.prototype.resetSource = function (source) {
+        if (this.source_ && typeof this.source_.removeSubscriber === "function") {
+            this.source_.removeSubscriber(this);
+        }
+        this.source_ = source;
+        if (source && typeof source.addSubscriber === "function") {
+            source.addSubscriber(this);
+        }
+    };
+    SynchedPropertySimpleTwoWayPU.prototype.aboutToBeDeleted = function () {
+        if (this.source_ && typeof this.source_.removeSubscriber === "function") {
+            this.source_.removeSubscriber(this);
+        }
+        this.source_ = undefined;
+        initProperty(this);
+    };
+
     function ViewPU(parent, localStorage, elmtId) {
         this.parent_ = parent === undefined ? null : parent;
         this.localStorage_ = localStorage;
         this.elmtId_ = elmtId === undefined ? -1 : elmtId;
         this.isInitialRender_ = true;
+        this.paramsGenerator_ = undefined;
+        this.childrenByElmtId_ = {};
+        this.dirt_ = {};
+        this.updating_ = false;
     }
-    ViewPU.prototype.observeComponentCreation2 = function (callback) {
+    ViewPU.compareNumber = function (a, b) { return a - b; };
+    ViewPU.prototype.id__ = function () { return this.elmtId_; };
+    ViewPU.prototype.observeComponentCreation2 = function (callback, classObject) {
         if (typeof callback !== "function") {
             return;
         }
-        /* The real ArkUI frontend calls the update function once with
-         * isInitialRender=true.  D0 hands the component a stable elmtId (the
-         * page does not allocate ids); the P8 record is compiled to ignore the
-         * id and renders once, so allocate the same monotonic ids ArkUI does. */
-        if (isP8) {
-            callback(nextElmtId++, this.isInitialRender_);
-        } else {
-            callback(this.elmtId_, this.isInitialRender_);
+        if (!isP8) {
+            /* D0: the hand-written page hands the component a stable id and
+             * renders once; no update registry, no dependency recording. */
+            var self0 = this;
+            callback(self0.elmtId_, self0.isInitialRender_);
+            return;
+        }
+        var owner = this;
+        var elmtId = nextElmtId++;
+        var popFn = null;
+        if (classObject && typeof classObject.pop === "function") {
+            popFn = function () { classObject.pop(); };
+        }
+        var updateFn = function (updateElmtId, isInitialRender) {
+            renderStack.push(updateElmtId);
+            ViewStackProcessor.StartGetAccessRecordingFor(updateElmtId);
+            try {
+                callback(updateElmtId, isInitialRender);
+                /* On update the compiled code does not pop its component; the
+                 * real framework does it after the update function returns. */
+                if (!isInitialRender && popFn !== null) {
+                    popFn();
+                }
+            } finally {
+                ViewStackProcessor.StopGetAccessRecording();
+                renderStack.pop();
+            }
+        };
+        registry[elmtId] = {
+            owner: owner,
+            type: undefined,
+            node: undefined,
+            updateFn: updateFn,
+            ifBranchId: undefined
+        };
+        updateFn(elmtId, true);
+    };
+    /* Mount a child @Component.  The child's elmtId is the parent's
+     * component elmtId, so updateStateVarsOfChildByElmtId can find it. */
+    ViewPU.create = function (view) {
+        if (!view) {
+            return;
+        }
+        if (view.parent_ && view.elmtId_ !== undefined && view.elmtId_ >= 0) {
+            view.parent_.childrenByElmtId_[view.elmtId_] = view;
+        }
+        if (lifecycleEnabled && typeof view.aboutToAppear === "function") {
+            view.aboutToAppear();
+        }
+        if (typeof view.initialRender === "function") {
+            view.initialRender();
         }
     };
-    /* Static first build only: walk the array once, in order.  Dynamic
-     * add/remove/refresh and key-based diffing are the next batch. */
+    ViewPU.prototype.updateStateVarsOfChildByElmtId = function (elmtId, params) {
+        var child = this.childrenByElmtId_[elmtId];
+        if (!child) {
+            return;
+        }
+        if (typeof child.updateStateVars === "function") {
+            child.updateStateVars(params);
+        }
+        var captured = params;
+        child.paramsGenerator_ = function () { return captured; };
+        if (typeof child.updateDirtyElements === "function") {
+            child.updateDirtyElements();
+        }
+    };
+    ViewPU.prototype.updateDirtyElements = function () {
+        if (this.updating_) {
+            /* A state change during build is the app's bug; the outer loop
+             * (below) still drains what it can without re-entering. */
+            return;
+        }
+        this.updating_ = true;
+        var rounds = 0;
+        try {
+            while (Object.keys(this.dirt_).length > 0) {
+                var pending = this.dirt_;
+                this.dirt_ = {};
+                var ids = Object.keys(pending).map(Number).sort(ViewPU.compareNumber);
+                for (var i = 0; i < ids.length; i++) {
+                    var elmtId = ids[i];
+                    var rec = registry[elmtId];
+                    if (rec === undefined || rec.owner !== this ||
+                            typeof rec.updateFn !== "function") {
+                        continue;
+                    }
+                    rec.updateFn(elmtId, false);
+                }
+                rounds += 1;
+                if (rounds > 64) {
+                    fail("update-loop", "elmtId rounds>64");
+                }
+            }
+        } finally {
+            this.updating_ = false;
+        }
+    };
+    /* ForEach: on initial render it walks the array once; on update (the
+     * ForEach elmtId was marked dirty by the @State array set) it clears the
+     * rows and rebuilds them, so adds and removes are reflected. */
     ViewPU.prototype.forEachUpdateFunction = function (elmtId, array, itemGen) {
         if (!array || typeof itemGen !== "function") {
             return;
         }
+        if (!isP8) {
+            for (var i0 = 0; i0 < array.length; i0++) {
+                itemGen(array[i0], i0);
+            }
+            return;
+        }
+        var forEachElmtId = elmtId;
+        var rec = registry[forEachElmtId];
+        if (rec === undefined || rec.type !== "ForEach") {
+            /* Defensive: the compiled call always passes the ForEach elmtId,
+             * but fall back to the currently rendering id if a tool emits a
+             * different shape. */
+            forEachElmtId = renderingElmtId();
+            rec = registry[forEachElmtId];
+        }
+        if (rec !== undefined && rec.node !== undefined) {
+            clearChildren(rec.node);
+        }
         for (var i = 0; i < array.length; i++) {
-            itemCtx.item = array[i];
-            itemCtx.index = i;
             itemGen(array[i], i);
         }
-        itemCtx.item = undefined;
-        itemCtx.index = 0;
+    };
+    ViewPU.prototype.ifElseBranchUpdateFunction = function (branchId, branchFunc) {
+        var elmtId = renderingElmtId();
+        var rec = registry[elmtId];
+        if (rec !== undefined) {
+            if (rec.ifBranchId === branchId) {
+                return;
+            }
+            if (rec.node !== undefined) {
+                clearChildren(rec.node);
+            }
+            rec.ifBranchId = branchId;
+        }
+        if (typeof branchFunc === "function") {
+            branchFunc();
+        }
+    };
+    ViewPU.prototype.purgeVariableDependenciesOnElmtId = function () {};
+    ViewPU.prototype.purgeDependencyOnElmtId = function () {};
+    ViewPU.prototype.aboutToBeDeletedInternal = function () {
+        for (var key in registry) {
+            if (Object.prototype.hasOwnProperty.call(registry, key) &&
+                    registry[key].owner === this) {
+                delete registry[key];
+            }
+        }
     };
     ViewPU.prototype.aboutToBeDeleted = function () {};
 
-    function ObservedPropertySimplePU(value, owner, name) {
-        this.value_ = value;
-        this.owner_ = owner;
-        this.name_ = name;
-    }
-    ObservedPropertySimplePU.prototype.get = function () { return this.value_; };
-    ObservedPropertySimplePU.prototype.set = function (value) { this.value_ = value; };
-    ObservedPropertySimplePU.prototype.notifyPropertyHasChangedPU = function () {};
-    ObservedPropertySimplePU.prototype.aboutToBeDeleted = function () {};
-
-    function ObservedPropertyObjectPU(value, owner, name) {
-        this.value_ = value;
-        this.owner_ = owner;
-        this.name_ = name;
-    }
-    ObservedPropertyObjectPU.prototype.get = function () { return this.value_; };
-    ObservedPropertyObjectPU.prototype.set = function (value) { this.value_ = value; };
-    ObservedPropertyObjectPU.prototype.notifyPropertyHasChangedPU = function () {};
-    ObservedPropertyObjectPU.prototype.aboutToBeDeleted = function () {};
-
     /* Not reached while building the first frame; installed because the same
-     * record's aboutToBeDeleted loads it.  No observation bookkeeping. */
+     * record's aboutToBeDeleted loads it.  delete() is needed by teardown. */
     var SubscriberManager = {
-        Get: function () { return null; },
+        Get: function () { return SubscriberManager; },
         delete: function () { return false; },
         id__: function () { return -1; },
         add: function () { return undefined; }
     };
     var ViewStackProcessor = {
-        StartGetAccessRecordingFor: function () { return undefined; },
-        StopGetAccessRecording: function () { return undefined; },
-        GetElmtIdToAccountFor: function () { return -1; },
+        StartGetAccessRecordingFor: function (elmtId) {
+            recording.push(elmtId);
+        },
+        StopGetAccessRecording: function () {
+            recording.pop();
+        },
+        GetElmtIdToAccountFor: function () {
+            return recording.length === 0 ? -1 : recording[recording.length - 1];
+        },
         AllocateNewElmetIdForNextComponent: function () { return nextElmtId++; }
     };
     var FontWeight = {
@@ -317,12 +712,33 @@ function hapsimFacadeInstall(mode, options) {
         print("HAPSIM-P8-ENTRY-FRAME frame=" + frames + " n=" + nodes.length);
     }
 
-    function registerNamedRoute(builder, name, options) {
+    function makeTeardown(instance) {
+        return function () {
+            if (instance && typeof instance.aboutToDisappear === "function") {
+                instance.aboutToDisappear();
+            }
+            if (instance && typeof instance.aboutToBeDeleted === "function") {
+                instance.aboutToBeDeleted();
+            }
+        };
+    }
+
+    function registerNamedRoute(builder, name, routeOptions) {
         var instance = builder();
+        if (lifecycleEnabled && instance &&
+                typeof instance.aboutToAppear === "function") {
+            /* Only the fixture/gate driver opts in: the committed complex
+             * Index's aboutToAppear imports hilog and calls setTimeout, which
+             * this host facade cannot provide.  See docs/P8-FACADE-GAP §11. */
+            instance.aboutToAppear();
+        }
         if (instance && typeof instance.initialRender === "function") {
             instance.initialRender();
         }
         flush();
+        if (typeof opts.drive === "function") {
+            opts.drive(instance, flush, makeTeardown(instance));
+        }
     }
 
     if (isP8) {
@@ -334,9 +750,12 @@ function hapsimFacadeInstall(mode, options) {
         globalThis.Image = Image;
         globalThis.List = List;
         globalThis.ForEach = ForEach;
+        globalThis.If = If;
         globalThis.ListItem = ListItem;
         globalThis.ObservedPropertySimplePU = ObservedPropertySimplePU;
         globalThis.ObservedPropertyObjectPU = ObservedPropertyObjectPU;
+        globalThis.SynchedPropertySimpleOneWayPU = SynchedPropertySimpleOneWayPU;
+        globalThis.SynchedPropertySimpleTwoWayPU = SynchedPropertySimpleTwoWayPU;
         globalThis.SubscriberManager = SubscriberManager;
         globalThis.ViewStackProcessor = ViewStackProcessor;
         globalThis.FontWeight = FontWeight;
@@ -350,10 +769,13 @@ function hapsimFacadeInstall(mode, options) {
          * example SubscriberManager, loaded only by aboutToBeDeleted) must
          * still make the facade fail here, otherwise FACADE-OK would claim a
          * global that is not there.  HAPSIM-P8-FACADE-OK reuses this same
-         * list; there is no second hand-written roster to drift. */
+         * list; there is no second hand-written roster to drift.  P8-D added
+         * If and the two SynchedProperty*PU classes the fixture's compiled
+         * if/else and @Prop/@Link require. */
         var REQUIRED = ["ViewPU", "Column", "Text", "Row", "Button", "Image",
-            "List", "ForEach", "ListItem", "ObservedPropertySimplePU",
-            "ObservedPropertyObjectPU", "SubscriberManager",
+            "List", "ForEach", "If", "ListItem", "ObservedPropertySimplePU",
+            "ObservedPropertyObjectPU", "SynchedPropertySimpleOneWayPU",
+            "SynchedPropertySimpleTwoWayPU", "SubscriberManager",
             "ViewStackProcessor", "FontWeight", "HorizontalAlign", "ImageFit",
             "registerNamedRoute"];
         for (var ri = 0; ri < REQUIRED.length; ri++) {

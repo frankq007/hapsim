@@ -553,7 +553,13 @@ Index record。实测结论：
 `FACADE ok=0`，entry 红。两种都恢复后 strict 绿。缺失/失败名来自运行时与
 facade 的真实检查，不是门禁猜的。
 
-### 9.3 实现集合（shared `arkts/facade/facade.js` 的 P8 模式，17 个全局）
+### 9.3 实现集合（P8-B 首批：shared `arkts/facade/facade.js` 的 P8 模式，当时 17 个全局）
+
+> **P8-D 更新**：P8 模式现在是 **20 个全局**——在下面 17 个之上增加 `If`、
+> `SynchedPropertySimpleOneWayPU`、`SynchedPropertySimpleTwoWayPU`；`ViewPU`
+> 也从“只建一次树”升级为 elmtId 依赖记录 + partial update，`ForEach` 可变、
+> `If` 可切换、生命周期可调用。语义与门禁以 [§11](#11-p8-d自己的-viewpu-语义partial-update结构控制生命周期)
+> 为准；本节保留 P8-B 首帧的当时范围作为历史。
 
 > **P8-C 更新**：以下语义现已移入唯一实现 `arkts/facade/facade.js`；
 > `arkts/p8/preload.js` 只是选择 P8 模式的薄壳，`tools/p8/entry_host.*`
@@ -583,20 +589,27 @@ facade 是**普通 script**（`es2abc` 不加 `--module`），由 engine 在
 
 渲染面故意保守：modifier（`id/width/height/fontSize/fontColor/fontWeight/
 backgroundColor/onClick/padding/objectFit/alignItems`）只**记录**到当前节点，
-不测量、不布局、不派发事件。`onClick` 不执行，`aboutToAppear` 不调用。
+不测量、不布局。`onClick` 仍不派发（P8-D 用页面编译出的 setter 驱动状态，
+不点按钮）。`aboutToAppear` 默认 preload 不调用；P8-D 的 fixture 驱动以
+`lifecycle: true` 显式开启，见 §11。
 
 complex Index 的 15 个缺失名中，本批覆盖 14 个；`setTimeout` 仍未实现，
 且**首帧路径没有执行它**（它只出现在 `aboutToAppear` 的定时器设置里）。
 
-### 9.4 仍未实现（明确清单）
+### 9.4 当时仍未实现（P8-B 清单；P8-D 已补齐的部分见 §11）
+
+P8-D 已把下面第 2 条（动态 ForEach 增删）、`aboutToAppear`（fixture 路径）
+以及状态重渲染补上；其余仍是当前限制：
 
 - Detail、Settings 两个页面（Settings 还缺 `Toggle`/`ToggleType`）；
-- 动态 ForEach：无 diff/键比较/增删刷新；只按初始数组顺序构建一次；
+- ~~动态 ForEach：只按初始数组顺序构建一次~~ → P8-D 清空并重建 rows（§11）；
 - List 虚拟化与滚动、手势；
 - 布局/测量、字体/颜色实际渲染、资源（`$r`）、`router`/`hilog`；
-- `onClick` 等事件派发；
-- `aboutToAppear`：**没有执行**；`setTimeout`：**没有执行**；
-- `SubscriberManager` 的订阅登记与状态重渲染。
+- `onClick` 等**事件派发**（P8-D 用编译 setter 驱动，不派发点击）；
+- `setTimeout`/事件循环：**没有执行**；complex `aboutToAppear` 因此不调
+  （fixture 的无依赖 `aboutToAppear`/`aboutToDisappear` 会执行）；
+- `SubscriberManager` 的订阅登记仍是最小静态对象（partial update 由
+  ObservedProperty/SynchedProperty 的依赖表完成，不靠它）。
 
 ### 9.5 entry 门禁与 P8-A 加载点门禁的区别
 
@@ -680,7 +693,9 @@ P8-B 用测试专用 C host（`tools/p8/entry_host.c`）证明了 Index record �
   `hapsimFacadeInstall(mode, options)`。
   - `mode="d0"`：安装 `ViewPU`/`Column`/`Text` 并返回共享 tree core；
     `bootstrap.js` 保留 D0 专属的 frame sink、layout/draw 与失败措辞。
-  - `mode="p8"`：安装 17 个全局、跑 `REQUIRED` 自检并打印
+  - `mode="p8"`：安装 20 个全局（原 17 + P8-D 的 `If`/
+    `SynchedPropertySimpleOneWayPU`/`SynchedPropertySimpleTwoWayPU`）、跑
+    `REQUIRED` 自检并打印
     `HAPSIM-P8-FACADE-OK`，以及 `HAPSIM-VIEW-TREE`/`HAPSIM-P8-ENTRY-FRAME`。
   - 两个 build script（`arkts/bootstrap/build.sh`、`arkts/page/build.sh`）
     把 shared 源码拼到 `bootstrap.js` 前；`arkts/p8/build.sh` 拼到薄壳
@@ -701,7 +716,7 @@ P8-B 用测试专用 C host（`tools/p8/entry_host.c`）证明了 Index record �
 
 | 行为 | D0 | P8 |
 |---|---|---|
-| 安装全局 | 3 | 17 + REQUIRED 自检 |
+| 安装全局 | 3 | 20 + REQUIRED 自检（P8-C 时 17；complex 首帧只用到 17 个） |
 | `observeComponentCreation2` 的 id | `this.elmtId_` | 递增 `nextElmtId++` |
 | `Text.create` 文本 | 总是 `String(value)` | 仅 string/number |
 | 树文本 | `sanitizeToken`（空格→下划线风格） | `quote()`（保留空格，只中和 CR/LF/TAB/引号） |
@@ -730,8 +745,10 @@ name=… message="…"`，门禁从 `message` 的 `X is not defined` 读出缺�
 - D0 专属的 frame sink、`utf8Hex`、`layoutNode`、`buildDrawList` 仍在
   `bootstrap.js`：它们只服务 `--frame-out`/D1，与 entry 无关；P8 模式
   不安装、不引用。
-- 仍未实现（范围只有 Index 首帧）：Detail/Settings、动态 ForEach、List
-  虚拟化/滚动、`setTimeout`/`aboutToAppear`、事件派发、真实布局与渲染。
+- 仍未实现：Detail/Settings、List 虚拟化/滚动、`setTimeout`、事件派发、
+  真实布局与渲染。动态 ForEach、if/else、`@Prop`/`@Link` 与生命周期已由
+  P8-D 补齐（见 §11；complex 的 `aboutToAppear` 仍是 GAP，因为其真实实现
+  依赖 hilog/setTimeout）。
 - 仍未类型化：`HAPSIM-ENTRY-EXCEPTION` 只区分“缺模块/Cannot find module”
   与“其它模块异常”；其它异常不细分 JS 错误类型（仍带 message 供阅读）。
 
@@ -748,4 +765,122 @@ tests/integration/p5d0.sh
 tests/integration/p5d1.sh
 cargo test --workspace
 python3 tools/docs-token-check.py
+```
+
+## 11. P8-D：自己的 ViewPU 语义（partial update、结构控制、生命周期）
+
+P8-C 只让真实 record 跑到 **Index 首帧**：`initialRender()` 里的
+`observeComponentCreation2` 建出一次树就结束，状态改写后的局部刷新、if/else、
+ForEach 增删、`@Prop`/`@Link` 与生命周期都没有被执行门禁覆盖。P8-D 在
+**同一份** `arkts/facade/facade.js` 里补齐这些语义，并把门禁落到产品 CLI 的
+`--entry-ohm`/`--entry-preload-abc` 路径上；没有第二份 facade，没有测试专用
+host，默认关闭的入口开关不变。
+
+### 11.1 语义与实现
+
+- **ViewPU 基础**：构造函数建 `childrenByElmtId_`、`dirt_`、`updating_`；
+  `initialRender()` 就是编译产物里的 build；门禁驱动的
+  `registerNamedRoute(...).pop()` 只做 `aboutToAppear`（可选）→
+  `initialRender()` → `flush()` → `options.drive(instance, flush, teardown)`。
+- **observeComponentCreation2 的创建/更新两条路**：首次调用分配稳定
+  `elmtId`，建 node 并注册 `{owner, updateFn, node, ifBranchId}`；更新调用
+  复用同一个 node / elmtId，类型不一致报 `update-type`。每个 updateFn 自己
+  `StartGetAccessRecordingFor`/`StopGetAccessRecording`，所以依赖记录到的是
+  **组件自己的 elmtId**。
+- **参数约定**（与真实 panda 编译产物一致）：隐藏的 `this`/`newTarget`/
+  `acc` 占 a0–a2，声明参数从 a3 开始；因此 `(elmtId, isInitialRender)` 落在
+  a3/a4，ForEach 的第二个参数就是 row 的 elmtId。这是用编译后的真实 record
+  实测出来的，不是猜的。
+- **状态**：
+  - `@State` → `ObservedPropertySimplePU` / `ObservedPropertyObjectPU`；
+  - `@Prop` → `SynchedPropertySimpleOneWayPU`（带 `.reset`）；
+  - `@Link` → `SynchedPropertySimpleTwoWayPU`（`get()` 记自己的依赖，
+    `set()` 写回 source，`syncPeerHasChanged`/`resetSource` 双向同步）。
+  - `set()` 只在值变化时 `markDependentsDirty`：把读过该 property 的
+    **每个** elmtId 标进 owner 的 `dirt_`，然后
+    `owner.updateDirtyElements()`（只跑脏的 updateFn；每轮 `dirt_` 快照，
+    上限 64 轮，超限 `update-loop`）。因此一次 `set()` = 一次局部重渲染，
+    兄弟节点不受影响。
+- **结构控制**：
+  - `If` + `ifElseBranchUpdateFunction(branchId, build)`：branch 未变直接
+    返回；变了先清空分支子树（并 purge 其 elmtId），设置 branchId 再重建。
+  - `ForEach`：`forEachUpdateFunction` 先清掉旧 row 子树再逐项跑 itemGen，
+    数组增/删都会重建行，且被删除行的 elmtId 被释放。
+- **生命周期**：`ViewPU.create` 在 `lifecycleEnabled` 时对 child 调
+  `aboutToAppear`；teardown 先 `aboutToDisappear` 再
+  `aboutToBeDeletedInternal`（`purgeDependencyOnElmtId`/`aboutToBeDeleted`，
+  `SubscriberManager.Get()` 永远返回可用对象，teardown 的 `delete` 不会因
+  空指针失败）。
+
+### 11.2 fixture：真实 ArkTS app，不是手写假产物
+
+`tools/apps/viewpu/` 是 P8-D 的 fixture，与 `tools/apps/complex` 同一套
+SDK/ets-loader/es2abc 工具链编译，提交的是**构建出来的 unsigned HAP**
+（`dist/entry-default-unsigned.hap`，33146 B，
+sha256 `d4c0ba65277fbb3368dfa8a4e4947fc0289a762382900cd6f678b5e2f7f9eae6`
++ `.sha256` 边车 + `build.log`）。`build.sh` 用 `hvigorw assembleHap` 重建，
+来源只有本目录的 `AppScope/`、`entry/`；README 记录命令、默认工具路径与
+provenance。门禁**只跑已提交的 HAP**，从不在测试时现编或塞假页面。
+
+fixture 覆盖 complex 没有的形状：`@State show`（if/else）、`@State label`
+（`@Prop` 到 child）、`@State value`（`@Link` 到 child）、`@State rows`
+（ForEach `concat`/`slice`）、`aboutToAppear` 写 `phase`、
+`aboutToDisappear` 写 `disappeared`。页面不 import 任何设备模块。
+
+### 11.3 门禁、token 与棘轮
+
+`tests/integration/p8-facade-viewpu.sh`（120 s 超时，rc 124 显式红）驱动
+`tools/p8/p8_viewpu.py`。后者先校验两份 HAP 的 `.sha256`，构建产品 CLI/
+engine 一次，再用 shared facade 拼两个 **driver 薄壳**
+（`arkts/p8/driver-complex.js`、`arkts/p8/driver-viewpu.js`，只加
+`options.drive`），分别跑 complex 与 fixture，逐帧比对 UITree 快照并打印：
+
+```text
+HAPSIM-P8-VIEWPU-FIRST n=22
+HAPSIM-P8-VIEWPU-STATE n=22 text="P6-COUNT: 1"
+HAPSIM-P8-VIEWPU-LIST-ADD n=24
+HAPSIM-P8-VIEWPU-LIST-REMOVE n=20
+HAPSIM-P8-VIEWPU-IF-ELSE n=17 text="BRANCH other"
+HAPSIM-P8-VIEWPU-PROP-LINK n=17 text="PROP beta|CHILD beta|LINK 5"
+HAPSIM-P8-VIEWPU-LIFECYCLE aboutToAppear=appeared aboutToDisappear=1
+HAPSIM-P8-VIEWPU-OK frames=10
+```
+
+complex 4 帧（首帧 → `count=1` → `items+foxtrot` → `slice(0,4)`），fixture
+6 帧（首帧 → `show=false` → `value=5` → `label='beta'` → `rows+four` →
+`slice(0,2)`）。驱动用的是**编译出来的 setter**（`instance.count = 1`、
+`instance.items = instance.items.concat([...])`），不是直接改内部字段，
+所以走的就是 `@State` 生成的 `ObservedProperty*.set()` 路径。
+
+- `--baseline tools/p8/viewpu-expected.tsv`：逐 key 比对每帧 `n` 与
+  `text=` 字段的 sha256、ohm、record、lifecycle；重复 key 直接拒绝
+  （`BASELINE-MISMATCH expected=duplicate-key`）。
+- 突变：把 `markDependentsDirty` 里唯一的 `owner.dirt_[id] = true;` 注释掉，
+  必须红（`STRICT-RED`/`ASSERT-FAIL reason=state-count-text`，且无 `OK`）；
+  用 `/tmp` 备份 + `cp` 还原后必须重新绿。基线负例在 /tmp 副本里追加重复
+  `fixture_frame1_n`，要求 exit 1。
+
+### 11.4 GAP：真实 record 优先，driver 不假装
+
+- **complex Index 的 `aboutToAppear` 不能调**：其真实实现 `import hilog`
+  并调用 `setTimeout`，而宿主 facade 既没有 hilog，也没有事件循环/
+  `setTimeout`。P8-D **不**给 complex 注入假 hilog 或假定时器，也不改
+  已提交 HAP；`driver-complex.js` 因此只做状态/列表驱动，不调
+  `aboutToAppear`。生命周期语义改由 fixture 覆盖（fixture 无设备依赖，
+  `aboutToAppear`/`aboutToDisappear` 是被真实调用的）。这是**已知 GAP**，
+  记录在此而不是用假实现掩盖。
+- **结构语义以真实编译产物为准**：`If`/`ForEach`/`@Prop`/`@Link` 的行为按
+  complex 与 fixture 的实际 record 对齐；若以后发现的真实 record 行为与
+  当前实现不同，以真实 record 为准改 facade，并把差异补进本节。
+- 仍不在范围：Detail/Settings 页、List 虚拟化/滚动、事件派发、真实布局与
+  渲染、`setTimeout`/定时器语义。
+
+### 11.5 复现命令（P8-D）
+
+```bash
+tests/integration/p8-facade-viewpu.sh
+tests/integration/p8-facade-viewpu.sh --baseline tools/p8/viewpu-expected.tsv
+tests/integration/p8-facade-viewpu-mutation.sh
+tests/integration/p8-facade-viewpu-baseline-negative.sh
+# 上述 P8-C 命令仍须全绿；新门禁与突变也进了 run-all
 ```
