@@ -27,6 +27,7 @@ P6-J 文档批新增 [P6-SUMMARY.md](P6-SUMMARY.md)，并按 P6 的实际交付�
 | [P7-A-O5-DESIGN.md](P7-A-O5-DESIGN.md) | P7-A（O5 第一段）：真 ACE 录制 + 主机确定性回放——录制内容、回放语义、确定性定义、CLI/事件/退出码、证据目录、安全与信任模型、provenance、门禁与竖切结果 | **竖切已实现**（`hapsim record --via-emulator`/`replay`，`p7a-replay.sh` 已进 `run-all.sh`）；record 本身需真模拟器、无自动门禁 | 2026-12-24 P7-A 复核收口 |
 | [P7-SUMMARY.md](P7-SUMMARY.md) | P7-A/P7-B 事实汇总：两条链路、能力表、确定性口径、无人值守、已知边界、保真度、计数与门禁、证据索引 | 当前有效（baseline `0dd961d`；item 182 补第二个多步 app 证据）；计数以 README 为单一来源（335 = 310 + 25） | 2026-12-25 本批新建 |
 | [P7-O5-GAPS.md](P7-O5-GAPS.md) | 对照 [P7-A-O5-DESIGN.md](P7-A-O5-DESIGN.md) 的验收条款逐条分类：状态、证据、差距、建议与代价；含候选缺口核实与下一批优先级 | 当前有效（baseline `0dd961d`）；item 182 后“app 覆盖”已满足；不改契约/计数 | 2026-12-25 本批新建 |
+| [P8-FACADE-GAP.md](P8-FACADE-GAP.md) | P8-A：真实 HAP per-record 的 ArkUI 全局使用面、与 facade 的差集、宿主引擎真执行门禁（strict/baseline、逐 app sentinel、present 归属断言、断言突变）；只清单+门禁，无新语义 | 当前有效（baseline `1af0a41`）；3 app / 9 entries / 437 点 / app 并集 27 / merged 71 / present 5 / 缺失 22 / per-record 基线 59；strict 红、baseline 绿 | 2026-12-26 本批复核修订 |
 
 ## 维护工具
 

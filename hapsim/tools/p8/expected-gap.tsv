@@ -1,0 +1,76 @@
+# P8-A expected facade gap baseline ("green ratchet" for run-all).
+#
+# Generated: 2026-12-26 from the committed HAPs, by actually running the
+# per-record global-load probe in the host engine:
+#   python3 tools/p8/p8_surface.py gate --baseline tools/p8/expected-gap.tsv
+# (strict mode prints the same rows as HAPSIM-P8-GLOBAL-MISSING events.)
+#
+# Baseline HAP sha256 (verified against each .hap.sha256 by the gate):
+#   tools/apps/complex/dist/entry-default-signed.hap      70e2f28cc4f121bc97846856cc9da4e46cb54dede1bbcf91a5e7eb253de5e937
+#   tools/apps/components/dist/entry-default-signed.hap   424eaf47a6c3d134190507e1554b7ed90b45454f39098448aa0d286ea521d714
+#   tools/apps/multi-module/dist/entry-default-signed.hap 8289a3747b3bde26fd178b198b801f894df76378ab7397bf632f5671884d3581
+#
+# Columns: app<TAB>record<TAB>global<TAB>calls
+# 59 rows / 22 unique names.  The sentinel name is excluded: it is checked
+# separately and must always be missing.  P8-B deletes the rows it implements
+# (and keeps the count in docs/P8-FACADE-GAP.md / README.md in step); the
+# baseline becomes empty when the facade is complete.
+complex	entry.src.main.ets.pages.Index	ObservedPropertySimplePU	2
+complex	entry.src.main.ets.pages.Index	ObservedPropertyObjectPU	1
+complex	entry.src.main.ets.pages.Index	setTimeout	1
+complex	entry.src.main.ets.pages.Index	SubscriberManager	1
+complex	entry.src.main.ets.pages.Index	Row	3
+complex	entry.src.main.ets.pages.Index	Image	6
+complex	entry.src.main.ets.pages.Index	Button	24
+complex	entry.src.main.ets.pages.Index	List	6
+complex	entry.src.main.ets.pages.Index	ForEach	3
+complex	entry.src.main.ets.pages.Index	HorizontalAlign	1
+complex	entry.src.main.ets.pages.Index	FontWeight	1
+complex	entry.src.main.ets.pages.Index	ImageFit	1
+complex	entry.src.main.ets.pages.Index	ListItem	6
+complex	entry.src.main.ets.pages.Index	ViewStackProcessor	2
+complex	entry.src.main.ets.pages.Index	registerNamedRoute	1
+complex	entry.src.main.ets.pages.Detail	ObservedPropertySimplePU	1
+complex	entry.src.main.ets.pages.Detail	SubscriberManager	1
+complex	entry.src.main.ets.pages.Detail	Button	8
+complex	entry.src.main.ets.pages.Detail	HorizontalAlign	1
+complex	entry.src.main.ets.pages.Detail	FontWeight	1
+complex	entry.src.main.ets.pages.Detail	registerNamedRoute	1
+complex	entry.src.main.ets.pages.Settings	ObservedPropertySimplePU	1
+complex	entry.src.main.ets.pages.Settings	ObservedPropertyObjectPU	1
+complex	entry.src.main.ets.pages.Settings	SubscriberManager	1
+complex	entry.src.main.ets.pages.Settings	Row	3
+complex	entry.src.main.ets.pages.Settings	Toggle	5
+complex	entry.src.main.ets.pages.Settings	List	6
+complex	entry.src.main.ets.pages.Settings	ForEach	3
+complex	entry.src.main.ets.pages.Settings	ListItem	12
+complex	entry.src.main.ets.pages.Settings	Button	8
+complex	entry.src.main.ets.pages.Settings	HorizontalAlign	1
+complex	entry.src.main.ets.pages.Settings	FontWeight	2
+complex	entry.src.main.ets.pages.Settings	ToggleType	1
+complex	entry.src.main.ets.pages.Settings	ViewStackProcessor	4
+complex	entry.src.main.ets.pages.Settings	registerNamedRoute	1
+components	entry.src.main.ets.pages.Index	ObservedPropertyObjectPU	1
+components	entry.src.main.ets.pages.Index	SubscriberManager	1
+components	entry.src.main.ets.pages.Index	Image	6
+components	entry.src.main.ets.pages.Index	Button	8
+components	entry.src.main.ets.pages.Index	Grid	9
+components	entry.src.main.ets.pages.Index	ForEach	3
+components	entry.src.main.ets.pages.Index	HorizontalAlign	1
+components	entry.src.main.ets.pages.Index	FontWeight	1
+components	entry.src.main.ets.pages.Index	ImageFit	1
+components	entry.src.main.ets.pages.Index	GridItem	3
+components	entry.src.main.ets.pages.Index	TextAlign	1
+components	entry.src.main.ets.pages.Index	registerNamedRoute	1
+components	entry.src.main.ets.pages.Detail	SubscriberManager	1
+components	entry.src.main.ets.pages.Detail	Swiper	10
+components	entry.src.main.ets.pages.Detail	Button	8
+components	entry.src.main.ets.pages.Detail	HorizontalAlign	1
+components	entry.src.main.ets.pages.Detail	FontWeight	1
+components	entry.src.main.ets.pages.Detail	FlexAlign	2
+components	entry.src.main.ets.pages.Detail	registerNamedRoute	1
+multi-module	entry.src.main.ets.pages.Index	ObservedPropertySimplePU	1
+multi-module	entry.src.main.ets.pages.Index	SubscriberManager	1
+multi-module	entry.src.main.ets.pages.Index	FlexAlign	1
+multi-module	entry.src.main.ets.pages.Index	FontWeight	1
+multi-module	entry.src.main.ets.pages.Index	registerNamedRoute	1

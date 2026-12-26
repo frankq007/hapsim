@@ -1,0 +1,14 @@
+# P8-A: globals the image ArkTS runtime provides, not the hapsim facade.
+#
+# The gate allows a PRESENT event either when the name is in implemented.txt
+# (and therefore has a shape assertion) or when it is listed here as runtime
+# provided.  Any other present name is HAPSIM-P8-UNASSERTED-PRESENT and red:
+# that blocks an empty-object/Proxy fallback or "install the name first,
+# implement the semantics later".
+#
+# Measured on the local image runtime by the P8-A probe: JSON and Reflect
+# load successfully with no facade installed.  ES builtins that do not appear
+# in these records (Math/Boolean/Number/String/Map/Promise/console) belong to
+# the same runtime-provided class and are not facade responsibility.
+JSON
+Reflect

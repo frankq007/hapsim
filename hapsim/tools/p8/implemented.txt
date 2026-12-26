@@ -1,0 +1,8 @@
+# P8-A: ArkUI globals the facade already installs (one name per line).
+#
+# The gate requires at least one shape assertion per name in
+# facade-assertions.tsv and every assertion to pass.  Remove a name here only
+# when bootstrap.js stops installing it; add it when P8-B implements it.
+ViewPU
+Column
+Text

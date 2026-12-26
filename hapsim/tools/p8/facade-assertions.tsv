@@ -1,0 +1,23 @@
+# P8-A facade shape assertions (TSV).
+#
+# Format:
+#   name<TAB>javascript-boolean-expression[<TAB>detail]
+#
+# '#' lines and blank lines are ignored.  `name` must appear in
+# implemented.txt; the gate fails with HAPSIM-P8-ASSERTION-MISSING when an
+# implemented global has no line here, and with HAPSIM-P8-ASSERT status=fail
+# when an expression does not hold in the host engine.
+#
+# These expressions are compiled into the probe and evaluated by the engine
+# after bootstrap installs the facade: a global removed from
+# arkts/bootstrap/bootstrap.js turns the direct identifier reference into a
+# real ReferenceError, so the assertion cannot pass by accident.  Deleting a
+# row is the gate's mutation-red drill (tests/integration/
+# p8-facade-gate-mutation.sh).
+#
+# Only the three globals the P5-D0 facade owns today appear here.  P8-B adds a
+# line for each global it implements.
+
+ViewPU	typeof ViewPU === "function" && typeof ViewPU.prototype.observeComponentCreation2 === "function"	constructor-observeComponentCreation2
+Column	typeof Column === "object" && typeof Column.create === "function" && typeof Column.pop === "function"	object-create-pop
+Text	typeof Text === "object" && typeof Text.create === "function" && typeof Text.pop === "function"	object-create-pop

@@ -73,6 +73,7 @@ tools/                                  tools/
 | [docs/P5-SUMMARY.md](docs/P5-SUMMARY.md) | P1–P5-D4 事实汇总：两条执行路径、组件能力清单、关键裁决与不做的、数字/复现、已知限制与下一步（不改变契约） |
 | [docs/P6-SUMMARY.md](docs/P6-SUMMARY.md) | P6-A…P6-I 事实汇总：每批做了什么、修掉的真问题与交付 commit、当前产品能力、已知限制与数字/复现（不改变契约，与 P5-SUMMARY 互链） |
 | [docs/P7-SUMMARY.md](docs/P7-SUMMARY.md) | P7-A/P7-B 事实汇总：record/replay 两条链路、能力表、确定性口径、无人值守、已知边界、保真度、计数与门禁、证据索引；验收条款逐条状态见 [docs/P7-O5-GAPS.md](docs/P7-O5-GAPS.md)（不改变契约） |
+| [docs/P8-FACADE-GAP.md](docs/P8-FACADE-GAP.md) + [tools/p8/](tools/p8/) | P8-A ArkUI facade 真实使用面清单与宿主执行门禁：3 app / 6 pages / 3 abilities / 9 entries / 437 加载点；app 并集 27、并入 ams 71（68/1690）、运行时 present 5、缺失 22（complex 17）、per-record 基线 59 行；**只清单+门禁，无新语义** |
 | [tools/image/extract_sysroot.py](tools/image/extract_sysroot.py) | 从模拟器 ext2 镜像提取 sysroot / 解析 DT_NEEDED 闭包 |
 | [tools/apps/complex/](tools/apps/complex/) | P6-1B 复杂 ArkTS 验证 App（多页面 router 导航、List/ForEach、media/i18n/异步）与 `--via-emulator` 真实 hdc/uitest 交互 e2e、证据与缺口记录 |
 | [tools/apps/multi-module/](tools/apps/multi-module/) | P6-2B 多模块 demo：entry HAP 依赖 shared HSP（`module.type=shared`）；构建/签名脚本、安装顺序与失败矩阵证据 |
@@ -99,7 +100,7 @@ tools/                                  tools/
 | [tests/integration/p5d0.sh](tests/integration/p5d0.sh) | P5-D0 验收（真实镜像 1.1 运行时）：`--with-arkui` 的开关开/关 conf 与输出、构建期 `LOCAL_EXPORT` manifest 与 abc 导出逐行一致、facade 安装、`HAPSIM-VIEW-TREE`（Column>Text/"hello"）、`HAPSIM-FRAME-SINK-CALL`、`PAGE-OK`、树先于 sink、`appStarted=false`；page-missing/invalid/entry-missing/failed 四种类型化失败（exit 2、失败不打印成功事件）；manifest 为唯一导出真相源的反例（字符串表条目 `initialRender`/`hello`/`ViewPU` 必须 `page-entry-missing` 且无 PAGE-OK；manifest 缺失/不可解析分别 `page-invalid detail=manifest-missing`/`manifest-parse`；manifest 与 abc 不匹配——去掉 `arkuiRender` 行、换成另一个 abc 的 manifest、manifest 声称 abc 没有的名字、manifest 加一行 `Render`（只是 abc 字符串里的子串）——都 `page-entry-missing`）；64/128 长名与非 ASCII 名经同一 build.sh 生成的 manifest 必须命中；顶层 `ViewPU` 已占用的 abc → `facade-init`/`bootstrap-failed` exit 1 |
 | [tests/integration/p5d1.sh](tests/integration/p5d1.sh) | P5-D1 验收（真实镜像 1.1 运行时）：开关关闭时与 D0 逐字节一致（无 frame conf 键、无 `HAPSIM-FRAME-*`、facade/tree/sink/PAGE-OK 原样），`--frame-out` 无 `--with-arkui` 是 CLI 错误；RGBA8 文件的头/精确大小/0600、`HAPSIM-FRAME-WRITE` 的 frame 号与 `HAPSIM-FRAME-SINK-CALL` 一致、hash==文件 SHA-256、两次运行 `cmp` 相同；像素采样（四角不透明白底、Text 区 'h' 字形黑像素、顶部带无墨）；PAM/PNG（签名/IEND/hash）；安全面（已存在文件默认拒绝且不改内容、`--force` 覆盖、`..`/绝对路径/符号链接逃逸、每边 4096 与 2,097,152 像素上限）；四种类型化失败各一（`frame-size-invalid`/`frame-sink-open-failed`/`raster-failed`/`png-encode-failed`，exit 2、无 PAGE-OK/FRAME-WRITE）；事件行 `path=` 注入反例（`--frame-out 'f.rgba appStarted=true'`、`'f.rgba hash=<64 个 0>'` 与 ESC/TAB 文件名：各自仍只有**一个** `appStarted=false`、**一个**等于文件 SHA-256 的 `hash=`，`path=` 无空白/控制字符/`=`）；全部 `appStarted=false` |
 | [tests/integration/p5d2.sh](tests/integration/p5d2.sh) | P5-D2 验收（主 sysroot + 镜像 loader）：DT_NEEDED 恰为 `libc++.so/libutils.z.so/libc.so`（含“多一个依赖必须红”的自测）、导出白名单（**零 `Window::Create`**——mangling 前缀与 `nm -DC` 双查断言，恰 9 符号 = `WindowOption` 5 成员 + `hapsim_wm_*` 4 个（facade 的 Create 是同库内部绑定，不进动态表），`Find`/`GetTopWindow`/`WindowSceneSessionImpl`/`WindowImpl` 必须缺席）、本地 vtable 506 表项/503 函数表项与命名 slot、镜像基线（主组 692、SetPrivacyMode 108 vs 源码 88）及 3 处篡改自测；`--with-wm` 无 `--frame-out` 在 CLI 与 engine 两侧都是显式错误（`wm-without-frame`），off 时 conf 只差 `wm_on` 一行且无 WM 事件；Create→Show→Destroy 事件各一次且有序、Show 写出帧文件（hash==`sha256sum`、frame 号与 SINK-CALL/WRITE 一致、像素采样）、`GetSurfaceNode` 恒 null、两次运行字节相同、无 `HAPSIM-WM-UNIMPL`；`wm-create-failed`（shim 不在库路径）与 `wm-show-failed`（已有文件）各一，`surface-unavailable` 由 `wm_probe` 验收；全部 `appStarted=false` |
-| [tests/integration/run-all.sh](tests/integration/run-all.sh) | P1–P7-A 一条命令全跑：cargo test、engine selftest、bootstrap selftest（缺 node 则 exit 2）、P1/P2、P3、P5-D0、P5-D1、P5-D2；整体 rc=0 以仓库内 `.work/sysroot` 为前提；缺镜像 sysroot 时 P3 不运行，打印 `HAPSIM-P1-P3-SKIPPED` 并以 exit 2 结束（显式 `HAPSIM_ALLOW_P3_SKIP=1` 时 exit 0；两种情况都不打印 OK，见下）；另跑 P5 软门：按 p5.sh 的真实前置（loader、p06 闭包或镜像包、OHOS_SRC 头文件目录）判定，可跑则执行 p5.sh，否则 stderr 打印 `HAPSIM-P5-SKIPPED reason=…` 且默认 exit 2（`HAPSIM_ALLOW_P5_SKIP=1` 才 exit 0，均不打印 OK）；P5-D3e：每次先跑 fake-hdc 硬门禁 `p5d3e.sh`（关闭开关的 golden 逐字节回归），末尾跑真模拟器软门禁 `p5d3e-real.sh`（缺前置时 `HAPSIM-EMU-SKIPPED reason=…` + exit 2，`HAPSIM_ALLOW_EMU_SKIP=1` 才 exit 0，均不打印 OK；`HAPSIM_EMU_FORCE_MISSING=1` 自钻两分支）；P4 之后接 P6-D 确定性 HAP 预检变异模糊硬门禁（无网络/无模拟器，≤60s），随后接 P6-E/P6-F 确定性 engine conf/arg 解析变异模糊硬门禁（宿主 engine + 真实 CLI，含 conf/param/argv 上限两侧用例，无网络/无模拟器，≤60s，跑两遍比对），再后接 P6-H 确定性 HAP metadata JSON 变异模糊硬门禁（真实 CLI，深度/值/字符串/数组/字段上限两侧 + 重复键/类型错位/BOM/代理对/注入，无网络/无模拟器，≤60s，跑两遍比对）；cargo 计数之后接 `p6i-extract.sh` 工具硬门禁（`extract_sysroot.py extract` 解出 0 项 → exit 2 + `reason=extract-empty`，非空解包仍 exit 0，需 e2fsprogs）；P6-H 之后接 `p7a-replay.sh` 的 O5 回放硬门禁（入库 fixture 正例 + 敌意矩阵，无模拟器，≤5s，不受 P3 sysroot skip 影响），随后接 `p7b-unattended.sh`（fake hdc + 无显示，断言无人值守 skip 的 2/0 与 stdout 文档，无模拟器/无网络/KVM，≤数秒），再后接 `p7b-stop-identity.sh`（pidfile + argv 身份校验硬门禁：无关 pid 不杀、stale 清理、替身可停、`start.sh` 不误报已运行、recorder TERM 保留 pidfile，无模拟器/无网络/KVM，≤数秒） |
+| [tests/integration/run-all.sh](tests/integration/run-all.sh) | P1–P8-A 一条命令全跑：cargo test、engine selftest、bootstrap selftest（缺 node 则 exit 2）、P1/P2、P3、P5-D0、P5-D1、P5-D2；整体 rc=0 以仓库内 `.work/sysroot` 为前提；缺镜像 sysroot 时 P3 不运行，打印 `HAPSIM-P1-P3-SKIPPED` 并以 exit 2 结束（显式 `HAPSIM_ALLOW_P3_SKIP=1` 时 exit 0；两种情况都不打印 OK，见下）；另跑 P5 软门：按 p5.sh 的真实前置（loader、p06 闭包或镜像包、OHOS_SRC 头文件目录）判定，可跑则执行 p5.sh，否则 stderr 打印 `HAPSIM-P5-SKIPPED reason=…` 且默认 exit 2（`HAPSIM_ALLOW_P5_SKIP=1` 才 exit 0，均不打印 OK）；P5-D3e：每次先跑 fake-hdc 硬门禁 `p5d3e.sh`（关闭开关的 golden 逐字节回归），末尾跑真模拟器软门禁 `p5d3e-real.sh`（缺前置时 `HAPSIM-EMU-SKIPPED reason=…` + exit 2，`HAPSIM_ALLOW_EMU_SKIP=1` 才 exit 0，均不打印 OK；`HAPSIM_EMU_FORCE_MISSING=1` 自钻两分支）；P4 之后接 P6-D 确定性 HAP 预检变异模糊硬门禁（无网络/无模拟器，≤60s），随后接 P6-E/P6-F 确定性 engine conf/arg 解析变异模糊硬门禁（宿主 engine + 真实 CLI，含 conf/param/argv 上限两侧用例，无网络/无模拟器，≤60s，跑两遍比对），再后接 P6-H 确定性 HAP metadata JSON 变异模糊硬门禁（真实 CLI，深度/值/字符串/数组/字段上限两侧 + 重复键/类型错位/BOM/代理对/注入，无网络/无模拟器，≤60s，跑两遍比对）；cargo 计数之后接 `p6i-extract.sh` 工具硬门禁（`extract_sysroot.py extract` 解出 0 项 → exit 2 + `reason=extract-empty`，非空解包仍 exit 0，需 e2fsprogs）；P6-H 之后接 `p7a-replay.sh` 的 O5 回放硬门禁（入库 fixture 正例 + 敌意矩阵，无模拟器，≤5s，不受 P3 sysroot skip 影响），随后接 `p7b-unattended.sh`（fake hdc + 无显示，断言无人值守 skip 的 2/0 与 stdout 文档，无模拟器/无网络/KVM，≤数秒），再后接 `p7b-stop-identity.sh`（pidfile + argv 身份校验硬门禁：无关 pid 不杀、stale 清理、替身可停、`start.sh` 不误报已运行、recorder TERM 保留 pidfile，无模拟器/无网络/KVM，≤数秒）；P8-A 在 sysroot 分支的 P5-D1 之后接 `p8-facade-gate.sh --baseline`（真实 HAP record → host engine 的 facade 差距棘轮）与 `p8-facade-gate-mutation.sh`（断言删除突变自检），两段合计约 1s |
 | [tests/integration/p5d3e.sh](tests/integration/p5d3e.sh) | P5-D3e **硬门禁**（fake hdc，无模拟器/网络/KVM）：成功流与 START→INSTALL→LAUNCH→COLLECT 顺序、单 JSON 文档/schemaVersion/hapSha256/证据 sha256、0600/0700；hilog tag 默认 `HAPSIM_O4` 与显式 `--hilog-tag` 进 argv/证据/JSON、非法 tag 在 hdc 前 exit 2；设备 0/多/显式 `--device-id`（fake 记录 argv，断言 `-t` 与无 shell 展开）；hostile bundle/ability 在 hdc 前 exit 2；安装（rc≠0 与 rc=0 无标记）/启动/采集（snapshot rc、UITree 非法 JSON、非 PNG）失败矩阵且后续步骤不执行；采集失败 all-or-nothing（目录无残留文件）；evidence 相对/绝对逃逸与符号链接、默认目录仍可用；双向 flag 互斥与 `--hap` 必需；关闭开关时 `--config-only`/`--dry-run --json`/Launch `HAPSIM-RUN` 与 `tests/integration/golden/` 逐字节一致；`umask 000` 不放宽权限；hostile device id 的消毒 |
 | [tests/integration/p5d3e-real.sh](tests/integration/p5d3e-real.sh) | P5-D3e **软门禁**（真模拟器）：探测 Emulator/hdc/`/dev/kvm`/签名 HAP/DISPLAY，缺失或 `HAPSIM_EMU_FORCE_MISSING=1` 时 stderr 打 `HAPSIM-EMU-SKIPPED reason=…` 并 exit 2（不是 pass）；前置存在时用 `start.sh` 起 phone7、连跑两次 `--via-emulator`（同一实例，两次之间清空 evidence），断言 JSON 字段、证据权限/sha、PNG 签名、UITree 含应用标题与 bundle、hilog 非空、事件顺序，再 `stop.sh` 并比较原实例 config/qcow2 mtime 未变 |
 | [tests/integration/p6d-fuzz.sh](tests/integration/p6d-fuzz.sh) | P6-D **硬门禁**（无网络/无模拟器）：确定性 HAP 预检变异模糊测试。固定种子列表 + 固定算子，按 `(base, operator, seed)` 生成变异体到临时目录（不入库），对真实 CLI 断言 exit 0/2、无 panic/abort、失败时 stderr 单行且 `--json` 的 `error.code` 属于已知 `hap-*` 集合（限额类断言具体 token）；覆盖签名/CRC/长度字段/EOCD offset·size·条目数·注释、追加/截断、绝对路径/`..`/反斜杠/盘符/NUL、非 UTF-8/控制字符名、符号链接、size 谎报（超上限、超声明、欠声明）、总量超限、zip64/多盘/加密/未知压缩；非空 EOCD 注释（良性/伪造事件行）必须 exit 2 `hap-zip-comment` 且不回显注释文本；**108 例**，单次预算 ≤60s（实测 ~0.3s），同一提交两次运行的用例输出逐字节一致（仅 `elapsed=` 行除外）；与 `p4.sh` 分工：76 个变异里 43 个只钉“类型化失败”（任一已知 `hap-*`），具体 token/分支细节由 `p4.sh` 的 fixture 精确断言看守（例：去掉 name 空值单支 → p6d 仍绿、p4 红（分支级）；摘预检侧调用点则 p6d 红）；`extract_to` 纵深单测（symlink / 不安全 name / 超声明尺寸，直接构造 `HapPackage`）在 `crates/hapsim-hap` 的 `package_extraction_rechecks_*`/`package_extraction_rejects_an_over_declared_size`，P4-B `symlink.hap`/`installable-v1-size-lie.hap` 安装拒绝由 `p4.sh` 看守（exit 2、`hap-zip-unsafe`/`hap-zip-invalid`、零残留） |
@@ -195,7 +196,7 @@ P4-A 起 workspace 使用 vendored 第三方依赖（P4-B 未新增：`hapsim-in
 crates.io 缓存。`zip` 2.4.2 的 MSRV 把 workspace `rust-version` 提升到
 Rust 1.73（其余 crate 仍按 edition 2021 构建）。
 
-## 快速验证（P1–P7-A）
+## 快速验证（P1–P8-A）
 
 前置：下面第一条 `run-all.sh` 的 P3 段需要本机已提取的镜像 sysroot。先跑
 `tools/image/extract_sysroot.py extract --images <模拟器镜像目录> --out .work/sysroot`
@@ -219,6 +220,16 @@ e2fsprogs（`debugfs`/`mke2fs`）。`run-all.sh` 的这条前提还包括 `debug
 并以 **rc=2** 结束——这是环境差异，不是产品回归；本地确实接受该缺口时
 才加 `HAPSIM_ALLOW_P3_SKIP=1`。
 
+P8-A facade 差距计数（单一来源：[docs/P8-FACADE-GAP.md](docs/P8-FACADE-GAP.md)）：
+**3 app / 6 pages / 3 abilities / 9 entries / 437 加载点**；app 全局并集 **27**，
+并入 ams 后 **71**（68 名字 / 1690 点），运行时 present **5**，缺失 **22**
+（complex **17**，旧“18”把运行时自带的 `Reflect` 算成缺失），per-record 基线
+**59 行**。strict 门禁在 P8-B 实现完前始终红；run-all 跑 baseline 棘轮与断言
+删除突变自检。反作弊：每个 app 的 sentinel 必须逐个 MISSING（任何 present 或
+计数不符都红），present 的全局必须命中 `implemented.txt`（有形态断言）或
+`runtime-provided.txt`（镜像运行时自带，本批 `JSON`/`Reflect`），否则
+`HAPSIM-P8-UNASSERTED-PRESENT` 红，strict 与 baseline 同样适用。
+
 ```bash
 tests/integration/run-all.sh       # cargo test + engine/boot selftest + P1/P2 + P3
 cargo test                         # workspace 测试（数量见上）
@@ -231,6 +242,8 @@ tests/integration/p6d-fuzz.sh      # P6-D 确定性 HAP 预检变异模糊（≤
 tests/integration/p6e-fuzz.sh      # P6-E/P6-F 确定性 engine conf/arg 解析变异模糊（含解析上限，≤60s 硬门禁）
 tests/integration/p6h-fuzz.sh      # P6-H 确定性 HAP metadata JSON 变异模糊（含 JSON 解析上限，≤60s 硬门禁）
 tests/integration/p6i-extract.sh   # extract_sysroot.py 空提取 fail-closed（解出 0 项 → exit 2 + reason=extract-empty）
+tests/integration/p8-facade-gate.sh --baseline tools/p8/expected-gap.tsv  # P8-A facade 差距棘轮（真实 HAP record → host engine；≤120s）
+tests/integration/p8-facade-gate-mutation.sh  # P8-A 断言删除突变红（≤120s）
 
 # HAP 预检（只读元数据，不安装）
 cargo run -q -p hapsim-cli -- tests/hap/good-deflate.hap
