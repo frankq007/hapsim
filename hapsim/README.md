@@ -73,7 +73,7 @@ tools/                                  tools/
 | [docs/P5-SUMMARY.md](docs/P5-SUMMARY.md) | P1–P5-D4 事实汇总：两条执行路径、组件能力清单、关键裁决与不做的、数字/复现、已知限制与下一步（不改变契约） |
 | [docs/P6-SUMMARY.md](docs/P6-SUMMARY.md) | P6-A…P6-I 事实汇总：每批做了什么、修掉的真问题与交付 commit、当前产品能力、已知限制与数字/复现（不改变契约，与 P5-SUMMARY 互链） |
 | [docs/P7-SUMMARY.md](docs/P7-SUMMARY.md) | P7-A/P7-B 事实汇总：record/replay 两条链路、能力表、确定性口径、无人值守、已知边界、保真度、计数与门禁、证据索引；验收条款逐条状态见 [docs/P7-O5-GAPS.md](docs/P7-O5-GAPS.md)（不改变契约） |
-| [docs/P8-FACADE-GAP.md](docs/P8-FACADE-GAP.md) + [tools/p8/](tools/p8/) | P8-A ArkUI facade 真实使用面清单与宿主执行门禁：3 app / 6 pages / 3 abilities / 9 entries / 437 加载点；app 并集 27、并入 ams 71（68/1690）、运行时 present 5、缺失 22（complex 17）、per-record 基线 59 行；**只清单+门禁，无新语义**。§9 是 P8-B 首批：complex `pages/Index` 真实 entry（`arkts/p8/facade.js` + `entry_host`）与静态首帧 `n=22`；只到 Index，Detail/Settings/动态 ForEach/List 滚动/`setTimeout`/`aboutToAppear` 未做 |
+| [docs/P8-FACADE-GAP.md](docs/P8-FACADE-GAP.md) + [tools/p8/](tools/p8/) | P8-A ArkUI facade 真实使用面清单与宿主执行门禁：3 app / 6 pages / 3 abilities / 9 entries / 437 加载点；app 并集 27、并入 ams 71（68/1690）、运行时 present 5、缺失 22（complex 17）、per-record 基线 59 行；**只清单+门禁，无新语义**。§9 是 P8-B 首批（真实 entry 与静态首帧 `n=22`），§10 是 **P8-C 产品化**：shared `arkts/facade/facade.js` 一份实现，`hapsim run --entry-ohm/--entry-preload-abc` 走真实 CLI/engine，`entry_host` 已删除；只到 Index，Detail/Settings/动态 ForEach/List 滚动/`setTimeout`/`aboutToAppear` 未做 |
 | [tools/image/extract_sysroot.py](tools/image/extract_sysroot.py) | 从模拟器 ext2 镜像提取 sysroot / 解析 DT_NEEDED 闭包 |
 | [tools/apps/complex/](tools/apps/complex/) | P6-1B 复杂 ArkTS 验证 App（多页面 router 导航、List/ForEach、media/i18n/异步）与 `--via-emulator` 真实 hdc/uitest 交互 e2e、证据与缺口记录 |
 | [tools/apps/multi-module/](tools/apps/multi-module/) | P6-2B 多模块 demo：entry HAP 依赖 shared HSP（`module.type=shared`）；构建/签名脚本、安装顺序与失败矩阵证据 |
@@ -110,11 +110,12 @@ tools/                                  tools/
 | [tests/integration/p7a-replay.sh](tests/integration/p7a-replay.sh) | P7-A **硬门禁**（无模拟器/网络/KVM，≤5s）：主正例跑入库的**真实 phone7 录制裁剪 fixture**（`com.hapsim.p6complex`，裁到 P6-COUNT/TAP 区域，300×120/帧、共 323 KB），断言逐帧 sha、输出 PNG 与入库帧逐字节一致、canonical UITree、`replay.json` 绑定的 manifest/终态 sha、输出 `SHA256SUMS` 自校验、两遍回放逐字节一致；另跑 48×32 合成附加 fixture 覆盖 PAM/RGBA 的 D1 头与 RGBA8 载荷及尺寸边界；负例矩阵 **22 例**逐项钉 reason/exit（+共享 reason 的 `failureDetail` 子串）：篡改帧→`frame-sha-mismatch` 1；改 manifest 字段而不同步 `SHA256SUMS`→`asset-sha-mismatch` 1；`SHA256SUMS` 存在但删掉 `manifest.json` 行→`sha256sums-invalid` 2（detail 钉 `does not list manifest.json`）；缺帧→`asset-missing`、`frames/`/`uitree/`/`input/` 下未被引用的文件→`asset-extra`、重复/跳号→`frame-order`、符号链接/`../`/绝对路径/反斜杠/盘符/NUL→`asset-unsafe-path`（各自 detail 钉层）、超大 manifest→`manifest-invalid`、超 2 MiB PNG→`frame-size-invalid`、超 2M 像素→`frame-size-invalid`、IDAT 超声明→`frame-decode-failed`、`SHA256SUMS` 超 1 MiB 或聚合超 64 MiB→`sha256sums-too-large`、根目录大文件→`asset-too-large`、悬空 `steps[].inputs`→`input-invalid`、bundle 不符→`bundle-mismatch`、out 已存在→`out-exists`，均 2；用例数被钉死，删一例会红），并断言失败不留半成品目录；正例另断言两帧 sha 与像素都不同（把 0002 换成 0001 副本会红） |
 | [tests/integration/p7b-unattended.sh](tests/integration/p7b-unattended.sh) | P7-B ③ **硬门禁**（fake hdc + `env -u DISPLAY -u WAYLAND_DISPLAY`，无模拟器/网络/KVM，≤数秒）：`record --via-emulator --unattended` 走 missing-display 分支。断言 stderr **恰一行** `HAPSIM-O5-SKIPPED reason=missing-display`、无 DONE/OK/卸载/停模拟器事件、不创建输出目录；stdout 仍是 `skipped=true`/`skipReason`/`exitCode` 的 `hapsim-o5-record` JSON；默认 rc=2，`HAPSIM_ALLOW_EMU_SKIP=1` 时同一行 rc=0（并把 `record_skipped` 的 2/0 从「无看守声明」变成机器看守）；其余四支的 reason token 与判定顺序由 `o5record` 的可注入路径参数化单测覆盖（`probe_environment_reports_each_reason_in_the_documented_order`）；`missing-tools`/`missing-emulator` 的第二个产地由 `unattended_inner` 实际调用的映射函数单测看守（`choose_unattended_hdc`→`unattended_hdc_end`、`emulator_scripts_end`），且 `--hdc`/`HAPSIM_HDC` 设了却不可用是 `hdc-missing` exit 2、不受 ALLOW 影响。门禁要求被跑的树能解析出 checkout root（`Cargo.toml` + `config/profiles`）；浅快照/安装树会红成 `missing-emulator`，属环境而非回归 |
 | [tests/integration/p7b-stop-identity.sh](tests/integration/p7b-stop-identity.sh) | P7-B ③ **硬门禁**（宿主-only，无模拟器/KVM/网络，≤数秒）：用本脚本自起的替身验证停止链路只对 argv 匹配的实例生效。反格：无关存活 pid（`tail`）、pid 复用（argv 无 `-start <instance>`）、已死/非数字 pid、有 `-instancePath` 无 `-start`、有 `-start` 无匹配 `-instancePath`、pidfile 自报的 O4_WORK/instance 不符、`/proc/<pid>/cmdline` 不可读（注入读失败 + 匹配诱饵）→ `o4_running_pid` 为空、清 stale、`stop.sh` 打 `is not running` 且 rc=0、目标进程未被杀、kill 记录只有 `-0` 探活；正格：argv 两个独立元素 `-start <instance> -instancePath <work>/deployed` 的替身被找到，`stop.sh` 经 `o4_kill_pid` TERM 停掉（另跑假 `-stop` 自停）；`start.sh` 对无关 pidfile 不得 exit 4/already running；recorder 以 TERM 杀 `start.sh` 后 pidfile 保留，`stop.sh` 仍能凭它停掉 `timeout` 包装器。`assert_pid_is_own` 保证每个目标 pid 都由本测试拉起；PATH 前置假 `kill` 作为第二记录器（bash 函数/builtin 优先，实测不触发，报告注明） |
-| [tests/integration/p8-facade-entry.sh](tests/integration/p8-facade-entry.sh) | P8-B **硬门禁**（真实镜像 1.1 运行时，宿主-only，无模拟器/网络，≤120s）：用 `arkts/p8/facade.js` + `tools/p8/entry_host` 执行 committed complex HAP 的 `entry.src.main.ets.pages.Index` record，断言无 pending `ReferenceError`、`HAPSIM-VIEW-TREE n≥12`、标题 `P6 COMPLEX HOME`、5 行 `OPEN *` 按数组顺序（空 `Column`/`Text` 树必红）；默认 strict；`--baseline tools/p8/entry-expected.tsv` 为 run-all 棘轮（`state=ok` 比对 record/ohm/tree_n 与整段 `text=` 的 sha256）；退出码 0/1/2，120s wrapper 超时映射为显式红；与 P8-A 加载点门禁的断言对象不同 |
-| [tests/integration/p8-facade-entry-mutation.sh](tests/integration/p8-facade-entry-mutation.sh) | P8-B entry 突变自检（两组）：① 删 `FontWeight` 的安装行 + facade `REQUIRED` 条目（模拟一致地漏掉首帧真要用的名字）→ 真实 record 抛 `HAPSIM-P8-ENTRY-MISSING name=FontWeight`；② 只删首帧不调用的 `SubscriberManager` 安装行 → facade 自检 `HAPSIM-P8-FACADE-FAIL reason=missing-global name=SubscriberManager`，host `FACADE ok=0`。每组用 `/tmp` 备份 + `cp` 恢复（禁止 `git checkout`）后 strict 必须绿；打印 `HAPSIM-P8-ENTRY-MUTATION-OK globals=FontWeight,SubscriberManager` |
+| [tests/integration/p8-facade-entry.sh](tests/integration/p8-facade-entry.sh) | **P8-C 产品入口硬门禁**（真实镜像 1.1 运行时，宿主-only，无模拟器/网络，≤120s）：构建真实 `target/debug/hapsim` + 镜像 engine + preload abc，用 `hapsim run --hap … --entry-ohm '@bundle:&entry/src/main/ets/pages/Index&' --entry-preload-abc …` 从 CLI 一路执行 committed complex HAP 的 Index record（shared `arkts/facade/facade.js` 的 P8 模式），断言 `HAPSIM-ENTRY-OK`、`HAPSIM-VIEW-TREE n≥22`、标题 `P6 COMPLEX HOME`、5 行 `OPEN *` 按数组顺序；失败分型 `entry-preload-missing/invalid/failed`、`entry-record-missing`、`entry-module-failed`（`appStarted=false bootstrapOnly=false`）。默认 strict；`--baseline tools/p8/entry-expected.tsv` 为 run-all 棘轮（`state=ok` 比对 record/ohm/tree_n 与整段 `text=` 的 sha256）；退出码 0/1/2，120s wrapper 超时映射为显式红；与 P8-A 加载点门禁的断言对象不同 |
+| [tests/integration/p8-facade-entry-mutation.sh](tests/integration/p8-facade-entry-mutation.sh) | **P8-C entry 突变自检**（两组，改 shared `arkts/facade/facade.js`）：① 删 `FontWeight` 的安装行 + `REQUIRED` 条目 → 真实 record 抛 `HAPSIM-P8-ENTRY-MISSING name=FontWeight`（engine `entry-module-failed`）；② 只删首帧不调用的 `SubscriberManager` 安装行 → preload 自检 `HAPSIM-P8-FACADE-FAIL reason=missing-global name=SubscriberManager`（engine `entry-preload-failed`）。每组用 `/tmp` 备份 + `cp` 恢复（禁止 `git checkout`）后 strict 必须绿；打印 `HAPSIM-P8-ENTRY-MUTATION-OK globals=FontWeight,SubscriberManager` |
 | [tests/integration/p8-facade-entry-baseline-negative.sh](tests/integration/p8-facade-entry-baseline-negative.sh) | P8-B baseline 重复 key 负例自测（**不接 run-all**）：复制 `tools/p8/entry-expected.tsv`、追加一行重复 `record`，entry baseline 必须 exit 1 并打印 `HAPSIM-P8-ENTRY-BASELINE-MISMATCH expected=duplicate-key observed=record`；同一观测用原 baseline 仍绿，证明红来自重复 key |
 | [arkts/bootstrap/](arkts/bootstrap/) | `bootstrap.js`/`selftest.js` 与 `hapsim-bootstrap.abc`：ES module 导出 `main(args)`；SamgrHost + 53 个注册项（2 个手写 SA + 51 个空壳） |
-| [arkts/p8/](arkts/p8/) | P8-B entry facade（`facade.js` 普通 script + `build.sh`）：只为 complex `pages/Index` 首帧安装 17 个全局（无 `{}`/Proxy 兜底），装完按 `REQUIRED` 核对 `globalThis` 并以同一清单生成 `FACADE-OK globals=`；只由 entry 门禁的 `--hapsim-p8-facade` token 启用，`--with-arkui` 默认路径不变 |
+| [arkts/facade/](arkts/facade/) | **P8-C 唯一 facade 实现** `facade.js`：`hapsimFacadeInstall(mode, options)` 由 D0 bootstrap/page 与 P8 entry preload 共用；组件/tree/state/枚举/`ListItem`/`ViewPU` 语义只此一份，无 `{}`/Proxy 兜底 |
+| [arkts/p8/](arkts/p8/) | P8-C entry preload 薄壳 `preload.js` + `build.sh`：`build.sh` 把 `arkts/facade/facade.js` 拼到薄壳前、包一层 IIFE（不让 `hapsimFacadeInstall` 变成第 18 个全局），编译成普通 script abc；只为 complex `pages/Index` 首帧安装 17 个全局，按 `REQUIRED` 核对 `globalThis` 并以同一清单生成 `FACADE-OK globals=`；仅由 conf `entry_preload_abc`（`hapsim run --entry-preload-abc`）在 entry 模式执行，`--with-arkui` 默认路径不变 |
 | [spikes/p0/](spikes/p0/) | P0/P0.5 演示：执行 `.abc`；`hap_host` 按 `@bundle:` 记录执行 HAP 的 `ets/modules.abc` |
 | [spikes/p0/runtime-manifest.json](spikes/p0/runtime-manifest.json) | 固定运行时：image/loader/ArkVM/etsstdlib 的版本与 SHA-256；`env.sh` 校验已提取库，`verify-runtime.sh` 校验三张镜像 |
 | [spikes/p06/](spikes/p06/) | P0.6：`libruntime.z.so` / ArkUI 的 dlopen、同 SONAME shim 注入，以及镜像 ArkUI/Rosen + CPU Skia 的离屏首帧（`out/first-frame.png`） |
@@ -135,7 +136,7 @@ bootstrap，真实 HAP 不会被解析或安装。
 
 | 能力 | 状态 | 验证方式 |
 |---|---|---|
-| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 336 个：311 单元 + 25 CLI 黑盒契约）+ `p1.sh` |
+| `run --config-only` / `--dry-run` / 真实 exec、`--timeout`（exit 124，杀整个进程组）；host 版 engine 是 stub，报告 `runtime=stub appStarted=false bootstrapOnly=false reason=runtime-stub` 并以 exit 2 结束 | 已实现 | `cargo test`（workspace 339 个：314 单元 + 25 CLI 黑盒契约）+ `p1.sh` |
 | `run --via-emulator`（默认关闭）：既有 HAP 预检 → hdc 设备选择 → 安装（可重复 `--hap`，按给定顺序装 entry+HSP，失败反序回滚）→ 启动 → 截图/UITree/hilog → 单个 JSON 文档 + `HAPSIM-EMU-*` 事件；**不启动 engine**，关闭时既有输出逐字节不变 | 已实现 | `cargo test`（emulator 单测）+ `p5d3e.sh`（fake hdc 硬门禁，含 golden 回归与 P6-2C 多包矩阵）+ `p5d3e-real.sh`（真模拟器软门禁，缺前置时 skip 不是 pass） |
 | `record --via-emulator` / `replay`（P7-A）：在真实模拟器上按固定脚本录制归一化帧/UITree/输入/日志与确定性 manifest；P7-B ③ 的 `--unattended` 一条命令起停模拟器、录制、卸载并证明 bundle 不在，`--steps-file` 支持 `tools/apps/` 下任意 app；`replay` 在主机上不启模拟器、不依赖 p06/sysroot/engine，逐帧校验 sha/尺寸/D1 PNG 剖面、canonical UITree 与终态，并以 **D1 同格式同命名**（RGBA8/PAM/PNG、`frames/<seq4>-<step>.<ext>`）重建。**“真”发生在录制时**：replay 只证明 fixture 完整性与材料化确定性，不重跑 ACE，`appStarted=false` | 已实现（replay 硬门禁；record 需真模拟器，软验证） | `cargo test`（`hapsim-o5` 单测）+ `p7a-replay.sh`（入库 fixture 正例 + 敌意矩阵，≤5s）+ 真模拟器两遍录制（`tools/apps/complex/evidence-o5/`、第二个多步 app `tools/apps/components/evidence-o5/`） |
 | `record --steps default/short/none` / `--ability`（P7-B ①）：默认脚本升级为六步链（首页 → 详情 → Back → 设置 → Toggle → 一次滚动），步骤断言失败 `record-expect-failed`；`short` 保留 P7-A 两帧脚本；`--ability` 仅用于保真度对照的 FidelityAbility | 已实现（需真模拟器，软验证） | `cargo test` + 某次真模拟器两遍录制观测到逐字节一致、回放逐字节一致（`tools/apps/complex/evidence-o5/comparison.txt`；硬保证是 record→replay） |
@@ -234,15 +235,21 @@ P8-A facade 差距计数（单一来源：[docs/P8-FACADE-GAP.md](docs/P8-FACADE
 `runtime-provided.txt`（镜像运行时自带，本批 `JSON`/`Reflect`），否则
 `HAPSIM-P8-UNASSERTED-PRESENT` 红，strict 与 baseline 同样适用。
 
-P8-B 首批 entry（[docs/P8-FACADE-GAP.md](docs/P8-FACADE-GAP.md) §9）：
-`arkts/p8/facade.js` 在同一个 1.1 VM 上先执行，再由
+P8-C 产品化 entry（[docs/P8-FACADE-GAP.md](docs/P8-FACADE-GAP.md) §9–§10）：
+facade 语义只有一份实现 `arkts/facade/facade.js`，`install(mode)` 同时服务
+D0 bootstrap（3 全局 + frame sink）与 P8 entry（17 全局 + REQUIRED 自检）；
+`arkts/p8/preload.js` 只是选择 P8 模式的薄壳，`arkts/p8/facade.js` 与
+`tools/p8/entry_host.*` 已删除。真实路径是
+`hapsim run --hap … --entry-ohm OHM --entry-preload-abc ABC`：engine 先在
+同一个 1.1 VM 上 `JSNApi::Execute` preload，再由
 `ExecuteModuleBufferSecure` 执行 committed complex HAP 的 Index record
-（ohm 为 panda key 原样 `@bundle:&entry/src/main/ets/pages/Index&`）。实测首帧
-`n=22`，文本按序为 `P6 COMPLEX HOME`、`P6-LOCALE:`、`P6-ASYNC: pending`、
-`P6-COUNT: 0`、`TAP (0)`、`OPEN alpha…echo`、`SETTINGS`（原始 `text=` 字段
-逗号分隔、每值带引号）；strict 与 baseline 均绿。范围只有
+（ohm 为 panda key 原样 `@bundle:&entry/src/main/ets/pages/Index&`，不做点转
+斜杠）。实测首帧 `n=22`，文本按序为 `P6 COMPLEX HOME`、`P6-LOCALE:`、
+`P6-ASYNC: pending`、`P6-COUNT: 0`、`TAP (0)`、`OPEN alpha…echo`、
+`SETTINGS`；strict 与 baseline 均绿。默认关闭且 conf 无新键，
+`--with-arkui`/D0/D1 路径不变（`p5d0.sh`/`p5d1.sh` 绿）。范围只有
 Index 首帧：Detail/Settings、动态 ForEach、List 滚动、`setTimeout`、
-`aboutToAppear` 都未实现/未执行；`--with-arkui` 默认路径不变（`p5d0.sh` 绿）。
+`aboutToAppear` 都未实现/未执行。
 facade 无 `{}`/Proxy 兜底；装完后按自己的 `REQUIRED` 清单核对
 `typeof globalThis[name]`（缺项打印 `HAPSIM-P8-FACADE-FAIL reason=missing-global`），
 `FACADE-OK globals=` 也由同一清单生成。两组突变分别证明：删首帧不调用的

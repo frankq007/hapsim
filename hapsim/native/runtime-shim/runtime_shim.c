@@ -569,6 +569,151 @@ static HapsimRuntimeResult run_page_entry(
     return HAPSIM_RUNTIME_OK;
 }
 
+/* P8-C: read one string field from the cleared exception object (name or
+ * message) into `out`, sanitized so a JS string cannot forge an event field
+ * or split a line.  Returns 1 when a value was written, 0 otherwise. */
+static int entry_exception_field(void *vm, uintptr_t ex, const char *field,
+                                 const DrawSymbols *sym, char *out, size_t cap)
+{
+    if (cap == 0)
+        return 0;
+    out[0] = '\0';
+    if (ex == 0 || sym->obj_get == NULL || sym->to_string == NULL ||
+        sym->utf8_len == NULL || sym->write_utf8 == NULL)
+        return 0;
+    uintptr_t val = sym->obj_get((void *)ex, vm, field);
+    if (val == 0)
+        return 0;
+    uintptr_t str = sym->to_string((void *)val, vm);
+    if (str == 0)
+        return 0;
+    int n = sym->utf8_len((void *)str, vm, true);
+    if (n <= 0)
+        return 0;
+    char buf[1024];
+    if (n >= (int)sizeof(buf))
+        n = (int)sizeof(buf) - 1;
+    memset(buf, 0, (size_t)n + 2);
+    (void)sym->write_utf8((void *)str, vm, buf, (unsigned int)n + 1, false);
+    buf[n] = '\0';
+    size_t o = 0;
+    for (int i = 0; i < n && o + 1 < cap; i++) {
+        unsigned char c = (unsigned char)buf[i];
+        /* Utf8Length can report one byte more than the content; the zeroed
+         * buffer makes the first unwritten byte a reliable terminator. */
+        if (c == 0)
+            break;
+        if (c == '\n' || c == '\r' || c == '\t')
+            c = ' ';
+        else if (c < 0x20)
+            c = '?';
+        else if (c == '"')
+            c = '\'';
+        out[o++] = (char)c;
+    }
+    out[o] = '\0';
+    return 1;
+}
+
+/* Execute the facade script abc on the same VM before the entry record.  A
+ * missing/invalid/throwing preload is a hard failure: the run must never
+ * continue to the record without the globals it provides. */
+static HapsimRuntimeResult run_entry_preload(void *vm, ExecBuffer exec,
+                                             HasPendingFn pending,
+                                             GetAndClearFn clear_ex,
+                                             PrintExceptionFn print_ex,
+                                             const char *path)
+{
+    char path_display[512];
+    hapsim_sanitize_event_path(path, path_display, sizeof(path_display));
+    long size = 0;
+    unsigned char *abc = read_file(path, &size);
+    if (abc == NULL) {
+        fprintf(stderr, "engine: entry preload abc not found: %s\n", path_display);
+        return HAPSIM_RUNTIME_ENTRY_PRELOAD_MISSING;
+    }
+    if (size < 16 || memcmp(abc, "PANDA", 5) != 0) {
+        fprintf(stderr, "engine: entry preload is not a panda abc: %s\n",
+                path_display);
+        free(abc);
+        return HAPSIM_RUNTIME_ENTRY_PRELOAD_INVALID;
+    }
+    hstr entry_string, file_string;
+    hstr_init(&entry_string, path);
+    hstr_init(&file_string, path);
+    bool ok = exec(vm, abc, (int)size, &entry_string, &file_string, 0, NULL);
+    int has_pending = pending != NULL ? (pending(vm) ? 1 : 0) : 0;
+    free(abc);
+    if (!ok || has_pending) {
+        fprintf(stderr, "engine: entry preload failed: %s\n", path_display);
+        if (has_pending) {
+            if (print_ex)
+                print_ex(vm);
+            if (clear_ex)
+                clear_ex(vm);
+        }
+        return HAPSIM_RUNTIME_ENTRY_PRELOAD_FAILED;
+    }
+    return HAPSIM_RUNTIME_OK;
+}
+
+/* P8-C entry mode: preload script -> ExecuteModuleBufferSecure(exact ohm).
+ * There is no main_module dot-to-slash rewrite and no main_function export
+ * lookup: success is "the record executed and no exception is pending". */
+static HapsimRuntimeResult run_entry_mode(
+    void *vm, ExecBuffer exec, ExecModuleSecure exec_module,
+    HasPendingFn pending, PrintExceptionFn print_ex, GetAndClearFn clear_ex,
+    const DrawSymbols *sym, const HapsimRuntimeConfig *config,
+    unsigned char *abc, long size, hstr *url_string)
+{
+    const char *preload = config->entry_preload_abc;
+    if (preload == NULL || preload[0] == '\0') {
+        fprintf(stderr, "engine: entry mode requires entry_preload_abc\n");
+        return HAPSIM_RUNTIME_ENTRY_PRELOAD_MISSING;
+    }
+    if (exec == NULL) {
+        fprintf(stderr,
+                "engine: JSNApi::Execute missing; the entry preload cannot run\n");
+        return HAPSIM_RUNTIME_ENTRY_PRELOAD_FAILED;
+    }
+    HapsimRuntimeResult pre =
+        run_entry_preload(vm, exec, pending, clear_ex, print_ex, preload);
+    if (pre != HAPSIM_RUNTIME_OK)
+        return pre;
+
+    bool ok = exec_module(vm, abc, (int)size, url_string, 0, NULL);
+    int has_pending = pending != NULL ? (pending(vm) ? 1 : 0) : 0;
+    if (has_pending) {
+        uintptr_t ex = clear_ex != NULL ? clear_ex(vm) : 0;
+        char name[128];
+        char message[1024];
+        int have_name =
+            entry_exception_field(vm, ex, "name", sym, name, sizeof(name));
+        entry_exception_field(vm, ex, "message", sym, message, sizeof(message));
+        /* The gate parses this to tell a missing global (the page's own
+         * ReferenceError) from a wrong ohm URL.  It is a diagnostic on
+         * stderr; the typed verdict is the returned result code. */
+        fprintf(stderr, "HAPSIM-ENTRY-EXCEPTION name=%s message=\"%s\"\n",
+                have_name ? name : "", message);
+        if (strstr(message, "Cannot find module") != NULL)
+            return HAPSIM_RUNTIME_ENTRY_RECORD_MISSING;
+        return HAPSIM_RUNTIME_ENTRY_MODULE_FAILED;
+    }
+    if (!ok) {
+        fprintf(stderr, "engine: entry Execute reported failure for %s\n",
+                config->classpath_abc);
+        return HAPSIM_RUNTIME_ENTRY_MODULE_FAILED;
+    }
+    if (pending == NULL) {
+        /* A clean Execute is not proof of success without the pending query. */
+        fprintf(stderr,
+                "engine: entry module ran but HasPendingException is missing;"
+                " success is unprovable\n");
+        return HAPSIM_RUNTIME_ENTRY_MODULE_FAILED;
+    }
+    return HAPSIM_RUNTIME_ENTRY_OK;
+}
+
 /* Optional symbols keep the bootstrap running, but their absence narrows what
  * the engine can observe.  HasPendingException is the important one: it is the
  * only way to learn whether an uncaught JS exception is pending.  Without it
@@ -673,7 +818,19 @@ HapsimRuntimeResult hapsim_runtime_start(const HapsimRuntimeConfig *config)
         return HAPSIM_RUNTIME_ABC_INVALID;
     }
 
-    char *ohm_url = bootstrap_ohm_url(config->main_module);
+    int entry_mode =
+        config->entry_ohm != NULL && config->entry_ohm[0] != '\0';
+    char *ohm_url;
+    if (entry_mode) {
+        /* Verbatim: the committed modules.abc keys the record with the
+         * ampersands, so dot-to-slash rewriting would not resolve it. */
+        size_t n = strlen(config->entry_ohm);
+        ohm_url = malloc(n + 1);
+        if (ohm_url != NULL)
+            memcpy(ohm_url, config->entry_ohm, n + 1);
+    } else {
+        ohm_url = bootstrap_ohm_url(config->main_module);
+    }
     if (ohm_url == NULL) {
         free(abc);
         if (destroy)
@@ -709,6 +866,20 @@ HapsimRuntimeResult hapsim_runtime_start(const HapsimRuntimeConfig *config)
             free(option);
             return ets;
         }
+    }
+
+    /* P8-C entry mode stops here: no bootstrap export lookup, no main(args).
+     * run_entry_mode owns the preload and the record execution. */
+    if (entry_mode) {
+        HapsimRuntimeResult entry_result =
+            run_entry_mode(vm, exec, exec_module, pending, print_ex, clear_ex,
+                           &sym, config, abc, size, &url_string);
+        free(ohm_url);
+        free(abc);
+        if (destroy)
+            destroy(vm);
+        free(option);
+        return entry_result;
     }
 
     bool exec_ok =

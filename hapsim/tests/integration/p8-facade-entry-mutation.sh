@@ -27,7 +27,10 @@ set -euo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$root"
 
-facade=$root/arkts/p8/facade.js
+# The facade semantics live in exactly one file (arkts/facade/facade.js);
+# arkts/p8/preload.js is a thin shell.  Mutating the shared file is what
+# proves the product's preload path, not a test-only copy.
+facade=$root/arkts/facade/facade.js
 bak=$(mktemp "${TMPDIR:-/tmp}/hapsim-p8-facade.XXXXXX")
 cp "$facade" "$bak"
 restore() {
@@ -49,7 +52,7 @@ remove_install() {
     python3 - "$facade" "$1" <<'PY'
 import sys
 path, name = sys.argv[1], sys.argv[2]
-needle = "    globalThis.%s = %s;\n" % (name, name)
+needle = "        globalThis.%s = %s;\n" % (name, name)
 text = open(path, encoding="utf-8").read()
 if text.count(needle) != 1:
     raise SystemExit("mutation: expected exactly one install for %s" % name)
@@ -62,7 +65,8 @@ remove_install_and_required() {
     python3 - "$facade" "$1" <<'PY'
 import sys
 path, name = sys.argv[1], sys.argv[2]
-install = "    globalThis.%s = %s;\n" % (name, name)
+install = "        globalThis.%s = %s;\n" % (name, name)
+# The roster is wrapped across lines; FontWeight sits mid-line before a space.
 required = '"%s", ' % name
 text = open(path, encoding="utf-8").read()
 if text.count(install) != 1 or text.count(required) != 1:

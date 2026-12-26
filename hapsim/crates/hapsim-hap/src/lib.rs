@@ -468,6 +468,77 @@ impl HapPackage {
         }
         Ok(written)
     }
+
+    /// Extract exactly one member to `dest` (a file path).  The parent
+    /// directory is created 0700 and the file 0600, like [`Self::extract_to`].
+    ///
+    /// `hapsim run --entry-ohm` uses this to materialize the committed HAP's
+    /// own `ets/modules.abc` next to the instance, so the engine executes the
+    /// record the archive really carries instead of a repacked copy.  A
+    /// missing member is `entry-abc-missing`; size/CRC violations reuse the
+    /// same limits and reasons as a full extraction.
+    pub fn extract_member_to(&self, name: &str, dest: &Path) -> Result<u64> {
+        let hap = self.path.as_path();
+        validate_name(hap, name)?;
+        let mut archive =
+            ZipArchive::new(Cursor::new(self.data.as_slice())).map_err(|err| archive_error(hap, err))?;
+        let mut source = archive.by_name(name).map_err(|err| match err {
+            ZipError::FileNotFound => hap_error(
+                hap,
+                reason::ENTRY_ABC_MISSING,
+                format!("archive has no {name:?}"),
+            ),
+            other => archive_error(hap, other),
+        })?;
+        if source.is_symlink() || source.is_dir() {
+            return Err(hap_error(
+                hap,
+                reason::HAP_ZIP_UNSAFE,
+                format!("entry {name:?} is not a regular file"),
+            ));
+        }
+        let declared = source.size();
+        if declared > MAX_TOTAL_UNCOMPRESSED_BYTES {
+            return Err(hap_error(
+                hap,
+                reason::HAP_ENTRY_TOO_LARGE,
+                format!("entry {name:?} declares {declared} bytes"),
+            ));
+        }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| install_io(parent, format!("cannot create directory: {err}")))?;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+        // Re-runs replace the previous extraction (the instance may have run
+        // before); never follow a symlink planted at the target.
+        match std::fs::remove_file(dest) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(install_io(dest, format!("cannot replace file: {err}")));
+            }
+        }
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dest)
+            .map_err(|err| install_io(dest, format!("cannot create file: {err}")))?;
+        let copied = {
+            let mut limited = (&mut source).take(declared.saturating_add(1));
+            std::io::copy(&mut limited, &mut output)
+                .map_err(|err| install_io(dest, format!("cannot write file: {err}")))?
+        };
+        if copied != declared {
+            return Err(hap_error(
+                hap,
+                reason::HAP_ZIP_INVALID,
+                format!("entry {name:?} produced {copied} bytes but declares {declared}"),
+            ));
+        }
+        Ok(copied)
+    }
 }
 
 fn install_io(path: &Path, detail: impl Into<String>) -> Error {

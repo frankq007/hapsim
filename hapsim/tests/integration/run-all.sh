@@ -534,7 +534,7 @@ timeout 120 "$root/tests/integration/p8-facade-gate-mutation.sh" | tail -1
 # disguised strict pass.  The wrapper enforces a 120 s cap.  This runs after
 # both P8-A stages because P8-A owns the per-record global-load census while
 # this gate owns real entry execution.
-echo "== P8-B entry facade (HAP Index record first frame)"
+echo "== P8-C product entry (CLI -> engine -> HAP Index record first frame)"
 entry_log=$(mktemp "${TMPDIR:-/tmp}/hapsim-p8-entry-runall.XXXXXX")
 set +e
 timeout 120 "$root/tests/integration/p8-facade-entry.sh" \

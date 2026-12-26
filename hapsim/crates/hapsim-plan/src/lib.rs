@@ -244,6 +244,28 @@ pub struct InstallRequest {
     pub main_ability: Option<String>,
 }
 
+/// `--entry-ohm` request: run the committed HAP's own module record directly
+/// (the product form of the P8-B entry spike).  Off by default: `None` leaves
+/// launcher.conf byte-identical.
+#[derive(Debug, Clone)]
+pub struct EntryInput {
+    /// Exact ohm URL of the record to execute, verbatim (e.g.
+    /// `@bundle:&entry/src/main/ets/pages/Index&`).  Never dot-slashed here:
+    /// the committed modules.abc keys the record with the ampersands.
+    pub ohm: String,
+    /// Facade script abc executed with JSNApi::Execute before the record.
+    pub preload_abc: PathBuf,
+}
+
+/// Resolved entry request.  `abc` is where `hapsim-run` extracts the HAP's
+/// `ets/modules.abc` under the instance directory (the engine's classpath).
+#[derive(Debug, Clone)]
+pub struct EntryRequest {
+    pub ohm: String,
+    pub preload_abc: PathBuf,
+    pub abc: PathBuf,
+}
+
 /// Raw, validated-by-`plan` run options.
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -293,6 +315,10 @@ pub struct Options {
     /// Window::Show is what drives the D1 sink); off by default and omitted
     /// from launcher.conf unless set.
     pub with_wm: bool,
+    /// P8-C entry-productization request.  `Some` writes `entry_ohm` and
+    /// `entry_preload_abc`, makes the extracted HAP abc the classpath, and the
+    /// engine skips the bootstrap module/export entirely.
+    pub entry: Option<EntryInput>,
 }
 
 impl Options {
@@ -395,6 +421,74 @@ impl Options {
             }
             None => None,
         };
+        // P8-C: the entry path executes the HAP's own record instead of
+        // bootstrap.js.  It is a distinct execution shape, so every switch
+        // that belongs to the bootstrap/page path is rejected rather than
+        // silently ignored.  The ohm URL is copied verbatim: dot-to-slash
+        // guessing is exactly what P8-B proved wrong for this archive.
+        let entry = match &self.entry {
+            Some(input) => {
+                if self.with_arkui {
+                    return Err(Error::usage(
+                        "--entry-ohm cannot be combined with --with-arkui (entry mode runs the HAP record, not bootstrap.js)",
+                    ));
+                }
+                if self.with_etsstdlib {
+                    return Err(Error::usage(
+                        "--entry-ohm cannot be combined with --with-etsstdlib",
+                    ));
+                }
+                if self.frame_out.is_some() || self.with_wm {
+                    return Err(Error::usage(
+                        "--entry-ohm cannot be combined with the frame/window sink",
+                    ));
+                }
+                if self.hap.is_none() {
+                    return Err(Error::usage(
+                        "--entry-ohm requires --hap (the record comes from the archive's ets/modules.abc)",
+                    ));
+                }
+                if input.ohm.trim().is_empty() {
+                    return Err(Error::usage("--entry-ohm: the ohm URL must not be empty"));
+                }
+                if input.ohm.trim() != input.ohm {
+                    return Err(Error::usage(
+                        "--entry-ohm: the ohm URL must not have surrounding whitespace",
+                    ));
+                }
+                if !input.ohm.starts_with("@bundle:") {
+                    return Err(Error::usage(
+                        "--entry-ohm: expected an @bundle: ohm URL (no dot-to-slash rewriting)",
+                    ));
+                }
+                if input.ohm.contains("${")
+                    || input.ohm.contains('\n')
+                    || input.ohm.contains('\r')
+                    || input.ohm.chars().any(char::is_whitespace)
+                {
+                    return Err(Error::usage(
+                        "--entry-ohm: the ohm URL contains a reserved sequence or whitespace",
+                    ));
+                }
+                let preload_abc = absolutize(input.preload_abc.clone());
+                let text = preload_abc.to_string_lossy();
+                if text.contains("${")
+                    || text.contains('\n')
+                    || text.contains('\r')
+                    || text.trim() != text.as_ref()
+                {
+                    return Err(Error::usage(
+                        "--entry-preload-abc: path contains a reserved sequence or surrounding whitespace",
+                    ));
+                }
+                Some(EntryRequest {
+                    ohm: input.ohm.clone(),
+                    preload_abc,
+                    abc: instance_dir.join("entry").join("modules.abc"),
+                })
+            }
+            None => None,
+        };
         Ok(Plan {
             bundle: self.bundle.clone(),
             module: self.module.clone(),
@@ -425,6 +519,7 @@ impl Options {
             frame_format,
             frame_force: self.frame_force,
             with_wm: self.with_wm,
+            entry,
         })
     }
 }
@@ -470,6 +565,8 @@ pub struct Plan {
     /// P5-D2: route the frame write through the local libwm facade
     /// (`wm_on = 1` in launcher.conf).
     pub with_wm: bool,
+    /// P8-C: execute the HAP's own module record after a script preload.
+    pub entry: Option<EntryRequest>,
 }
 
 impl Plan {
@@ -761,7 +858,60 @@ mod tests {
             frame_format: None,
             frame_force: false,
             with_wm: false,
+            entry: None,
         }
+    }
+
+    /// P8-C: the entry switch is off by default and adds no plan field.
+    #[test]
+    fn entry_is_off_by_default() {
+        let root = std::env::temp_dir().join(format!("hapsim-plan-entry-off-{}", std::process::id()));
+        assert!(opts(&root).plan().unwrap().entry.is_none());
+    }
+
+    /// P8-C: entry mode needs the HAP (the record's archive) and keeps the
+    /// ohm URL verbatim; the abc is extracted under the instance.
+    #[test]
+    fn entry_requires_hap_and_keeps_the_ohm_verbatim() {
+        let root = std::env::temp_dir().join(format!("hapsim-plan-entry-on-{}", std::process::id()));
+        let ohm = "@bundle:&entry/src/main/ets/pages/Index&";
+        let mut o = opts(&root);
+        o.entry = Some(EntryInput {
+            ohm: ohm.into(),
+            preload_abc: root.join("preload.abc"),
+        });
+        let err = o.plan().expect_err("entry without --hap must be rejected");
+        assert_eq!(err.code(), "usage", "{err}");
+        o.hap = Some(root.join("entry.hap"));
+        let plan = o.plan().unwrap();
+        let entry = plan.entry.expect("entry request is resolved");
+        assert_eq!(entry.ohm, ohm, "the ohm URL is never dot-slash rewritten");
+        assert!(entry.abc.ends_with("entry/modules.abc"));
+    }
+
+    /// P8-C: entry mode is a distinct execution shape, so the bootstrap/page
+    /// switches are rejected instead of silently ignored; an ohm URL without
+    /// the @bundle: prefix is refused (no dot-to-slash guessing).
+    #[test]
+    fn entry_rejects_bootstrap_switches_and_bare_module_names() {
+        let root = std::env::temp_dir().join(format!("hapsim-plan-entry-mix-{}", std::process::id()));
+        let mut o = opts(&root);
+        o.hap = Some(root.join("entry.hap"));
+        o.entry = Some(EntryInput {
+            ohm: "@bundle:&entry/src/main/ets/pages/Index&".into(),
+            preload_abc: root.join("preload.abc"),
+        });
+        o.with_arkui = true;
+        assert_eq!(o.plan().expect_err("arkui mix").code(), "usage");
+        o.with_arkui = false;
+        o.with_etsstdlib = true;
+        assert_eq!(o.plan().expect_err("etsstdlib mix").code(), "usage");
+        o.with_etsstdlib = false;
+        o.entry = Some(EntryInput {
+            ohm: "entry.src.main.ets.pages.Index".into(),
+            preload_abc: root.join("preload.abc"),
+        });
+        assert_eq!(o.plan().expect_err("bare module name").code(), "usage");
     }
 
     /// Hold the instance lock the way an engine does: one fd, LOCK_EX.

@@ -1,38 +1,31 @@
 /*
- * P8-B first-slice entry facade: a plain ArkTS 1.1 script that installs the
- * globals the committed complex HAP needs to build its Index first frame.
+ * Single source of the Hapsim ArkUI facade.
  *
- * Why a separate script (not bootstrap.js): the image 1.1 runtime executes
- * exactly one abc per VM through ExecuteModuleBufferSecure, but a script abc
- * can be executed first with JSNApi::Execute on the same VM.  The P8-B entry
- * host therefore runs this script, then executes the committed HAP's own
- * ets/modules.abc Index record.  bootstrap.js and the D0/D1 default path are
- * untouched, so `--with-arkui` output stays byte-for-byte identical.
+ * This file is concatenated in front of both consumers and never executed on
+ * its own:
  *
- * The host installs this file only when it is given the entry-gate token
- * (--hapsim-p8-facade <abc>).  Running the host without that token executes
- * the HAP record with no facade and fails at the first real ReferenceError.
+ *   arkts/bootstrap/build.sh, arkts/page/build.sh   D0/D1 page facade:
+ *       hapsimFacadeInstall("d0", { fail: ... }) installs ViewPU, Column and
+ *       Text, and returns the shared node-tree core.  bootstrap.js keeps the
+ *       D0-only frame sink, layout and draw-list code on its side.
  *
- * Anti-cheat: this file installs only the globals below.  There is no {}
- * or Proxy fallback for an unimplemented name: anything absent stays absent
- * and surfaces as the runtime's own ReferenceError.  After installing, a
- * REQUIRED list (used verbatim for the FACADE-OK roster) is checked against
- * globalThis, so an install line cannot silently disappear for a name the
- * first frame never calls.  Component modifier
- * methods record values but do not lay out; dynamic state updates, dynamic
- * ForEach, List virtualization/scroll, Detail/Settings and aboutToAppear /
- * setTimeout are out of scope for this batch.
+ *   arkts/p8/build.sh                               P8 entry preload script:
+ *       hapsimFacadeInstall("p8") installs the 17 globals the committed
+ *       complex HAP's Index record loads, checks its own REQUIRED roster and
+ *       prints HAPSIM-P8-FACADE-OK.
  *
- * Globals and their real load sites (committed HAP disassembly, record
- * entry/src/main/ets/pages/Index):
- *   func_main_0: ViewPU, Reflect (runtime-provided), registerNamedRoute,
- *                ObservedPropertySimplePU, ObservedPropertyObjectPU
- *   initialRender: Column, Text, Row, Image, Button, List, ForEach,
- *                HorizontalAlign, FontWeight, ImageFit, ListItem,
- *                ViewStackProcessor
- *   SubscriberManager is loaded by the same record's aboutToBeDeleted; it is
- *   installed here because the batch covers the record, but the first frame
- *   does not call it.
+ * There is exactly one implementation of component/tree/state semantics
+ * below; the `mode` argument only selects which globals are installed and the
+ * handful of behavioural differences the two callers really have.  Keeping
+ * one file is the point: a second copy of these semantics is what the P8-C
+ * review rejected.
+ *
+ * Anti-cheat (P8 mode): only the names listed in REQUIRED are installed.
+ * There is no {} or Proxy fallback: an unimplemented name stays absent and
+ * surfaces as the runtime's own ReferenceError.  After installing, the
+ * REQUIRED list is checked against globalThis itself, so an install line for
+ * a name the first frame never calls (SubscriberManager is loaded only by
+ * aboutToBeDeleted) cannot silently disappear.
  *
  * The compiled page's `this.forEachUpdateFunction(...)` is a ViewPU method:
  * ForEach.create() only opens a node; the ViewPU method then calls the item
@@ -40,9 +33,20 @@
  * true) enters the item's deep render function, which re-enters
  * ListItem.create; the re-entry opens no second node (the compiled lazy
  * create and its paired pops cancel out), leaving one ListItem per item.
+ *
+ * Dynamic state updates, dynamic ForEach, List virtualization/scroll,
+ * Detail/Settings, aboutToAppear and setTimeout remain out of scope.
  */
-(function () {
+function hapsimFacadeInstall(mode, options) {
     "use strict";
+
+    var opts = options || {};
+    var isP8 = mode === "p8";
+    var failFn = typeof opts.fail === "function" ? opts.fail : function (reason, detail) {
+        print("HAPSIM-P8-FACADE-FAIL reason=" + reason +
+            (detail ? " detail=" + detail : ""));
+        throw new Error("p8-facade: " + reason);
+    };
 
     var root = { type: "root", children: [] };
     var stack = [root];
@@ -50,9 +54,7 @@
     var nextElmtId = 1;
 
     function fail(reason, detail) {
-        print("HAPSIM-P8-FACADE-FAIL reason=" + reason +
-            (detail ? " detail=" + detail : ""));
-        throw new Error("p8-facade: " + reason);
+        failFn(reason, detail);
     }
     function top() {
         if (stack.length <= 1) {
@@ -103,17 +105,20 @@
         }
         return String(value);
     }
-    /* Modifiers the committed Index record calls.  They record the value on
-     * the node currently being built; they deliberately do not measure or
-     * lay out.  Every component object gets real methods, never {} fallback. */
+    /* Modifiers both pages call.  They record the value on the node currently
+     * being built; they deliberately do not measure or lay out.  Every
+     * component object gets real methods, never {} fallback. */
     var MODIFIERS = ["id", "width", "height", "fontSize", "fontColor",
         "fontWeight", "backgroundColor", "onClick", "padding", "objectFit",
         "alignItems"];
-    function component(type, withLabel) {
+    function component(type, flags) {
+        var withLabel = !!(flags && flags.label);
+        var textAlways = !!(flags && flags.textAlways);
         var obj = {};
         obj.create = function (a, b) {
             var node = push(type);
-            if (!withLabel && (typeof a === "string" || typeof a === "number")) {
+            if (!withLabel && (textAlways ||
+                    typeof a === "string" || typeof a === "number")) {
                 node.text = textOf(a);
             }
             applyOptions(node, a);
@@ -135,18 +140,18 @@
         return obj;
     }
 
-    var Column = component("Column", false);
-    var Row = component("Row", false);
-    var Text = component("Text", false);
-    var Button = component("Button", true);
-    var Image = component("Image", false);
+    var Column = component("Column", null);
+    var Row = component("Row", null);
+    var Text = component("Text", { textAlways: mode === "d0" });
+    var Button = component("Button", { label: true });
+    var Image = component("Image", null);
     var imageCreate = Image.create;
     Image.create = function (a, b) {
         imageCreate(a, b);
         top().autoClose = true;
     };
-    var List = component("List", false);
-    var ForEach = component("ForEach", false);
+    var List = component("List", null);
+    var ForEach = component("ForEach", null);
 
     /* The compiled item builder re-enters ListItem.create from inside the
      * item's own deep render (deepRender -> itemCreation -> ListItem.create).
@@ -194,8 +199,17 @@
         this.isInitialRender_ = true;
     }
     ViewPU.prototype.observeComponentCreation2 = function (callback) {
-        if (typeof callback === "function") {
+        if (typeof callback !== "function") {
+            return;
+        }
+        /* The real ArkUI frontend calls the update function once with
+         * isInitialRender=true.  D0 hands the component a stable elmtId (the
+         * page does not allocate ids); the P8 record is compiled to ignore the
+         * id and renders once, so allocate the same monotonic ids ArkUI does. */
+        if (isP8) {
             callback(nextElmtId++, this.isInitialRender_);
+        } else {
+            callback(this.elmtId_, this.isInitialRender_);
         }
     };
     /* Static first build only: walk the array once, in order.  Dynamic
@@ -256,30 +270,37 @@
         Contain: 0, Cover: 1, Auto: 2, Fill: 3, ScaleDown: 4, None: 5
     };
 
-    /* Same line shape as the D0 bootstrap tree, but text values keep their
-     * spaces (only line/quote characters are neutralised) so a gate can
-     * assert the page's real strings. */
-    function quote(text) {
-        return "\"" + text.replace(/[\r\n\t]/g, " ").replace(/"/g, "'") + "\"";
-    }
-    function collect(node, out) {
-        out.push(node);
-        for (var i = 0; i < node.children.length; i++) {
-            collect(node.children[i], out);
-        }
-    }
-    function flush() {
+    /* Flatten the tree once, rejecting an unbalanced build the same way for
+     * both modes.  D0 sanitizes the strings afterwards; P8 keeps the spaces. */
+    function collect() {
         closeAuto();
         if (stack.length !== 1) {
             fail("open-tree", "depth=" + (stack.length - 1));
         }
         var nodes = [];
+        function walk(node) {
+            nodes.push(node);
+            for (var i = 0; i < node.children.length; i++) {
+                walk(node.children[i]);
+            }
+        }
         for (var i = 0; i < root.children.length; i++) {
-            collect(root.children[i], nodes);
+            walk(root.children[i]);
         }
         if (nodes.length === 0) {
             fail("empty-tree", "n=0");
         }
+        return nodes;
+    }
+
+    /* Same line shape as the D0 bootstrap tree, but P8 text values keep their
+     * spaces (only line/quote characters are neutralised) so a gate can
+     * assert the page's real strings. */
+    function quote(text) {
+        return "\"" + text.replace(/[\r\n\t]/g, " ").replace(/"/g, "'") + "\"";
+    }
+    function flush() {
+        var nodes = collect();
         frames += 1;
         var types = [];
         var texts = [];
@@ -304,42 +325,64 @@
         flush();
     }
 
-    globalThis.ViewPU = ViewPU;
-    globalThis.Column = Column;
-    globalThis.Text = Text;
-    globalThis.Row = Row;
-    globalThis.Button = Button;
-    globalThis.Image = Image;
-    globalThis.List = List;
-    globalThis.ForEach = ForEach;
-    globalThis.ListItem = ListItem;
-    globalThis.ObservedPropertySimplePU = ObservedPropertySimplePU;
-    globalThis.ObservedPropertyObjectPU = ObservedPropertyObjectPU;
-    globalThis.SubscriberManager = SubscriberManager;
-    globalThis.ViewStackProcessor = ViewStackProcessor;
-    globalThis.FontWeight = FontWeight;
-    globalThis.HorizontalAlign = HorizontalAlign;
-    globalThis.ImageFit = ImageFit;
-    globalThis.registerNamedRoute = registerNamedRoute;
+    if (isP8) {
+        globalThis.ViewPU = ViewPU;
+        globalThis.Column = Column;
+        globalThis.Text = Text;
+        globalThis.Row = Row;
+        globalThis.Button = Button;
+        globalThis.Image = Image;
+        globalThis.List = List;
+        globalThis.ForEach = ForEach;
+        globalThis.ListItem = ListItem;
+        globalThis.ObservedPropertySimplePU = ObservedPropertySimplePU;
+        globalThis.ObservedPropertyObjectPU = ObservedPropertyObjectPU;
+        globalThis.SubscriberManager = SubscriberManager;
+        globalThis.ViewStackProcessor = ViewStackProcessor;
+        globalThis.FontWeight = FontWeight;
+        globalThis.HorizontalAlign = HorizontalAlign;
+        globalThis.ImageFit = ImageFit;
+        globalThis.registerNamedRoute = registerNamedRoute;
 
-    /* The ledger is this list, not the install statements above: after the
-     * installs, check every REQUIRED name on globalThis itself.  Deleting an
-     * install line for a name the first frame does not touch (for example
-     * SubscriberManager, loaded only by aboutToBeDeleted) must still make the
-     * facade fail here, otherwise FACADE-OK would claim a global that is not
-     * there.  HAPSIM-P8-FACADE-OK reuses this same list; there is no second
-     * hand-written roster to drift. */
-    var REQUIRED = ["ViewPU", "Column", "Text", "Row", "Button", "Image",
-        "List", "ForEach", "ListItem", "ObservedPropertySimplePU",
-        "ObservedPropertyObjectPU", "SubscriberManager", "ViewStackProcessor",
-        "FontWeight", "HorizontalAlign", "ImageFit", "registerNamedRoute"];
-    for (var ri = 0; ri < REQUIRED.length; ri++) {
-        if (typeof globalThis[REQUIRED[ri]] === "undefined") {
-            print("HAPSIM-P8-FACADE-FAIL reason=missing-global name=" +
-                REQUIRED[ri]);
-            throw new Error("p8-facade: missing-global " + REQUIRED[ri]);
+        /* The ledger is this list, not the install statements above: after the
+         * installs, check every REQUIRED name on globalThis itself.  Deleting
+         * an install line for a name the first frame does not touch (for
+         * example SubscriberManager, loaded only by aboutToBeDeleted) must
+         * still make the facade fail here, otherwise FACADE-OK would claim a
+         * global that is not there.  HAPSIM-P8-FACADE-OK reuses this same
+         * list; there is no second hand-written roster to drift. */
+        var REQUIRED = ["ViewPU", "Column", "Text", "Row", "Button", "Image",
+            "List", "ForEach", "ListItem", "ObservedPropertySimplePU",
+            "ObservedPropertyObjectPU", "SubscriberManager",
+            "ViewStackProcessor", "FontWeight", "HorizontalAlign", "ImageFit",
+            "registerNamedRoute"];
+        for (var ri = 0; ri < REQUIRED.length; ri++) {
+            if (typeof globalThis[REQUIRED[ri]] === "undefined") {
+                print("HAPSIM-P8-FACADE-FAIL reason=missing-global name=" +
+                    REQUIRED[ri]);
+                throw new Error("p8-facade: missing-global " + REQUIRED[ri]);
+            }
         }
+        print("HAPSIM-P8-FACADE-OK globals=" + REQUIRED.join(",") +
+            " appStarted=false");
+    } else {
+        /* D0 refuses to shadow a real ArkUI global and refuses to install
+         * when it could not report the result. */
+        if (globalThis.ViewPU !== undefined || globalThis.Column !== undefined ||
+            globalThis.Text !== undefined) {
+            fail("facade-init", "already-present");
+        }
+        if (typeof print !== "function") {
+            fail("facade-init", "no-print");
+        }
+        globalThis.ViewPU = ViewPU;
+        globalThis.Column = Column;
+        globalThis.Text = Text;
     }
-    print("HAPSIM-P8-FACADE-OK globals=" + REQUIRED.join(",") +
-        " appStarted=false");
-})();
+
+    return {
+        root: root,
+        collect: collect,
+        ViewPU: ViewPU
+    };
+}

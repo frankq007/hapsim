@@ -381,6 +381,10 @@ pub mod reason {
     pub const HAP_NOT_ZIP: &str = "hap-not-zip";
     /// Neither `module.json` nor `config.json` is present in the archive.
     pub const HAP_ENTRY_MISSING: &str = "hap-entry-missing";
+    /// `hapsim run --entry-ohm` extracts the committed HAP's `ets/modules.abc`
+    /// to the instance before the engine executes it; the archive carrying no
+    /// such member is its own failure, not missing metadata.
+    pub const ENTRY_ABC_MISSING: &str = "entry-abc-missing";
     /// A resource limit was exceeded: the HAP file, central directory, entry
     /// count, declared uncompressed total, or an inflate output (the 1 MiB
     /// metadata cap included).

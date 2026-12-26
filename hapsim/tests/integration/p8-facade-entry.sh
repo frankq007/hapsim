@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# P8-B entry gate: run the committed complex HAP's Index record on the image
-# 1.1 runtime with the P8-B facade and assert the static first frame.
+# P8-C product entry gate: run the committed complex HAP's Index record on the
+# image 1.1 runtime through the real CLI/engine (shared facade preload) and
+# assert the static first frame.
 #
 #   p8-facade-entry.sh [--baseline FILE]
 #
 # Default (strict): exit 0 only when entry execution has no pending
-# ReferenceError AND the UITree assertions pass (node floor, title text,
+# ReferenceError AND the UITree assertions pass (node floor n>=22, title text,
 # ForEach rows in array order).  This is the production entry gate; helper
-# tests are not a substitute.
+# tests are not a substitute.  The driver builds target/debug/hapsim and the
+# image engine and invokes `hapsim run --entry-ohm/--entry-preload-abc`; the
+# test-only P8-B host is gone.
 #
 # --baseline FILE: ratchet over the committed observation in
 # tools/p8/entry-expected.tsv.  A changed missing name, an early success, a
@@ -25,7 +28,7 @@ set -euo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 baseline=
 
-usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
     case "$1" in

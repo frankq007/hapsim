@@ -1,10 +1,12 @@
-# P8-B entry ratchet baseline (real observation, 2026-12-26).
+# P8-C entry ratchet baseline (real observation, 2026-12-26).
 #
-# Produced by tests/integration/p8-facade-entry.sh against the committed
+# Produced by tests/integration/p8-facade-entry.sh through the product CLI
+# (`hapsim run --entry-ohm ... --entry-preload-abc ...`) against the committed
 # tools/apps/complex/dist/entry-default-signed.hap (sha256 verified by the
-# gate) with arkts/p8/facade.js installed.  Do not hand-edit values: rerun the
-# host and copy the observed state.  Every line is `key<TAB>value`; '#' lines
-# and blanks are ignored.
+# gate).  The facade semantics come from the shared arkts/facade/facade.js in
+# P8 mode; arkts/p8/preload.js only selects that mode.  Do not hand-edit
+# values: rerun the gate and copy the observed state.  Every line is
+# `key<TAB>value`; '#' lines and blanks are ignored.
 #
 # A red baseline (entry not yet complete) uses:
 #   state	missing

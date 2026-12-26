@@ -27,6 +27,7 @@ const vm = require("vm");
 
 const HERE = __dirname;
 const BOOTSTRAP = path.join(HERE, "bootstrap.js");
+const FACADE = path.join(HERE, "..", "facade", "facade.js");
 /* Only an explicitly configured header is read.  Without one the checked-in
  * fallback table below is authoritative, and the run says so.  An explicitly
  * configured but unreadable header is an error, never a silent fallback. */
@@ -135,8 +136,11 @@ function loadBootstrap(args, seed) {
      * evaluates a script, so strip the one `export` keyword and call main with
      * the requested argv in the same context; the module body's behaviour and
      * the exposed table are unchanged. */
+    /* bootstrap and preload share arkts/facade/facade.js; the build scripts
+     * concatenate it ahead of the consumer, so do the same here. */
     const source = fs
-        .readFileSync(BOOTSTRAP, "utf8")
+        .readFileSync(FACADE, "utf8")
+        .concat("\n", fs.readFileSync(BOOTSTRAP, "utf8"))
         .replace(/^export\s+function\s+main\s*\(/m, "function main(");
     const printed = [];
     const context = {

@@ -264,6 +264,16 @@ RUN OPTIONS
                         shim's Window ABI is self-consistent with our own
                         caller only; it is not the image libwm and carries no
                         ACE/AbilityRuntime compatibility promise
+  --entry-ohm OHM       P8-C entry productization: execute the HAP's own
+                        ets/modules.abc record named by OHM (an exact @bundle:
+                        ohm URL such as @bundle:&entry/src/main/ets/pages/Index&)
+                        instead of bootstrap.js.  Requires --hap (the abc is
+                        extracted under the instance) and --entry-preload-abc.
+                        Default off; the default conf gains no key
+  --entry-preload-abc F  facade script abc executed with JSNApi::Execute on the
+                        same VM before the entry record (requires --entry-ohm;
+                        build it with arkts/p8/build.sh).  A missing/invalid or
+                        throwing preload fails the run, never continues
   --via-emulator        install/launch the HAP on a running HarmonyOS
                         emulator over hdc and collect screenshot, UITree and
                         hilog.  Default off; no engine is launched.  Cannot be
@@ -1154,6 +1164,11 @@ struct ParsedRun {
     frame_format: Option<FrameFormat>,
     frame_force: bool,
     with_wm: bool,
+    /// P8-C entry productization.  Both must be set together; `entry_ohm`
+    /// selects the HAP's own record and `entry_preload_abc` the facade script
+    /// executed on the same VM first.  `None` keeps the bootstrap path.
+    entry_ohm: Option<String>,
+    entry_preload_abc: Option<PathBuf>,
     // --via-emulator (default off): a separate execution path over hdc.
     via_emulator: bool,
     emulator_dir: Option<PathBuf>,
@@ -1310,6 +1325,8 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
         frame_format: None,
         frame_force: false,
         with_wm: false,
+        entry_ohm: None,
+        entry_preload_abc: None,
         via_emulator: false,
         emulator_dir: None,
         device_id: None,
@@ -1389,6 +1406,17 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
             }
             "--frame-force" => parsed.frame_force = true,
             "--with-wm" => parsed.with_wm = true,
+            "--entry-ohm" => {
+                parsed.entry_ohm = Some(take_value(head, &mut i, "--entry-ohm", inline)?)
+            }
+            "--entry-preload-abc" => {
+                parsed.entry_preload_abc = Some(PathBuf::from(take_value(
+                    head,
+                    &mut i,
+                    "--entry-preload-abc",
+                    inline,
+                )?))
+            }
             "--via-emulator" => parsed.via_emulator = true,
             "--emulator-dir" => {
                 parsed.emulator_dir = Some(PathBuf::from(take_value(
@@ -1470,6 +1498,20 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
             "run: --config-only and --dry-run are mutually exclusive",
         ));
     }
+    match (&parsed.entry_ohm, &parsed.entry_preload_abc) {
+        (None, None) => {}
+        (Some(_), Some(_)) => {}
+        (Some(_), None) => {
+            return Err(Error::usage(
+                "run: --entry-ohm requires --entry-preload-abc (the facade script abc)",
+            ))
+        }
+        (None, Some(_)) => {
+            return Err(Error::usage(
+                "run: --entry-preload-abc requires --entry-ohm (the record to execute)",
+            ))
+        }
+    }
     validate_emulator_flags(&parsed)?;
     parsed.want = hapsim_plan::parse_want(&want_tokens)?;
     Ok(parsed)
@@ -1509,6 +1551,10 @@ fn validate_emulator_flags(parsed: &ParsedRun) -> Result<()> {
         ("--with-arkui", parsed.with_arkui),
         ("--with-wm", parsed.with_wm),
         ("--with-etsstdlib", parsed.with_etsstdlib),
+        (
+            "--entry-ohm",
+            parsed.entry_ohm.is_some() || parsed.entry_preload_abc.is_some(),
+        ),
         ("--frame-out", parsed.frame_out.is_some()),
         ("--frame-size", parsed.frame_size.is_some()),
         ("--frame-format", parsed.frame_format.is_some()),
@@ -1593,7 +1639,10 @@ fn run_cmd(args: &[String]) -> Result<u8> {
                 ),
             ));
         }
-        if preflight_only {
+        // Entry mode still needs the plan/conf on --config-only/--dry-run so
+        // the new keys are inspectable; it continues through the normal
+        // path, where extraction and conf rendering happen without launch.
+        if preflight_only && parsed.entry_ohm.is_none() {
             print_preflight(&preflight, parsed.json);
             return Ok(0);
         }
@@ -1665,6 +1714,13 @@ fn run_cmd(args: &[String]) -> Result<u8> {
         frame_format: parsed.frame_format,
         frame_force: parsed.frame_force,
         with_wm: parsed.with_wm,
+        entry: match (parsed.entry_ohm, parsed.entry_preload_abc) {
+            (Some(ohm), Some(preload_abc)) => Some(hapsim_plan::EntryInput {
+                ohm,
+                preload_abc,
+            }),
+            _ => None,
+        },
     };
     let plan = options.plan()?;
     let paths = LaunchPaths::resolve(parsed.host, parsed.sysroot, parsed.engine)?;
@@ -1887,6 +1943,7 @@ fn run_emulator(parsed: &ParsedRun) -> Result<u8> {
         frame_format: None,
         frame_force: false,
         with_wm: false,
+        entry: None,
     };
     let plan = options.plan()?;
     let emulator_dir = match &parsed.emulator_dir {

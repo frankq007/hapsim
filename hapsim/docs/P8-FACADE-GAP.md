@@ -553,10 +553,14 @@ Index record。实测结论：
 `FACADE ok=0`，entry 红。两种都恢复后 strict 绿。缺失/失败名来自运行时与
 facade 的真实检查，不是门禁猜的。
 
-### 9.3 实现集合（`arkts/p8/facade.js`，17 个全局）
+### 9.3 实现集合（shared `arkts/facade/facade.js` 的 P8 模式，17 个全局）
 
-facade 是**普通 script**（`es2abc` 不加 `--module`），由
-`tools/p8/entry_host.c` 在 `ExecuteModuleBufferSecure` 之前执行。它只安装
+> **P8-C 更新**：以下语义现已移入唯一实现 `arkts/facade/facade.js`；
+> `arkts/p8/preload.js` 只是选择 P8 模式的薄壳，`tools/p8/entry_host.*`
+> 已删除。执行者是产品 engine/runtime-shim（见 §10）。
+
+facade 是**普通 script**（`es2abc` 不加 `--module`），由 engine 在
+`ExecuteModuleBufferSecure` 之前用 `JSNApi::Execute` 执行。它只安装
 下列名字，**没有** `{}`/Proxy 兜底：未实现的名字保持不存在，运行时照常抛
 `ReferenceError`。安装完成后、打印 FACADE-OK 之前，facade 用自己的
 `REQUIRED` 清单逐项检查 `typeof globalThis[name] !== "undefined"`：缺任何
@@ -596,22 +600,23 @@ complex Index 的 15 个缺失名中，本批覆盖 14 个；`setTimeout` 仍未
 
 ### 9.5 entry 门禁与 P8-A 加载点门禁的区别
 
-| | P8-A `p8-facade-gate.sh` | P8-B `p8-facade-entry.sh` |
+| | P8-A `p8-facade-gate.sh` | P8-B/P8-C `p8-facade-entry.sh` |
 |---|---|---|
 | 对象 | 3 个 committed HAP 的 9 条 page/ability record | complex HAP 的 `Index` 一条 record |
-| 执行方式 | 生成 probe 脚本，逐全局 `try { var v = NAME }` | 真实 HAP `ets/modules.abc` 经 `ExecuteModuleBufferSecure` 执行，先跑 facade script |
-| 判定 | per-record MISSING 普查 + present 归属 + 断言表 + sentinel | pending 异常 + UITree 节点下限 + 文本/顺序断言 |
-| 当前状态 | **strict 红（59 行 / 22 唯一）**，baseline 绿；本批**未改动**其基线/断言表 | strict 绿；baseline 绿 |
+| 执行方式 | 生成 probe 脚本，逐全局 `try { var v = NAME }` | 产品 CLI `hapsim run --entry-ohm/--entry-preload-abc`；engine 先跑 preload script，再以 `ExecuteModuleBufferSecure` 执行 HAP `ets/modules.abc` |
+| 判定 | per-record MISSING 普查 + present 归属 + 断言表 + sentinel | pending 异常 + UITree 节点下限（`n>=22`）+ 文本/顺序断言 |
+| 当前状态 | **strict 红（59 行 / 22 唯一）**，baseline 绿；P8-C**未改动**其基线/断言表 | strict 绿；baseline 绿 |
 | 红意味着 | 加载面仍有未实现/未归属的全局（跨 3 app） | 真实 entry 抛错、树为空/过小、标题或行文本缺失/错序、baseline 漂移 |
 
-P8-A strict 仍红是**另一个断言对象**：它统计 3 个 app 的加载面，且本批按
-spec 不更新它的 `implemented.txt`/`expected-gap.tsv`（P8-B 的 facade 是独立
-脚本，不改变 D0 facade）。不能把 entry 绿解释成 P8-A 缺口已关闭。
+P8-A strict 仍红是**另一个断言对象**：它统计 3 个 app 的加载面，且 P8-C 按
+spec 不更新它的 `implemented.txt`/`expected-gap.tsv`（P8-A 的 probe 仍是
+host engine 的加载面普查，不因 shared facade 改变）。不能把 entry 绿解释成
+P8-A 缺口已关闭。P8-C 后 strict 仍是 59 行 / 22 唯一，未增加。
 
 entry 门禁固定断言（常量在 `tools/p8/p8_entry.py`，来源是 committed
 `Index.ets` 首帧）：
 
-- `n >= 12`（空 `Column`/`Text` 只有 2–3 个节点，必红）；
+- `n >= 22`（P8-C 产品入口守卫；空 `Column`/`Text` 只有 2–3 个节点，必红）；
 - 文本含标题 `P6 COMPLEX HOME`；
 - 恰好 5 行 `OPEN alpha/bravo/charlie/delta/echo`，顺序与数组一致；
 - 至少出现 `OPEN alpha`。
@@ -623,11 +628,12 @@ entry 门禁固定断言（常量在 `tools/p8/p8_entry.py`，来源是 committe
 
 ### 9.6 默认路径不变与反作弊
 
-- `bootstrap.js` 一字未改；`--with-arkui` 不带新开关时没有新全局、没有新
-  事件，`p5d0.sh` 逐字节比对通过。
-- 新 facade 只在 `entry_host` 收到 `--hapsim-p8-facade <abc>` 时执行；执行
-  成功打印独立的 `HAPSIM-P8-FACADE-OK globals=… appStarted=false`，不与 D0
-  的 `HAPSIM-ARKUI-FACADE-OK` 混用；`globals=` 就是自检用的 `REQUIRED`
+- `bootstrap.js` 现在调用 shared `arkts/facade/facade.js` 的 D0 模式（3 全局
+  + frame sink），但 `--with-arkui` 不带新开关时没有新全局、没有新事件，
+  `p5d0.sh`/`p5d1.sh` 逐字节断言仍绿（§10）。
+- 新 facade 只在 conf 带 `entry_ohm` 时由 engine 执行；执行成功打印独立的
+  `HAPSIM-P8-FACADE-OK globals=… appStarted=false`，不与 D0 的
+  `HAPSIM-ARKUI-FACADE-OK` 混用；`globals=` 就是自检用的 `REQUIRED`
   清单（见 §9.3）。
 - 无 `{}`/Proxy 兜底。突变自检分两组、都要求 `cp` 恢复后 strict 绿：
   ① 删 `FontWeight` 的安装行 + `REQUIRED` 条目 → 真实 record 抛
@@ -661,4 +667,85 @@ tests/integration/p8-facade-entry-baseline-negative.sh
 ```
 
 退出码：0 绿；1 entry/断言/baseline 漂移；2 前置缺失（sysroot、HAP/sha、
-es2abc、OHOS clang、baseline）。120 s wrapper 超时映射成显式红，不是成功。
+es2abc、cargo、baseline）。120 s wrapper 超时映射成显式红，不是成功。
+
+## 10. P8-C：把真实 HAP entry 产品化（消灭第二份 facade）
+
+P8-B 用测试专用 C host（`tools/p8/entry_host.c`）证明了 Index record 能在
+镜像 1.1 运行时执行；P8-C 按“先产品化，后补功能”把它变成产品路径。
+
+### 10.1 架构
+
+- **唯一 facade 实现**：`arkts/facade/facade.js`，函数
+  `hapsimFacadeInstall(mode, options)`。
+  - `mode="d0"`：安装 `ViewPU`/`Column`/`Text` 并返回共享 tree core；
+    `bootstrap.js` 保留 D0 专属的 frame sink、layout/draw 与失败措辞。
+  - `mode="p8"`：安装 17 个全局、跑 `REQUIRED` 自检并打印
+    `HAPSIM-P8-FACADE-OK`，以及 `HAPSIM-VIEW-TREE`/`HAPSIM-P8-ENTRY-FRAME`。
+  - 两个 build script（`arkts/bootstrap/build.sh`、`arkts/page/build.sh`）
+    把 shared 源码拼到 `bootstrap.js` 前；`arkts/p8/build.sh` 拼到薄壳
+    `arkts/p8/preload.js` 前。`arkts/p8/facade.js` 与 `entry_host.*` 已删除。
+- **engine/runtime-shim entry 模式**（默认关闭）：CLI 写 conf 键
+  `entry_ohm`（原样 ohm URL）与 `entry_preload_abc`；engine 顺序为
+  `CreateJSVM` → 可选 etsstdlib（entry 模式拒绝）→ `JSNApi::Execute`
+  preload → `ExecuteModuleBufferSecure(classpath=提取的 HAP
+  ets/modules.abc, entry_ohm)`。**不求 main 导出、不调 main(args)**；成功
+  即模块执行且无 pending。关闭时 conf 无任何新键。
+- **CLI**：`hapsim run --hap … --entry-ohm OHM --entry-preload-abc ABC`
+  （`--config-only`/`--dry-run` 可检查 conf/plan）。`hapsim-run` 在实例
+  目录下提取 `ets/modules.abc`；ohm 与 preload 路径原样写入，不做点转斜杠。
+- **门禁** `tests/integration/p8-facade-entry.sh` 不再构建测试 host，而是
+  构建并调用真实 `target/debug/hapsim`，从 CLI 入口跑到首帧。
+
+### 10.2 D0 与 P8 的差异如何用 `mode` 编码
+
+| 行为 | D0 | P8 |
+|---|---|---|
+| 安装全局 | 3 | 17 + REQUIRED 自检 |
+| `observeComponentCreation2` 的 id | `this.elmtId_` | 递增 `nextElmtId++` |
+| `Text.create` 文本 | 总是 `String(value)` | 仅 string/number |
+| 树文本 | `sanitizeToken`（空格→下划线风格） | `quote()`（保留空格，只中和 CR/LF/TAB/引号） |
+| frame sink / draw | 有 | 无 |
+
+### 10.3 失败分型（全部 `appStarted=false`）
+
+| reason | exit | 触发 |
+|---|---:|---|
+| `entry-abc-missing` | 2 | HAP 无 `ets/modules.abc`（CLI） |
+| `entry-preload-missing` | 2 | preload abc 空/缺失/不可读 |
+| `entry-preload-invalid` | 2 | preload 非 panda abc |
+| `entry-preload-failed` | 1 | preload `Execute` 失败或有 pending（如 REQUIRED 抛错） |
+| `entry-record-missing` | 2 | 运行时 `Cannot find module … which is application Entry Point` |
+| `entry-module-failed` | 1 | record 求值失败（如 `ReferenceError`）或无法证明成功 |
+
+成功发 `HAPSIM-ENTRY-OK`（不是 `HAPSIM-BOOTSTRAP-OK`），fd 3 为
+`reason=ok appStarted=false bootstrapOnly=false`。记录异常时
+`native/runtime-shim` 在 stderr 打印 `HAPSIM-ENTRY-EXCEPTION
+name=… message="…"`，门禁从 `message` 的 `X is not defined` 读出缺失全局，
+因此突变组 1 仍得到 `HAPSIM-P8-ENTRY-MISSING name=FontWeight`。
+
+### 10.4 仍然只有一份的与仍然未共享的
+
+- 组件/tree/state/枚举/`ListItem`/`ViewPU` 语义：**只有一份**（shared）。
+- D0 专属的 frame sink、`utf8Hex`、`layoutNode`、`buildDrawList` 仍在
+  `bootstrap.js`：它们只服务 `--frame-out`/D1，与 entry 无关；P8 模式
+  不安装、不引用。
+- 仍未实现（范围只有 Index 首帧）：Detail/Settings、动态 ForEach、List
+  虚拟化/滚动、`setTimeout`/`aboutToAppear`、事件派发、真实布局与渲染。
+- 仍未类型化：`HAPSIM-ENTRY-EXCEPTION` 只区分“缺模块/Cannot find module”
+  与“其它模块异常”；其它异常不细分 JS 错误类型（仍带 message 供阅读）。
+
+### 10.5 复现命令（P8-C）
+
+```bash
+tests/integration/p8-facade-entry.sh
+tests/integration/p8-facade-entry.sh --baseline tools/p8/entry-expected.tsv
+tests/integration/p8-facade-entry-mutation.sh
+tests/integration/p8-facade-entry-baseline-negative.sh
+tests/integration/p8-facade-gate.sh; echo rc=$?
+tests/integration/p8-facade-gate.sh --baseline tools/p8/expected-gap.tsv
+tests/integration/p5d0.sh
+tests/integration/p5d1.sh
+cargo test --workspace
+python3 tools/docs-token-check.py
+```

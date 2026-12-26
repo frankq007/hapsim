@@ -564,10 +564,14 @@ export function main(args) {
      *   HAPSIM-ARKUI-FAIL reason=sink-call detail=missing|throw
      */
     var ArkUI = (function () {
-        var rootNode = null;
-        var stack = null;
         var frameCount = 0;
         var installed = false;
+        /* The shared facade (arkts/facade/facade.js, concatenated ahead of
+         * this file by arkts/bootstrap/build.sh) owns the node tree and the
+         * ViewPU/Column/Text semantics.  This IIFE keeps only the D0-only
+         * frame sink, layout and draw-list code; P8 installs the same core
+         * with a different mode. */
+        var shared = null;
         /* P5-D1 frame mode: requested only through --frame-out, which the
          * engine signals with --hapsim-frame-size WxH.  Off by default, so
          * the D0 output is byte-identical. */
@@ -601,46 +605,6 @@ export function main(args) {
             print("HAPSIM-ARKUI-FAIL reason=" + sanitizeToken(reason) +
                 (detail ? " detail=" + sanitizeToken(detail) : "") +
                 " appStarted=false");
-        }
-
-        function pushNode(type, text, options) {
-            if (stack === null || stack.length === 0) {
-                arkuiFail("open-tree", type);
-            }
-            var node = { type: type, children: [] };
-            if (text !== undefined) {
-                node.text = text;
-            }
-            if (options !== null && typeof options === "object") {
-                if (typeof options.space === "number") {
-                    node.space = options.space;
-                }
-                if (typeof options.padding === "number") {
-                    node.padding = options.padding;
-                }
-                if (typeof options.fontSize === "number") {
-                    node.fontSize = options.fontSize;
-                }
-            }
-            stack[stack.length - 1].children.push(node);
-            stack.push(node);
-        }
-        function popNode(type) {
-            if (stack === null || stack.length <= 1) {
-                arkuiFail("unbalanced-pop", type);
-            }
-            var top = stack[stack.length - 1];
-            if (top.type !== type) {
-                arkuiFail("pop-mismatch", type + "!=" + top.type);
-            }
-            stack.pop();
-        }
-
-        function collect(node, out) {
-            out.push(node);
-            for (var i = 0; i < node.children.length; i++) {
-                collect(node.children[i], out);
-            }
         }
 
         /* Default host sink: it only records the call.  In D0 that is the
@@ -733,8 +697,8 @@ export function main(args) {
             lines.push("size=" + frameW + "x" + frameH);
             lines.push("bg=" + BG_COLOR);
             var y = 0;
-            for (var i = 0; i < rootNode.children.length; i++) {
-                y += layoutNode(rootNode.children[i], 0, y, lines);
+            for (var i = 0; i < shared.root.children.length; i++) {
+                y += layoutNode(shared.root.children[i], 0, y, lines);
             }
             /* Build with repeated += so the value is a real ConsString rope,
              * not an already-flat join result.  Measured on this image: the
@@ -759,19 +723,10 @@ export function main(args) {
         }
 
         function flush() {
-            if (rootNode === null || stack === null) {
+            if (shared === null) {
                 arkuiFail("empty-tree", "no-build");
             }
-            if (stack.length !== 1) {
-                arkuiFail("open-tree", "depth=" + (stack.length - 1));
-            }
-            var nodes = [];
-            for (var i = 0; i < rootNode.children.length; i++) {
-                collect(rootNode.children[i], nodes);
-            }
-            if (nodes.length === 0) {
-                arkuiFail("empty-tree", "n=0");
-            }
+            var nodes = shared.collect();
             var types = [];
             var texts = [];
             for (var k = 0; k < nodes.length; k++) {
@@ -810,49 +765,12 @@ export function main(args) {
             frameCount: function () { return frameCount; }
         };
 
-        var ViewPU = function (parent, localStorage, elmtId) {
-            this.parent_ = parent === undefined ? null : parent;
-            this.localStorage_ = localStorage;
-            this.elmtId_ = elmtId === undefined ? -1 : elmtId;
-            this.isInitialRender_ = true;
-        };
-        ViewPU.prototype.observeComponentCreation2 = function (callback) {
-            /* The real ArkUI frontend calls the update function once with
-             * isInitialRender=true and then on state changes.  D0 is a single
-             * build, so exactly once. */
-            callback(this.elmtId_, this.isInitialRender_);
-        };
-        ViewPU.prototype.aboutToBeDeleted = function () {};
-
-        var Column = {
-            create: function (options) { pushNode("Column", undefined, options); },
-            pop: function () { popNode("Column"); }
-        };
-        var Text = {
-            create: function (value, options) {
-                pushNode("Text", String(value === undefined || value === null ? "" : value),
-                    options);
-            },
-            pop: function () { popNode("Text"); }
-        };
-
         return {
             install: function () {
                 if (installed) {
                     return { code: 0 };
                 }
-                if (globalThis.ViewPU !== undefined || globalThis.Column !== undefined ||
-                    globalThis.Text !== undefined) {
-                    arkuiFail("facade-init", "already-present");
-                }
-                if (typeof print !== "function") {
-                    arkuiFail("facade-init", "no-print");
-                }
-                rootNode = { type: "root", children: [] };
-                stack = [rootNode];
-                globalThis.ViewPU = ViewPU;
-                globalThis.Column = Column;
-                globalThis.Text = Text;
+                shared = hapsimFacadeInstall("d0", { fail: arkuiFail });
                 globalThis.__hapsim_frameSink = defaultSink;
                 globalThis.__hapsim_arkui = api;
                 installed = true;
@@ -863,7 +781,8 @@ export function main(args) {
             },
             /* Not an API: the Node selftest drives the failure paths. */
             emitFail: emitArkuiFail,
-            ViewPU: ViewPU
+            /* The shared constructor, for tests that inspect the prototype. */
+            viewPU: function () { return shared === null ? null : shared.ViewPU; }
         };
     })();
 

@@ -1042,6 +1042,24 @@ static void emit_bootstrap_success(const char *instance, const char *dir,
                hapsim_event_value(&ev, abc));
 }
 
+/* P8-C entry success.  Deliberately not BOOTSTRAP-OK: bootstrap.js never ran
+ * and appStarted is false, but bootstrapOnly is false too (no bootstrap
+ * module/export started).  HAPSIM-ENTRY-OK names the exact ohm URL and the
+ * extracted abc the engine actually executed. */
+static void emit_entry_success(const char *instance, const char *dir,
+                               size_t params, const char *abc,
+                               const char *ohm)
+{
+    HapsimEventValues ev = {0};
+    printf("HAPSIM-ENGINE-READY instance=%s dir=%s params=%zu runtime=arkvm "
+           "appStarted=false bootstrapOnly=false\n",
+           hapsim_event_value(&ev, instance),
+           hapsim_event_value(&ev, dir), params);
+    printf("HAPSIM-ENTRY-OK instance=%s ohm=%s abc=%s\n",
+           hapsim_event_value(&ev, instance), hapsim_event_value(&ev, ohm),
+           hapsim_event_value(&ev, abc));
+}
+
 /* P5-B: a forwarded shim entry that could not reach the real library writes a
  * status file (HAPSIM_SHIM_STATUS, per instance).  It is a process-level fact,
  * not a legitimate zero result, so the engine maps it to the existing
@@ -1190,6 +1208,33 @@ static void runtime_result_fields(HapsimRuntimeResult result, const char **reaso
     case HAPSIM_RUNTIME_WM_DESTROY_FAILED:
         *reason = "wm-destroy-failed";
         *code = 2;
+        break;
+    /* P8-C entry mode.  ENTRY_OK reuses the internal "ok" token so the fd 3
+     * status line keeps its schema; the launcher's success branch emits the
+     * ENTRY-OK event instead of BOOTSTRAP-OK. */
+    case HAPSIM_RUNTIME_ENTRY_OK:
+        *reason = "ok";
+        *code = 0;
+        break;
+    case HAPSIM_RUNTIME_ENTRY_PRELOAD_MISSING:
+        *reason = "entry-preload-missing";
+        *code = 2;
+        break;
+    case HAPSIM_RUNTIME_ENTRY_PRELOAD_INVALID:
+        *reason = "entry-preload-invalid";
+        *code = 2;
+        break;
+    case HAPSIM_RUNTIME_ENTRY_PRELOAD_FAILED:
+        *reason = "entry-preload-failed";
+        *code = 1;
+        break;
+    case HAPSIM_RUNTIME_ENTRY_RECORD_MISSING:
+        *reason = "entry-record-missing";
+        *code = 2;
+        break;
+    case HAPSIM_RUNTIME_ENTRY_MODULE_FAILED:
+        *reason = "entry-module-failed";
+        *code = 1;
         break;
     default:
         *reason = "internal-error";
@@ -1614,6 +1659,14 @@ int main(int argc, char **argv)
     if (v[0] != '\0')
         note("engine: arkui_page_exports %s\n", v);
     free(v);
+    v = conf_join(&conf, "entry_ohm", "");
+    if (v[0] != '\0')
+        note("engine: entry_ohm %s\n", v);
+    free(v);
+    v = conf_join(&conf, "entry_preload_abc", "");
+    if (v[0] != '\0')
+        note("engine: entry_preload_abc %s\n", v);
+    free(v);
     v = conf_join(&conf, "instance_root", "");
     note("engine: instance_root %s\n", v);
     free(v);
@@ -1674,6 +1727,11 @@ int main(int argc, char **argv)
     char *arkui_page_exports = conf_join(&conf, "arkui_page_exports", "");
     char *arkui_page_module = conf_join(&conf, "arkui_page_module", "");
     char *arkui_page_entry = conf_join(&conf, "arkui_page_entry", "");
+    /* P8-C entry mode.  Absent by default; only `hapsim run --entry-ohm`
+     * writes these keys. */
+    char *entry_ohm = conf_join(&conf, "entry_ohm", "");
+    char *entry_preload_abc = conf_join(&conf, "entry_preload_abc", "");
+    int entry_on = entry_ohm[0] != '\0';
     /* P5-D1 software frame sink.  Absent by default; only --frame-out writes
      * these keys, and only together with --with-arkui. */
     char *frame_out = conf_join(&conf, "frame_out", "");
@@ -1727,6 +1785,41 @@ int main(int argc, char **argv)
         note("engine: wm_on requires frame_out\n");
         printf("HAPSIM-WM-FAIL reason=wm-without-frame appStarted=false\n");
         status_fail("wm-without-frame", 2);
+    }
+    /* P8-C entry mode.  A tampered conf that sets only the preload, or mixes
+     * entry with the bootstrap/page/frame shapes, is rejected before any
+     * runtime work.  The preload is preflighted here so a missing or
+     * non-panda facade abc gets its own reason, like the page abc does; the
+     * shim repeats the checks so it also fails closed on its own. */
+    if (entry_preload_abc[0] != '\0' && !entry_on)
+        hapsim_die_reason("config-error",
+                          "entry_preload_abc requires entry_ohm");
+    if (entry_on) {
+        if (arkui_on || frame_on || wm_on)
+            hapsim_die_reason("config-error",
+                              "entry_ohm cannot be combined with the "
+                              "arkui_page/frame/window keys");
+        if (etsstdlib_abc[0] != '\0')
+            hapsim_die_reason("config-error",
+                              "entry_ohm cannot be combined with etsstdlib_abc");
+        if (entry_preload_abc[0] == '\0') {
+            note("engine: entry_ohm requires entry_preload_abc\n");
+            status_fail("entry-preload-missing", 2);
+        }
+        if (access(entry_preload_abc, R_OK) != 0) {
+            note("engine: entry_preload_abc not found: %s\n", entry_preload_abc);
+            status_fail("entry-preload-missing", 2);
+        }
+#ifndef HAPSIM_NO_RUNTIME
+        /* The host build has no panda reader; it fails at runtime-stub anyway.
+         * The runtime build rejects a non-panda preload before libpandafile
+         * (which aborts on some bad files) ever sees it. */
+        if (!has_panda_magic(entry_preload_abc)) {
+            note("engine: entry_preload_abc is not a panda abc: %s\n",
+                 entry_preload_abc);
+            status_fail("entry-preload-invalid", 2);
+        }
+#endif
     }
 #ifndef HAPSIM_NO_RUNTIME
     g_status.runtime = "arkvm";
@@ -1825,6 +1918,8 @@ int main(int argc, char **argv)
         .frame_force = frame_force,
         .wm_on = wm_on,
         .instance_name = instance,
+        .entry_ohm = entry_on ? entry_ohm : NULL,
+        .entry_preload_abc = entry_on ? entry_preload_abc : NULL,
     };
     HapsimRuntimeResult result = hapsim_runtime_start(&config);
     free(bootstrap_argv);
@@ -1854,6 +1949,10 @@ int main(int argc, char **argv)
         status_fail("symbols", 3);
     } else if (code != 0) {
         status_fail(reason, code);
+    } else if (result == HAPSIM_RUNTIME_ENTRY_OK) {
+        /* P8-C entry success: the record ran, not the bootstrap. */
+        emit_entry_success(instance, instance_dir, params.len, effective_abc,
+                           entry_ohm);
     } else {
         /* Plan A success event: HAPSIM-BOOTSTRAP-OK + reason=ok.  A missing
          * pending symbol degrades to reason=bootstrap-unverified and no
@@ -1887,6 +1986,8 @@ int main(int argc, char **argv)
     free(frame_format);
     free(frame_force_text);
     free(wm_on_text);
+    free(entry_ohm);
+    free(entry_preload_abc);
     param_free(&params);
     conf_free(&conf);
     return 0;

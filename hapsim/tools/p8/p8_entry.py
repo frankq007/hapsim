@@ -1,6 +1,17 @@
 #!/usr/bin/env python3
-"""P8-B entry gate: execute the committed complex HAP's Index record on the
-image 1.1 runtime with the P8-B facade and assert the first static frame.
+"""P8-C entry gate: drive the *product* CLI to the committed HAP's Index first
+frame and assert it.
+
+The gate no longer builds a test-only host.  It builds the real artifacts
+(`target/debug/hapsim`, `native/engine/out/hapsim_engine_ohos`, and the P8
+preload abc from the single shared `arkts/facade/facade.js`) and runs:
+
+    hapsim run com.hapsim.p6complex --hap <committed HAP>
+        --entry-ohm '@bundle:&entry/src/main/ets/pages/Index&'
+        --entry-preload-abc <preload.abc> ...
+
+so the path under test is exactly the product path: CLI -> launcher.conf ->
+engine/runtime-shim -> preload script -> HAP's own ets/modules.abc record.
 
 Two modes, one gate (wired through tests/integration/p8-facade-entry.sh):
 
@@ -13,9 +24,6 @@ Two modes, one gate (wired through tests/integration/p8-facade-entry.sh):
                      A changed missing name, an early success, or a changed
                      tree is HAPSIM-P8-ENTRY-BASELINE-MISMATCH, exit 1.
 
-The gate is red until the facade owns the real global surface; the baseline
-records only what the host actually observed, never a hand-written name.
-
 Fixed tokens:
     HAPSIM-P8-ENTRY-START record=... ohm=...
     HAPSIM-P8-ENTRY-MISSING name=<name> stage=<n>
@@ -27,12 +35,6 @@ Fixed tokens:
     HAPSIM-P8-ENTRY-BASELINE-MISMATCH expected=... observed=...
     HAPSIM-P8-ENTRY-BASELINE-MISMATCH expected=duplicate-key observed=<key>
     HAPSIM-P8-ENTRY-SKIPPED reason=...        (prerequisite missing, exit 2)
-
-The HAP, record and replay contracts are not modified: the gate reads the
-committed HAP's sha256 sidecar and extracts ets/modules.abc to a scratch
-directory.  The facade is installed only because the gate passes
---hapsim-p8-facade to tools/p8/entry_host; the default engine path is
-untouched.
 """
 
 from __future__ import annotations
@@ -46,12 +48,12 @@ import subprocess
 import sys
 import tempfile
 import time
-import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 
 HAP = REPO / "tools" / "apps" / "complex" / "dist" / "entry-default-signed.hap"
+BUNDLE = "com.hapsim.p6complex"
 RECORD = "entry.src.main.ets.pages.Index"
 # The committed modules.abc stores the record key with ampersands:
 #   &entry/src/main/ets/pages/Index&
@@ -66,24 +68,18 @@ EXPECTED_TITLE = "P6 COMPLEX HOME"
 EXPECTED_ITEMS = ["OPEN alpha", "OPEN bravo", "OPEN charlie", "OPEN delta",
                   "OPEN echo"]
 
-# The real tree has 22 nodes: Column, 8 fixed children, List+ForEach, and five
-# ListItem>Button rows.  An empty/placeholder Column>Text tree is 2 or 3
-# nodes, so 12 rejects a stub while leaving room for minor node bookkeeping.
-MIN_NODES = 12
+# The real tree has exactly 22 nodes (Column, 8 fixed children, List+ForEach,
+# and five ListItem>Button rows).  Requiring n>=22 is the P8-C product-entry
+# guard: a placeholder Column>Text tree cannot pass.
+MIN_NODES = 22
 
-ENTRY_TIMEOUT = 30
+ENTRY_TIMEOUT = 60
 TOTAL_BUDGET = 120.0
 
-DEFAULT_DISASM = "/opt/command-line-tools/sdk/default/openharmony/toolchains/ark_disasm"
 DEFAULT_ES2ABC = (
     "/opt/command-line-tools/sdk/default/openharmony/ets/build-tools/"
     "ets-loader/bin/ark/build/bin/es2abc"
 )
-DEFAULT_CLANG = (
-    "/opt/command-line-tools/sdk/default/openharmony/native/llvm/bin/"
-    "x86_64-unknown-linux-ohos-clang"
-)
-
 TREE_RE = re.compile(
     r"^HAPSIM-VIEW-TREE n=(\d+) types=(\S+) text=(.*) appStarted=false$"
 )
@@ -122,8 +118,9 @@ def verify_hap() -> str:
 
 def image_libpath(sysroot: Path) -> str:
     """Same LD_LIBRARY_PATH order as `hapsim run --config-only`; the dev
-    sysroot keeps libffrt under lib64/ndk, so prepend that when lib64 lacks
-    it (the p5d0 host-pack overlay does the same with a symlink)."""
+    sysroot keeps libffrt under lib64/ndk, so prepend that when lib64 lacks it.
+    The CLI's engine spawn inherits this environment (the shim is not
+    injected), so the engine and libark resolve their dependencies."""
     h = sysroot / "system"
     parts = [
         h / "lib64",
@@ -155,7 +152,24 @@ def image_libpath(sysroot: Path) -> str:
     return ":".join(str(p) for p in extra + parts)
 
 
-def prerequisites() -> dict[str, Path]:
+def find_cargo() -> tuple[list[str], dict]:
+    env = os.environ.copy()
+    toolchain = REPO / ".work" / "toolchain"
+    cargo = os.environ.get("CARGO")
+    if cargo:
+        return [cargo], env
+    which = shutil.which("cargo")
+    if which:
+        return [which], env
+    local = toolchain / "cargo" / "bin" / "cargo"
+    if local.is_file():
+        env["RUSTUP_HOME"] = str(toolchain / "rustup")
+        env["CARGO_HOME"] = str(toolchain / "cargo")
+        return [str(local)], env
+    raise PrereqMissing("HAPSIM-P8-ENTRY-SKIPPED reason=cargo")
+
+
+def prerequisites() -> dict:
     sysroot = Path(os.environ.get("HAPSIM_IMAGE_SYSROOT",
                                   REPO / ".work" / "sysroot"))
     loader = sysroot / "system" / "lib" / "ld-musl-x86_64.so.1"
@@ -163,31 +177,15 @@ def prerequisites() -> dict[str, Path]:
     if not loader.is_file() or not ark.is_file():
         raise PrereqMissing("HAPSIM-P8-ENTRY-SKIPPED reason=image-sysroot")
     es2abc = Path(os.environ.get("ES2ABC", DEFAULT_ES2ABC))
-    clang = Path(os.environ.get("OHOS_CLANG", DEFAULT_CLANG))
     if not es2abc.is_file():
         raise PrereqMissing("HAPSIM-P8-ENTRY-SKIPPED reason=es2abc")
-    if not clang.is_file():
-        raise PrereqMissing("HAPSIM-P8-ENTRY-SKIPPED reason=ohos-clang")
-    return {"sysroot": sysroot, "loader": loader, "ark": ark,
-            "es2abc": es2abc, "clang": clang}
-
-
-def extract_modules(scratch: Path) -> Path:
-    dest = scratch / "modules.abc"
-    try:
-        with zipfile.ZipFile(HAP) as zf:
-            with zf.open("ets/modules.abc") as src, dest.open("wb") as out:
-                shutil.copyfileobj(src, out)
-    except (zipfile.BadZipFile, KeyError) as exc:
-        raise GateRed(
-            "HAPSIM-P8-ENTRY-ASSERT-FAIL reason=modules-abc-missing detail=%s"
-            % exc
-        )
-    return dest
+    cargo, cargo_env = find_cargo()
+    return {"sysroot": sysroot, "es2abc": es2abc, "cargo": cargo,
+            "cargo_env": cargo_env}
 
 
 def run_checked(cmd: list[str], env: dict | None = None,
-                timeout: int = 60) -> subprocess.CompletedProcess:
+                timeout: int = 180) -> subprocess.CompletedProcess:
     try:
         return subprocess.run(cmd, capture_output=True, text=True, env=env,
                               timeout=timeout)
@@ -195,41 +193,77 @@ def run_checked(cmd: list[str], env: dict | None = None,
         raise GateRed("HAPSIM-P8-ENTRY-ASSERT-FAIL reason=build-timeout")
 
 
-def build_artifacts(prereq: dict[str, Path], scratch: Path) -> tuple[Path, Path]:
+def host_pack(sysroot: Path, scratch: Path) -> Path:
+    """P3's dev-sysroot libffrt overlay: the documented runtime order has no
+    ndk entry, so a full image has libffrt under /system/lib64.  When the dev
+    sysroot keeps it in ndk, build a symlink forest so ${H} resolves the same
+    libraries the engine expects."""
+    src = sysroot / "system"
+    if (src / "lib64" / "libffrt.so").is_file():
+        return src
+    if not (src / "lib64" / "ndk" / "libffrt.so").is_file():
+        raise PrereqMissing("HAPSIM-P8-ENTRY-SKIPPED reason=libffrt-missing")
+    overlay = scratch / "host"
+    (overlay / "lib64").mkdir(parents=True, exist_ok=True)
+    for entry in src.iterdir():
+        if entry.name == "lib64":
+            continue
+        (overlay / entry.name).symlink_to(entry)
+    for entry in (src / "lib64").iterdir():
+        if entry.name == "libffrt.so":
+            continue
+        (overlay / "lib64" / entry.name).symlink_to(entry)
+    (overlay / "lib64" / "libffrt.so").symlink_to(
+        src / "lib64" / "ndk" / "libffrt.so")
+    return overlay
+
+
+def build_artifacts(prereq: dict, scratch: Path) -> tuple[Path, Path, Path]:
+    cargo, cargo_env = prereq["cargo"], prereq["cargo_env"]
+    proc = run_checked(cargo + ["build", "-q", "-p", "hapsim-cli"],
+                       env=cargo_env)
+    if proc.returncode != 0:
+        raise GateRed("HAPSIM-P8-ENTRY-ASSERT-FAIL reason=cli-build")
+    cli = REPO / "target" / "debug" / "hapsim"
+    if not cli.is_file():
+        raise GateRed("HAPSIM-P8-ENTRY-ASSERT-FAIL reason=cli-missing")
+    proc = run_checked([str(REPO / "native" / "engine" / "build-ohos.sh")])
+    engine = REPO / "native" / "engine" / "out" / "hapsim_engine_ohos"
+    if proc.returncode != 0 or not engine.is_file():
+        raise GateRed("HAPSIM-P8-ENTRY-ASSERT-FAIL reason=engine-build")
     env = os.environ.copy()
     env["ES2ABC"] = str(prereq["es2abc"])
-    facade = scratch / "hapsim-p8-facade.abc"
-    proc = run_checked([str(REPO / "arkts" / "p8" / "build.sh"), str(facade)],
+    preload = scratch / "hapsim-p8-preload.abc"
+    proc = run_checked([str(REPO / "arkts" / "p8" / "build.sh"), str(preload)],
                        env=env)
-    if proc.returncode != 0 or not facade.is_file():
-        raise GateRed("HAPSIM-P8-ENTRY-ASSERT-FAIL reason=facade-build")
-    host = scratch / "entry_host"
-    env = os.environ.copy()
-    env["OHOS_CLANG"] = str(prereq["clang"])
-    env["HAPSIM_IMAGE_SYSROOT"] = str(prereq["sysroot"])
-    # Build directly to scratch so a gate run leaves no binary in the repo.
-    env["OUT"] = str(host)
-    proc = run_checked(
-        [str(REPO / "tools" / "p8" / "build-entry-host.sh")], env=env
-    )
-    if proc.returncode != 0 or not host.is_file():
-        raise GateRed("HAPSIM-P8-ENTRY-ASSERT-FAIL reason=host-build")
-    return facade, host
+    if proc.returncode != 0 or not preload.is_file():
+        raise GateRed("HAPSIM-P8-ENTRY-ASSERT-FAIL reason=preload-build")
+    return cli, engine, preload
 
 
-def run_entry(prereq: dict[str, Path], facade: Path, host: Path,
-              modules: Path) -> tuple[int, str]:
+def run_entry(prereq: dict, cli: Path, engine: Path, preload: Path,
+              scratch: Path, host: Path) -> tuple[int, str]:
+    sysroot = prereq["sysroot"]
+    data_root = scratch / "data"
     env = os.environ.copy()
-    env["LD_LIBRARY_PATH"] = image_libpath(prereq["sysroot"])
-    cmd = [str(host), "--lib", str(prereq["ark"]),
-           "--modules", str(modules), "--ohm", OHM,
-           "--hapsim-p8-facade", str(facade)]
+    env["LD_LIBRARY_PATH"] = image_libpath(sysroot)
+    cmd = [
+        str(cli), "run", BUNDLE,
+        "--hap", str(HAP),
+        "--entry-ohm", OHM,
+        "--entry-preload-abc", str(preload),
+        "--instance", "p8-entry",
+        "--data-root", str(data_root),
+        "--host", str(host),
+        "--sysroot", str(sysroot),
+        "--engine", str(engine),
+    ]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, env=env,
                               timeout=ENTRY_TIMEOUT)
     except subprocess.TimeoutExpired:
         return 124, "HAPSIM-P8-ENTRY-TIMEOUT budget=%ds" % ENTRY_TIMEOUT
-    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+    return proc.returncode, (proc.stdout or "") + "\n" + (proc.stderr or "")
 
 
 def parse_observation(rc: int, log: str) -> dict:
@@ -237,14 +271,21 @@ def parse_observation(rc: int, log: str) -> dict:
     obs = {"state": "unknown", "missing": "", "stage": "",
            "n": None, "texts": [], "text_field": "", "rc": rc}
 
-    facade_line = next((l for l in lines
-                        if l.startswith("HAPSIM-P8-ENTRY-HOST FACADE")), "")
-    if "ok=1 pending=0" not in facade_line:
+    # The shared facade runs first; its own roster check is the outer guard.
+    if any(l.startswith("HAPSIM-P8-FACADE-FAIL") for l in lines):
         obs["state"] = "facade-fail"
         return obs
+    if not any(l.startswith("HAPSIM-P8-FACADE-OK") for l in lines):
+        # The preload never completed (config/preload failure, engine error).
+        if "reason=entry-preload-" in log or "reason=abc-" in log:
+            obs["state"] = "preload-fail"
+        else:
+            obs["state"] = "facade-fail"
+        return obs
 
-    exc = next((l for l in lines
-                if l.startswith("HAPSIM-P8-ENTRY-EXCEPTION")), "")
+    # The product engine prints the module exception (name/message) from the
+    # shim; a missing global is the committed record's own ReferenceError.
+    exc = next((l for l in lines if l.startswith("HAPSIM-ENTRY-EXCEPTION")), "")
     match = re.search(r'message="([^"]*)"', exc)
     message = match.group(1) if match else ""
     not_defined = NOT_DEFINED_RE.match(message)
@@ -262,13 +303,13 @@ def parse_observation(rc: int, log: str) -> dict:
         obs["text_field"] = parsed.group(3)
         obs["texts"] = QUOTED_RE.findall(parsed.group(3))
 
-    module_line = next((l for l in lines
-                        if l.startswith("HAPSIM-P8-ENTRY-HOST MODULE")), "")
-    if obs["n"] is not None and "ok=1 pending=0" in module_line and rc == 0:
+    if obs["n"] is not None and "HAPSIM-ENTRY-OK " in log and rc == 0:
         obs["state"] = "ok"
-    elif "reason=record-not-found" in log:
+    elif "reason=entry-record-missing" in log:
         obs["state"] = "record-not-found"
-    elif "EXCEPTION" in log:
+    elif "reason=entry-preload-" in log:
+        obs["state"] = "preload-fail"
+    elif exc:
         obs["state"] = "exception"
     else:
         obs["state"] = "fail"
@@ -281,7 +322,7 @@ def tree_assert_failures(obs: dict) -> list[str]:
         reasons.append("no-tree")
         return reasons
     if obs["n"] < MIN_NODES:
-        reasons.append("n<%.0f" % MIN_NODES)
+        reasons.append("n<%d" % MIN_NODES)
     if EXPECTED_TITLE not in obs["texts"]:
         reasons.append("title-missing")
     open_rows = [t for t in obs["texts"] if t.startswith("OPEN ")]
@@ -372,10 +413,13 @@ def main() -> int:
     try:
         prereq = prerequisites()
         verify_hap()
-        modules = extract_modules(scratch)
+        host = host_pack(prereq["sysroot"], scratch)
         print("HAPSIM-P8-ENTRY-START record=%s ohm=%s" % (RECORD, OHM))
-        facade, host = build_artifacts(prereq, scratch)
-        rc, log = run_entry(prereq, facade, host, modules)
+        cli, engine, preload = build_artifacts(prereq, scratch)
+        rc, log = run_entry(prereq, cli, engine, preload, scratch, host)
+        # Echo the facade's own event lines (FACADE-OK/TREE/FRAME/FAIL), as the
+        # P8-B host did: the mutation drill and a reviewer both need to see
+        # which layer failed, not only the gate's synthesized verdict.
         for line in log.splitlines():
             if line.startswith("HAPSIM-P8-"):
                 print(line)
@@ -419,9 +463,6 @@ def main() -> int:
         return 1
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-        # The shell wrapper enforces the 120 s budget with `timeout`; this
-        # keeps the measured time visible for debugging without changing a
-        # completed verdict.
         elapsed = time.monotonic() - started
         if elapsed > TOTAL_BUDGET:
             print("HAPSIM-P8-ENTRY-BUDGET elapsed=%ds limit=%ds"

@@ -338,6 +338,21 @@ pub fn execute(
             );
         }
     }
+    // P8-C entry mode: materialize the HAP's own ets/modules.abc under the
+    // instance before the conf names it as classpath.  Opening the archive
+    // re-runs the P4-A limits/CRC checks; extraction writes one member 0600
+    // under a 0700 directory, replacing a previous run's copy.
+    if let Some(entry) = &plan.entry {
+        let hap = plan.hap.as_ref().ok_or_else(|| {
+            Error::config("entry mode requires --hap (the record's archive)")
+        })?;
+        // A live instance keeps its files: --config-only/--dry-run against it
+        // print the conf without touching the instance directory.
+        if !instance_running {
+            let (package, _preflight) = hapsim_hap::HapPackage::open(hap)?;
+            package.extract_member_to("ets/modules.abc", &entry.abc)?;
+        }
+    }
     // Never overwrite a live instance's launcher.conf: render for stdout and
     // leave the file alone.  The caller states that in its marker/JSON.
     let (conf_text, conf_written) = if instance_running {
@@ -1193,6 +1208,7 @@ mod tests {
             frame_format: None,
             frame_force: false,
             with_wm: false,
+            entry: None,
         }
         .plan()
         .unwrap()

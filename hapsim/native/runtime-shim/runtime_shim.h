@@ -56,6 +56,16 @@ typedef struct {
      * window identity. */
     int wm_on;
     const char *instance_name;
+    /* P8-C entry productization, default NULL/empty.  When entry_ohm is set
+     * the shim executes the HAP's own module record named by this exact ohm
+     * URL (classpath_abc) instead of the bootstrap module: no main_module
+     * dot-to-slash rewriting and no main_function export lookup/call.  When
+     * entry_preload_abc is set, that script abc is executed with
+     * JSNApi::Execute on the same VM first (the facade).  Only
+     * `hapsim run --entry-ohm ... --entry-preload-abc ...` writes these keys;
+     * the default path never reads them. */
+    const char *entry_ohm;
+    const char *entry_preload_abc;
 } HapsimRuntimeConfig;
 
 typedef enum {
@@ -114,7 +124,20 @@ typedef enum {
     HAPSIM_RUNTIME_WM_CREATE_FAILED,
     HAPSIM_RUNTIME_WM_SHOW_FAILED,
     HAPSIM_RUNTIME_WM_SURFACE_UNAVAILABLE,
-    HAPSIM_RUNTIME_WM_DESTROY_FAILED
+    HAPSIM_RUNTIME_WM_DESTROY_FAILED,
+    /* P8-C entry-mode results.  Only reachable when entry_ohm is set.
+     * ENTRY_OK is not a bootstrap: `hapsim_runtime_started` stays false, so
+     * the engine reports bootstrapOnly=false.  PRELOAD_* happen before the
+     * record executes; RECORD_MISSING is the runtime's "Cannot find module"
+     * error; MODULE_FAILED covers every other module-eval failure (including
+     * an unprovable result when HasPendingException is unavailable).  All
+     * failures are appStarted=false and print no success event. */
+    HAPSIM_RUNTIME_ENTRY_OK,
+    HAPSIM_RUNTIME_ENTRY_PRELOAD_MISSING,
+    HAPSIM_RUNTIME_ENTRY_PRELOAD_INVALID,
+    HAPSIM_RUNTIME_ENTRY_PRELOAD_FAILED,
+    HAPSIM_RUNTIME_ENTRY_RECORD_MISSING,
+    HAPSIM_RUNTIME_ENTRY_MODULE_FAILED
 } HapsimRuntimeResult;
 
 /* Returns a HapsimRuntimeResult.  Diagnostics go to stderr; stdout is the

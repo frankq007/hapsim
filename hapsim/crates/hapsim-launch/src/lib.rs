@@ -559,43 +559,65 @@ pub fn render(plan: &Plan, paths: &LaunchPaths) -> String {
 
     out.push_str("# boot_abc: unset; the image etsstdlib.abc is ArkTS 1.2 and the 1.1\n");
     out.push_str("# runtime rejects it (docs/RUNTIME-FROM-IMAGE.md §4.5).\n");
-    line(
-        &mut out,
-        "classpath_abc",
-        "${SYSROOT}/system/framework/hapsim-bootstrap.abc",
-    );
-    /* Experimental P5-D switch, off by default so the generated conf is
-     * byte-for-byte unchanged unless --with-etsstdlib was passed. */
-    if plan.with_etsstdlib {
+    /* P8-C entry productization, off by default.  When on, classpath_abc is
+     * the HAP's own extracted ets/modules.abc (extracted under the instance
+     * by hapsim-run before the conf is generated) and the engine executes
+     * entry_ohm directly after the entry_preload_abc script.  The whole
+     * bootstrap/page key block is then absent, so the default conf is
+     * byte-for-byte unchanged. */
+    let entry = plan.entry.as_ref();
+    if let Some(entry) = entry {
         line(
             &mut out,
-            "etsstdlib_abc",
-            "${SYSROOT}/system/etc/etsstdlib.abc",
+            "classpath_abc",
+            &entry.abc.display().to_string(),
         );
-    }
-    /* Experimental P5-D0 page-execution switch, off by default.  When on, the
-     * engine executes the minimal page abc after the bootstrap on the same 1.1
-     * runtime (arkts/page/build.sh installs it next to the bootstrap abc). */
-    if plan.with_arkui {
-        /* One abc per VM: arkts/page/build.sh merges bootstrap.js + hello.js
-         * into this record, and the engine executes it as the effective
-         * classpath.  classpath_abc above stays the standalone bootstrap for
-         * the default path. */
+        line(&mut out, "entry_ohm", &entry.ohm);
         line(
             &mut out,
-            "arkui_page_abc",
-            "${SYSROOT}/system/framework/hapsim-arkui.abc",
+            "entry_preload_abc",
+            &entry.preload_abc.display().to_string(),
         );
-        /* Build-time LOCAL_EXPORT manifest written next to the abc by
-         * arkts/page/build.sh; the engine refuses to execute the page entry
-         * without it (fail-closed page-invalid). */
+    } else {
         line(
             &mut out,
-            "arkui_page_exports",
-            "${SYSROOT}/system/framework/hapsim-arkui.abc.exports",
+            "classpath_abc",
+            "${SYSROOT}/system/framework/hapsim-bootstrap.abc",
         );
-        line(&mut out, "arkui_page_module", "com.hapsim.Bootstrap");
-        line(&mut out, "arkui_page_entry", "arkuiRender");
+        /* Experimental P5-D switch, off by default so the generated conf is
+         * byte-for-byte unchanged unless --with-etsstdlib was passed. */
+        if plan.with_etsstdlib {
+            line(
+                &mut out,
+                "etsstdlib_abc",
+                "${SYSROOT}/system/etc/etsstdlib.abc",
+            );
+        }
+        /* Experimental P5-D0 page-execution switch, off by default.  When on,
+         * the engine executes the minimal page abc after the bootstrap on the
+         * same 1.1 runtime (arkts/page/build.sh installs it next to the
+         * bootstrap abc). */
+        if plan.with_arkui {
+            /* One abc per VM: arkts/page/build.sh merges bootstrap.js +
+             * hello.js into this record, and the engine executes it as the
+             * effective classpath.  classpath_abc above stays the standalone
+             * bootstrap for the default path. */
+            line(
+                &mut out,
+                "arkui_page_abc",
+                "${SYSROOT}/system/framework/hapsim-arkui.abc",
+            );
+            /* Build-time LOCAL_EXPORT manifest written next to the abc by
+             * arkts/page/build.sh; the engine refuses to execute the page
+             * entry without it (fail-closed page-invalid). */
+            line(
+                &mut out,
+                "arkui_page_exports",
+                "${SYSROOT}/system/framework/hapsim-arkui.abc.exports",
+            );
+            line(&mut out, "arkui_page_module", "com.hapsim.Bootstrap");
+            line(&mut out, "arkui_page_entry", "arkuiRender");
+        }
     }
     /* P5-D1 software frame sink, off by default.  Only --frame-out (which the
      * plan already tied to --with-arkui) writes these five keys, so the
@@ -842,6 +864,7 @@ mod tests {
             frame_format: None,
             frame_force: false,
             with_wm: false,
+            entry: None,
         }
         .plan()
         .unwrap()

@@ -22,6 +22,12 @@ conf-too-many-keys	engine	2	DESIGN 7.13 P6-F: launcher.conf > 1024 entries
 config-error	engine	2	DESIGN 7.13: conf parse/key/variable/instance errors
 data-root-not-dedicated	engine	2	DESIGN 7.13 / 18.1 item 14: CLI rejects a shared data root
 engine-not-regular	engine	2	DESIGN 7.13 / 18.1 item 17: engine target is a symlink or not a regular file
+entry-abc-missing	cli	2	DESIGN 7.13 P8-C: --entry-ohm HAP has no ets/modules.abc
+entry-preload-missing	engine	2	DESIGN 7.13 P8-C: entry preload abc missing/unreadable
+entry-preload-invalid	engine	2	DESIGN 7.13 P8-C: entry preload abc is not panda
+entry-preload-failed	engine	1	DESIGN 7.13 P8-C: entry preload Execute failed or threw
+entry-record-missing	engine	2	DESIGN 7.13 P8-C: entry ohm URL does not resolve a record
+entry-module-failed	engine	1	DESIGN 7.13 P8-C: record eval failed or success unprovable
 etsstdlib-unloadable	engine	2	DESIGN 7.13 P5-D: etsstdlib abc is static 1.2, rejected by 1.1
 frame-sink-open-failed	engine	2	DESIGN 7.13 P5-D1: frame file open/write failure
 frame-size-invalid	engine/o5-replay	2	DESIGN 7.13 P5-D1 and P7-A: frame size out of range on both paths

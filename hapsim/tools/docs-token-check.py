@@ -68,6 +68,7 @@ REASON_FAMILIES = (
     "device-",
     "emulator-",
     "engine-",
+    "entry-",
     "etsstdlib-",
     "evidence-",
     "final-state-",

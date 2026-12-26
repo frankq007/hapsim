@@ -383,13 +383,13 @@ Step 2，入口见 Step 6）：
 | 层叠点 | 内层（函数/行） | 外层看守 | 现有用例 / 结论 |
 |---|---|---|---|
 | 结构上限（EOCD/条目数/4 MiB 遍历/ZIP64/多盘） | `read_and_verify` lib.rs:139 | 无更外层（CLI 入口） | p4 `big-cd-lie`/`under-cdsize`/`entry-count`（fixture `too-many-entries.hap`）；`eocd.rs` 单测 |
-| `take(declared+1)` 尺寸重查 | `read_text` lib.rs:566 | `check_declared_metadata_size` lib.rs:117（1 MiB） | 单测 `oversize_metadata_entry_is_too_large_before_inflating`；p4 `huge`/`bomb`（fixture `huge-entry.hap`/`zip-bomb.hap`）；p6d `lie_usize_*` |
+| `take(declared+1)` 尺寸重查 | `read_text` lib.rs:637 | `check_declared_metadata_size` lib.rs:117（1 MiB） | 单测 `oversize_metadata_entry_is_too_large_before_inflating`；p4 `huge`/`bomb`（fixture `huge-entry.hap`/`zip-bomb.hap`）；p6d `lie_usize_*` |
 | 64 MiB 总量（声明） | `preflight_bytes`：累加语句 `total_uncompressed` lib.rs:245（`checked_add` 到 `total_uncompressed`）；上限判据 `MAX_TOTAL_UNCOMPRESSED_BYTES` lib.rs:254（`if total_uncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES`） | 无 | p4 `total`（fixture `total-too-large.hap`）；p6d `total_sum_lie` |
 | 64 MiB 总量（实际写出） | `extract_to` 内上限判据 `produced_total` lib.rs:460（`if produced_total > MAX_TOTAL_UNCOMPRESSED_BYTES`） | 预检声明总量上限（判据 `MAX_TOTAL_UNCOMPRESSED_BYTES` lib.rs:254；拷贝长度必须等于声明，实际=声明） | **依赖 `copied`/`declared` lib.rs:442（原 :431）的 `copied != declared` 唯一等式**：拷贝长度必须等于声明，故实际写出总量=声明总量；若该等式失效，本“按构造不可达”结论同时失效。构造需真写 64 MiB，未加用例（记录）。P6-H（4f6845b）只改 metadata 解析，未改 `extract_to`，该依赖仍成立 |
-| `enclosed_name()` 逃逸重查 | `enclosed_name` preflight lib.rs:227 / `extract_to` 内 `enclosed_name` lib.rs:410 | `validate_name` lib.rs:624 先拒 `..`/绝对/盘符/反斜杠/NUL/空 | p4 `zip-slip`/`absolute`（fixture `absolute-path.hap`）/`empty-name`（detail 断言）；extract_to 侧按构造不可达（`validate_name` 判据覆盖同一输入） |
+| `enclosed_name()` 逃逸重查 | `enclosed_name` preflight lib.rs:227 / `extract_to` 内 `enclosed_name` lib.rs:410 | `validate_name` lib.rs:695 先拒 `..`/绝对/盘符/反斜杠/NUL/空 | p4 `zip-slip`/`absolute`（fixture `absolute-path.hap`）/`empty-name`（detail 断言）；extract_to 侧按构造不可达（`validate_name` 判据覆盖同一输入） |
 | 名称/符号链接重检查 | `validate_name` lib.rs:399 / `is_symlink` lib.rs:400 | `validate_name` lib.rs:226 / `is_symlink` lib.rs:234 | 新增单测 `package_extraction_rechecks_unsafe_names_without_preflight`、`package_extraction_rechecks_symlink_entries`；P4-B `symlink` 安装用例（两层文本相同，不能钉层；零残留） |
 | 复制长度 `copied != declared` | `extract_to` 内 `copied`/`declared` lib.rs:442（唯一看守） | 预检**不**检查非元数据条目的声明尺寸（lib.rs:261-267 仅 `module.json`/`config.json`） | 单测 `package_extraction_rejects_an_over_declared_size`；P4-B `installable-v1-size-lie`（exit 2、`hap-zip-invalid`、`produced 26 bytes but declares 27`、未激活版本、无 `.tmp-*`/`.old-*`）；CLI 可达。Err 时 dest 内容未定义（可能是已复制前缀），调用方必须丢弃；install 侧 `remove_dir_all` 丢弃临时树（`crates/hapsim-install/src/lib.rs:80/:95`） |
-| 0700/0600 与 umask | `create_private_parents` lib.rs:422（调用）/ `create_private_parents` lib.rs:480（定义）；文件侧 `OpenOptions::mode` | 无（显式 mode + `set_permissions`） | 单测 `package_extracts_every_file_with_private_modes`；p4 P4-B 权限断言 |
+| 0700/0600 与 umask | `create_private_parents` lib.rs:422（调用）/ `create_private_parents` lib.rs:551（定义）；文件侧 `OpenOptions::mode` | 无（显式 mode + `set_permissions`） | 单测 `package_extracts_every_file_with_private_modes`；p4 P4-B 权限断言 |
 | 二次 `ZipArchive::new`（TOCTOU） | `extract_to` 内 `ZipArchive` lib.rs:390 | 同一 `self.data` 内存字节，`open()` 只读盘一次 | 无 TOCTOU；代码审查 |
 
 **P6-E：engine conf/参数解析的确定性变异模糊（`tests/integration/p6e-fuzz.sh`
@@ -2496,6 +2496,21 @@ P1–P3 已实现）：
 | `wm-show-failed` | 2 | **P5-D2**：本地 `Window::Show` 内的 D1 sink 失败（`detail` 即 §7.13 D1 的帧失败 detail 集合，如 `exists`/`outside-instance`/`write`）。事件 `HAPSIM-WM-FAIL reason=wm-show-failed detail=<d> appStarted=false`，之后仍 `Destroy` 清理；无 `FRAME-WRITE`/`PAGE-OK` |
 | `surface-unavailable` | 2 | **P5-D2**：surface 是 D1 frame sink 句柄，不是 `RSSurfaceNode`。engine 未提供 sink 句柄（或 facade 拿不到 `HapsimFrameConfig`）时 fail-closed：`HAPSIM-WM-FAIL reason=surface-unavailable detail=sink-handle-missing appStarted=false`。`GetSurfaceNode()` 恒返回 null 并发 `HAPSIM-WM-SURFACE surface=none detail=rs-surface-not-provided`，绝不伪造 RS 对象；engine 路径正常不会触发（由 `wm_probe` 验收） |
 | `wm-destroy-failed` | 2 | **P5-D2**：`Window::Destroy` 清理失败。当前本地实现不会产生（防御性类型化分支）；一旦出现仍然 exit 2、`appStarted=false` |
+| `entry-abc-missing` | 2 | **P8-C**：`--entry-ohm` 要从 `--hap` 的 `ets/modules.abc` 提取记录 abc，但归档没有该成员（`hapsim run` 在写 conf 前失败，CLI 退出 2） |
+| `entry-preload-missing` | 2 | **P8-C**：entry 模式的 facade 预载 abc 缺失/不可读（conf `entry_preload_abc` 为空或不存在）。engine 在 `runtime=none` 即失败，记录 abc 不执行 |
+| `entry-preload-invalid` | 2 | **P8-C**：预载 abc 不是 panda abc（5 字节 magic 预检；不让 libpandafile abort） |
+| `entry-preload-failed` | 1 | **P8-C**：预载脚本 `JSNApi::Execute` 返回失败或有未捕获异常（例如 facade 的 REQUIRED 自检抛错）。绝不继续执行记录 abc |
+| `entry-record-missing` | 2 | **P8-C**：`@bundle:` ohm URL 在记录 abc 中解析不到（运行时 `Cannot find module ... which is application Entry Point`） |
+| `entry-module-failed` | 1 | **P8-C**：记录 abc 求值失败（页面的 `ReferenceError` 等）或 `HasPendingException` 缺失而无法证明成功。`appStarted=false bootstrapOnly=false` |
+
+**P8-C entry 模式**（`hapsim run --entry-ohm OHM --entry-preload-abc ABC --hap HAP`，
+默认关闭）。这是 P8-B 真实 HAP 入口的产品化：不执行 bootstrap.js，而是
+`CreateJSVM` → 可选 etsstdlib（entry 模式拒绝）→ `JSNApi::Execute` 预载
+facade 脚本 → `ExecuteModuleBufferSecure(classpath=提取的 ets/modules.abc,
+entry_ohm)`。**不要求也不调用 main 导出**：成功即“模块执行且无 pending”。
+`classpath_abc` 由 `hapsim-run` 在实例目录下提取，`entry_ohm` 原样使用
+（不做点转斜杠猜测）。成功事件是 `HAPSIM-ENTRY-OK`，fd 3 为
+`reason=ok appStarted=false bootstrapOnly=false`；关闭时不写任何新 conf 键。
 
 **P5-D/P5-D0 补充事件（不是 reason token）**。下面三个事件已由代码发射，
 但不在上面的 reason 表或首批事件清单里；字段与触发如下（`path=` 均为
@@ -2506,6 +2521,8 @@ P1–P3 已实现）：
 | `HAPSIM-ETSSTDLIB-OK path=<display>` | `native/runtime-shim`（engine，stderr） | `etsstdlib_abc` 非空、panda 1.1 预检通过、`Execute` 返回 true 且无 pending | 继续 bootstrap；成功路径 exit 0、`appStarted=false bootstrapOnly=true`（`reason=ok` 或 `bootstrap-unverified`） |
 | `HAPSIM-ETSSTDLIB-FAIL reason=<missing/not-panda/incompatible-version/execute-failed/missing-symbol> [format=0x…] [runtime=1.1] [symbol=Execute] [path=<display>]` | `native/runtime-shim`（engine，stderr） | 预检或 `Execute` 失败：文件不存在/不可读、非 panda、版本高字节非 0（1.1 运行时拒绝 static 1.2）、`Execute` 返回 false 或有 pending、`Execute` 符号缺失 | exit 2、fd 3 `reason=etsstdlib-unloadable`、`bootstrapOnly=false`；不打印 `HAPSIM-BOOTSTRAP-OK` |
 | `HAPSIM-ARKUI-FAIL reason=<page-missing/page-invalid/page-entry-missing/page-unverified/page-failed/facade-init/unbalanced-pop/pop-mismatch/open-tree/empty-tree/sink-call> [detail=<d>] [path=…] [module=…] [entry=…] appStarted=false` | `native/engine/launcher.c`（入口预检）与 `native/runtime-shim`（页面执行）；`arkts/bootstrap/bootstrap.js`（bootstrap 内 facade/tree/sink） | `--with-arkui` 页面 abc 缺失/非法、entry 不在构建期 manifest、页面执行失败、facade 初始化或 sink 调用失败 | `page-*`（入口/页面执行）exit 2、fd 3 `reason=arkui-page-*`；`facade-init`/tree/`sink-call`（bootstrap 内）归 `bootstrap-failed` exit 1。均 `appStarted=false`，不发 `HAPSIM-ARKUI-PAGE-OK` |
+| `HAPSIM-ENTRY-OK instance=… ohm=… abc=…` | `native/engine/launcher.c` | **P8-C** entry 模式记录 abc 执行成功且无 pending | exit 0，fd 3 `reason=ok appStarted=false bootstrapOnly=false`；不发 `HAPSIM-BOOTSTRAP-OK`（bootstrap 未运行）。`ohm` 字段按事件消毒规则显示（`&` 显示为 `_`），权威值在 conf |
+| `HAPSIM-ENTRY-EXCEPTION name=<n> message="<m>"` | `native/runtime-shim`（engine，stderr） | **P8-C** entry 模式记录 abc 有未捕获异常；`message` 已消毒（控制字符替换、`"`→`'`） | 仅诊断；类型化裁决由返回码决定（`entry-record-missing` / `entry-module-failed`），gate 从 `message` 的 `X is not defined` 识别缺失全局 |
 
 **P5-D1 软件帧 sink 契约**（`--frame-out`，默认关闭；完整说明见
 §18.1 第 24 项）：绘制数据由页面 `arkuiRender()` 在 flush 结果里以

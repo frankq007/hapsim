@@ -400,6 +400,7 @@ echo "== typed failure: facade already present at module top level"
 # module evaluation, before main() installs the facade.
 {
     echo 'globalThis.ViewPU = function () {};'
+    cat "$root/arkts/facade/facade.js"
     cat "$root/arkts/bootstrap/bootstrap.js"
     cat "$root/arkts/page/hello.js"
 } >"$tmp/stub.js"
