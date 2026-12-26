@@ -201,8 +201,9 @@ report sha `b908f08e…`；`bm dump` 证明 bundle absent，STOP ok），manifes
 
 **这个数字说明什么**：它是 **D1 facade 的能力差距**，不是“D1 的全局结论”。D1
 facade 只实现 `ViewPU` + `Column` + `Text` 三个全局；complex 的 app abc 实际加载
-**21 个全局，其中 18 个 facade 没有**，既有页面任何一页都会在画帧前
-`ReferenceError`（`arkui-page-failed`，exit 2）。逐项差距见
+**21 个全局，其中 17 个 facade 没有**（旧文写 18，误含运行时自带的 `Reflect`；
+三 app 并集缺失 22，见 [P8-FACADE-GAP.md](P8-FACADE-GAP.md) §3），既有页面任何
+一页都会在画帧前 `ReferenceError`（`arkui-page-failed`，exit 2）。逐项差距见
 [capability-gap.md](../tools/apps/complex/evidence-o5/fidelity/capability-gap.md):3-7、43-70。
 因此 P7-B 新增了只含 Column/Text 的 Fidelity 页作为两侧同页对照；5.75% 来自这个
 已布局的页面，不是启动窗（[capability-gap.md](../tools/apps/complex/evidence-o5/fidelity/capability-gap.md):80-100）。

@@ -48,7 +48,9 @@
 ## 2. P7-B ②：真 ACE vs D1 保真度对照
 
 - **能力核查**：host D1 facade 只支持 `ViewPU`/`Column`/`Text`，不能渲染
-  complex 既有页面（app abc 共加载 21 个全局，18 个未实现）。逐项差距、
+  complex 既有页面（app abc 共加载 21 个全局，17 个未实现；旧文写 18，
+  误含运行时自带的 `Reflect`，三 app 并集缺失 22 见
+  [P8-FACADE-GAP.md](../../../../docs/P8-FACADE-GAP.md) §3）。逐项差距、
   `ark_disasm` 统计和复现命令：
   [fidelity/capability-gap.md](fidelity/capability-gap.md)。
 - **对照页**：为本次对照新增 `entry/src/main/ets/pages/Fidelity.ets`（真

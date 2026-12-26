@@ -27,7 +27,7 @@ ability `EntryAbility`）是 complex 之外的**第二个多步 O5 目标**，�
 | `01-home-initial` | — | 脚本：`cmp_home_title|Text|P6 COMPONENTS HOME`、`cmp_home_state`、`cmp_cell_0`、`page pages/Index` |
 | `02-detail` | `click cmp_home_open` | 脚本：`cmp_detail_title|Text|CMP DETAIL`、`cmp_slide_0|Text|CMP-SLIDE-ONE`、`page pages/Detail` |
 | `03-home-back` | `key Back` | 脚本：`cmp_home_title`、`cmp_home_open|Button|OPEN DETAIL`、`page pages/Index` |
-| `04-home-scrolled` | `swipe cmp_grid 20000` | 脚本：`cmp_cell_59|Text|CMP-CELL-59` 可见、`page pages/Index`；**人工核对**：`cmp_cell_0` 已滚出（脚本的表达不了否定，见 §5） |
+| `04-home-scrolled` | `swipe cmp_grid 20000` | 脚本：`cmp_cell_59|Text|CMP-CELL-59` 可见、`page pages/Index`；**人工核对**：`cmp_cell_0` 已滚出（脚本表达不了否定，见 §5） |
 
 文件脚本的动作是空格形 `click <id>` / `swipe <id> <velocity>` / `key Back`
 （`click:<id>` 这类冒号形只是内置脚本体在日志/文档里的显示串，不是文件

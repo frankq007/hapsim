@@ -1,2 +1,3 @@
 capture 01-fail
 expect 01-fail cmp_home_open|Button|OPEN DETAIL
+capture 02-unreached

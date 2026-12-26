@@ -113,11 +113,13 @@ click/key 不得携带它们。旧 fixture（只有 click）字节不变。
 ### 2.1 可行性核查结论
 
 **host 引擎不能渲染 complex 既有页面。** D1 facade 只实现 `ViewPU`、
-`Column`、`Text`；complex 的 app abc 实际加载 21 个全局，其中 18 个未实现
-（`ViewStackProcessor`、`List`、`ListItem`、`ForEach`、`Button`、`Row`、
-`Image`、`Toggle`、`ObservedProperty*PU`、`SubscriberManager`、`Reflect`、
+`Column`、`Text`；complex 的 app abc 实际加载 21 个全局，其中 17 个未实现
+（旧文写 18，误含运行时自带的 `Reflect`；三 app 并集缺失 22，见
+[P8-FACADE-GAP.md](P8-FACADE-GAP.md) §3）。17 个是
+`ViewStackProcessor`、`List`、`ListItem`、`ForEach`、`Button`、`Row`、
+`Image`、`Toggle`、`ObservedProperty*PU`、`SubscriberManager`、
 `registerNamedRoute`、`FontWeight`、`HorizontalAlign`、`ToggleType`、
-`ImageFit`、`setTimeout`）。`router`/`hilog`/`$r` 资源/ability 生命周期也
+`ImageFit`、`setTimeout`。`router`/`hilog`/`$r` 资源/ability 生命周期也
 不在 facade 表面。任何一页都会在画帧前以 `ReferenceError` 失败
 （`arkui-page-failed`，exit 2）。逐项差距表、`ark_disasm` 统计与复现命令见
 [tools/apps/complex/evidence-o5/fidelity/capability-gap.md](../tools/apps/complex/evidence-o5/fidelity/capability-gap.md)。
@@ -397,3 +399,8 @@ README §4）。
 engine selftest、全量 `run-all` rc=0；`evidence/p6k` 不改写；差分脚本与对比工具都**不进**
 `run-all`。`p7a-replay.sh` 继续回放已入库的两帧 fixture（`--steps short`
 语义），本批不新增 fixture。
+
+**已知环境边界（不是产品回归）**：全量 `run-all` 的真模拟器软门曾观测到
+模拟器已起、但 `hdc` 没有 connected target——`p5d3e-real.sh`/无人值守
+record 停在 target 复查或 `missing-emulator` 分支。这是模拟器/`hdc` 的
+环境状态，不是本产品的行为回归；换一次真机/模拟器会话即可复现绿。

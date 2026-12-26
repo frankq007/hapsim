@@ -1,4 +1,8 @@
-# P8-A：ArkUI facade 真实使用面清单与宿主执行门禁
+# P8：ArkUI facade 真实使用面、宿主执行门禁与 P8-B 首批 entry
+
+> §1–§8 是 P8-A（只清单+门禁，零新语义，基线 `1af0a41`）。§9 是 P8-B 首批：
+> complex `pages/Index` 的**真实 entry** 与首帧 facade；它不改 P8-A 的
+> strict/baseline 语义、不改 D0/D1 默认路径、不改 HAP。
 
 ## 1. 状态、基线、边界
 
@@ -20,7 +24,9 @@ host 引擎里执行**的逐页/逐 ability 门禁。**没有实现任何新的�
 | multi-module | `tools/apps/multi-module/dist/entry-default-signed.hap` | `8289a3747b3bde26fd178b198b801f894df76378ab7397bf632f5671884d3581` |
 
 **P8-A 不是 D0/D1 验收变更**。当前 strict 门禁是红的；run-all 用的是 baseline
-棘轮（见 §6）。P8-B 每实现一个全局，必须同步删基线行，直到基线为空。
+棘轮（见 §6）。P8-B 在 **D0/D1 生产 facade（`arkts/bootstrap`）** 每实现一个
+全局，必须同步删这条基线；§9 的 entry 独立 facade 尚不进入产品路径，有自己
+的 `tools/p8/entry-expected.tsv`，不要拿它改这份加载面基线。
 
 2026-12-26 复核修订：provenance 先抹掉注释、shape 改为编译后真实调用形态、
 present 名字必须命中 `implemented.txt`/`runtime-provided.txt`（否则
@@ -335,8 +341,9 @@ HAPSIM-P8-FACADE-GATE-BASELINE-OK missing=59 unique=22 appStarted=false
 相等**：出现新缺失、调用数变化、或某个基线名字意外 present 都 exit 1，并打印
 `HAPSIM-P8-BASELINE-NEW` / `HAPSIM-P8-BASELINE-STALE`。基线里有重复的
 `(app, record, name)` 行时直接以 `HAPSIM-P8-BASELINE-BAD ... detail=duplicate-key`
-红，避免 set 比较吞掉重复、掩盖漂移。这是 run-all 的绿色棘轮：P8-B 每实现
-一个全局，实现 commit 同步删基线行，直到空。
+红，避免 set 比较吞掉重复、掩盖漂移。这是 run-all 的绿色棘轮：P8-B 在 **D0/D1 生产 facade** 每实现
+一个全局，实现 commit 同步删基线行，直到空；§9 的 entry 独立 facade 不改
+这份基线（它有自己的 entry 基线）。
 
 ### 6.4 断言、present 归属与 sentinel
 
@@ -496,3 +503,162 @@ HAPSIM-P8-FACADE-GATE-BASELINE-OK missing=59 unique=22 appStarted=false
 - 探针只加载标识符，不调用构造器/方法；若 P8-B 的 facade 构造器有副作用，
   门禁需要在实现批同步扩展调用形态（断言表是入口）。
 - 缺失结论来自 host engine 实测；源码 grep 只出现在 provenance 列。
+
+## 9. P8-B 首批：complex Index 的真实 entry 与首帧 facade
+
+### 9.1 状态与范围
+
+2026-12-26 实跑，代码为 HEAD `5098775` 之上的 P8-B 工作树（未提交）。范围**只有**
+committed complex HAP（sha256 `70e2f28c…e937`，门禁每次核对 `.sha256`）的
+`entry.src.main.ets.pages.Index` **静态首帧**：
+
+- 不重建/修改 HAP，不改 app 的 `.ets`，不改 record/replay 与 golden；
+- 不改 `arkts/bootstrap/bootstrap.js`，因此 `--with-arkui` 默认路径的
+  输出/事件/abc 逐字节不变（`p5d0.sh` 绿）；
+- 新增 facade 只能由 entry 门禁的新 token 启用，见 §9.6。
+
+Detail/Settings、动态 ForEach、List 滚动/虚拟化、`setTimeout` 与
+`aboutToAppear` **都没有做**（§9.4）。这不是“complex 页面可渲染”的声明，
+只到 Index 一次的初始渲染。
+
+### 9.2 VM 前置实验（先做；结论：同一 VM 可行）
+
+在镜像 1.1 运行时上，同一个 VM 先 `JSNApi::Execute` 一个 plain script abc
+（facade），再 `ExecuteModuleBufferSecure` committed HAP 的 `ets/modules.abc`
+Index record。实测结论：
+
+1. **ohm URL 必须原样使用 panda record key**：
+   `@bundle:&entry/src/main/ets/pages/Index&`（首尾 `&` 是 key 的一部分）。
+   候选 `@bundle:entry/src/main/ets/pages/Index`、
+   `@bundle:com.hapsim.p6complex/entry/src/main/ets/pages/Index` 等返回
+   `MODULE ok=0 pending=0` + `FAIL stage=module reason=record-not-found`
+   （没执行，也没有异常），不是“执行成功”；个别候选还让运行时
+   `Aborted`（SIGABRT），同样不能当证据。
+2. **无 facade 时真实失败**：完全不装 facade 时第一次是
+   `HAPSIM-P8-ENTRY-EXCEPTION name=ReferenceError
+   message="ViewPU is not defined"`，`stage=1`（HAP record 执行）；
+   facade bring-up 中（已装 `ViewPU` 等）接下来实际观测到
+   `registerNamedRoute is not defined`；突变时另观测到 `FontWeight`
+   （见下）。门禁从异常文本自行解析名字，不预置候选。
+3. **有 facade 时**：`FACADE ok=1 pending=0` 后 `MODULE ok=1 pending=0`，
+   `HAPSIM-P8-ENTRY-FRAME frame=1 n=22`。两个 abc（脚本 + 模块）在同一 VM
+   上依次执行成立。
+
+重复观测（两层，均实跑）：① 同时删 `FontWeight` 的安装行与 `REQUIRED`
+条目（模拟 facade 一致地“忘了”一个首帧真要用的名字）→ facade 自检通过，
+真实 HAP record 仍在执行期抛 `ReferenceError`，门禁给
+`MISSING name=FontWeight stage=1`；② 只删首帧不调用的 `SubscriberManager`
+安装行（`REQUIRED` 保留）→ facade 自检给
+`HAPSIM-P8-FACADE-FAIL reason=missing-global name=SubscriberManager`，host
+`FACADE ok=0`，entry 红。两种都恢复后 strict 绿。缺失/失败名来自运行时与
+facade 的真实检查，不是门禁猜的。
+
+### 9.3 实现集合（`arkts/p8/facade.js`，17 个全局）
+
+facade 是**普通 script**（`es2abc` 不加 `--module`），由
+`tools/p8/entry_host.c` 在 `ExecuteModuleBufferSecure` 之前执行。它只安装
+下列名字，**没有** `{}`/Proxy 兜底：未实现的名字保持不存在，运行时照常抛
+`ReferenceError`。安装完成后、打印 FACADE-OK 之前，facade 用自己的
+`REQUIRED` 清单逐项检查 `typeof globalThis[name] !== "undefined"`：缺任何
+一项打印 `HAPSIM-P8-FACADE-FAIL reason=missing-global name=<n>` 并抛错
+（host 报 `FACADE ok=0`）。`HAPSIM-P8-FACADE-OK globals=` 由同一份
+`REQUIRED` 生成，不存在第二份手写名单；这挡住了“首帧不调用某个全局，
+删掉它的安装行 entry 仍绿”的台账错位。
+
+| 全局 | 首帧语义 | 来源 |
+|---|---|---|
+| `ViewPU` | 构造器；`observeComponentCreation2` 立即回调一次；`forEachUpdateFunction` 按数组顺序逐项调用 itemGen；`aboutToBeDeleted` no-op | D0 已有，P8-B 独立脚本重新声明 |
+| `Column`/`Text` | 节点 create/pop；`Text.create` 记录文本 | D0 已有 |
+| `Row`/`Button`/`Image`/`List`/`ForEach` | 节点 create/pop；`Button.createWithLabel`；`Image` 无配对 pop（编译产物如此），用 auto-close 处理；modifier 方法记录值 | 本批新增 |
+| `ListItem` | `create(builder, true)` 只进入 item builder 一次；忽略 deep-render 的再入 create，pop 由 itemGen 关闭，得到每项一个节点 | 本批新增 |
+| `ObservedPropertySimplePU`/`ObservedPropertyObjectPU` | 构造器 + get/set/notify，无观察者登记 | 本批新增 |
+| `SubscriberManager` | `Get/delete/id__/add` 最小静态对象；首帧不调用，但同一 record 的 `aboutToBeDeleted` 会加载 | 本批新增 |
+| `ViewStackProcessor` | `StartGetAccessRecordingFor`/`StopGetAccessRecording`/`GetElmtIdToAccountFor`/`AllocateNewElmetIdForNextComponent` | 本批新增 |
+| `FontWeight`/`HorizontalAlign`/`ImageFit` | 枚举值 | 本批新增 |
+| `registerNamedRoute` | 调用 builder → `initialRender()` → flush 出树 | 本批新增 |
+
+渲染面故意保守：modifier（`id/width/height/fontSize/fontColor/fontWeight/
+backgroundColor/onClick/padding/objectFit/alignItems`）只**记录**到当前节点，
+不测量、不布局、不派发事件。`onClick` 不执行，`aboutToAppear` 不调用。
+
+complex Index 的 15 个缺失名中，本批覆盖 14 个；`setTimeout` 仍未实现，
+且**首帧路径没有执行它**（它只出现在 `aboutToAppear` 的定时器设置里）。
+
+### 9.4 仍未实现（明确清单）
+
+- Detail、Settings 两个页面（Settings 还缺 `Toggle`/`ToggleType`）；
+- 动态 ForEach：无 diff/键比较/增删刷新；只按初始数组顺序构建一次；
+- List 虚拟化与滚动、手势；
+- 布局/测量、字体/颜色实际渲染、资源（`$r`）、`router`/`hilog`；
+- `onClick` 等事件派发；
+- `aboutToAppear`：**没有执行**；`setTimeout`：**没有执行**；
+- `SubscriberManager` 的订阅登记与状态重渲染。
+
+### 9.5 entry 门禁与 P8-A 加载点门禁的区别
+
+| | P8-A `p8-facade-gate.sh` | P8-B `p8-facade-entry.sh` |
+|---|---|---|
+| 对象 | 3 个 committed HAP 的 9 条 page/ability record | complex HAP 的 `Index` 一条 record |
+| 执行方式 | 生成 probe 脚本，逐全局 `try { var v = NAME }` | 真实 HAP `ets/modules.abc` 经 `ExecuteModuleBufferSecure` 执行，先跑 facade script |
+| 判定 | per-record MISSING 普查 + present 归属 + 断言表 + sentinel | pending 异常 + UITree 节点下限 + 文本/顺序断言 |
+| 当前状态 | **strict 红（59 行 / 22 唯一）**，baseline 绿；本批**未改动**其基线/断言表 | strict 绿；baseline 绿 |
+| 红意味着 | 加载面仍有未实现/未归属的全局（跨 3 app） | 真实 entry 抛错、树为空/过小、标题或行文本缺失/错序、baseline 漂移 |
+
+P8-A strict 仍红是**另一个断言对象**：它统计 3 个 app 的加载面，且本批按
+spec 不更新它的 `implemented.txt`/`expected-gap.tsv`（P8-B 的 facade 是独立
+脚本，不改变 D0 facade）。不能把 entry 绿解释成 P8-A 缺口已关闭。
+
+entry 门禁固定断言（常量在 `tools/p8/p8_entry.py`，来源是 committed
+`Index.ets` 首帧）：
+
+- `n >= 12`（空 `Column`/`Text` 只有 2–3 个节点，必红）；
+- 文本含标题 `P6 COMPLEX HOME`；
+- 恰好 5 行 `OPEN alpha/bravo/charlie/delta/echo`，顺序与数组一致；
+- 至少出现 `OPEN alpha`。
+
+实跑树：`n=22`，原始 `text=` 字段（逗号分隔、每个值带引号）为
+`"P6 COMPLEX HOME","P6-LOCALE:","P6-ASYNC: pending","P6-COUNT: 0","TAP (0)","OPEN alpha","OPEN bravo","OPEN charlie","OPEN delta","OPEN echo","SETTINGS"`
+（顺序即上方断言的标题/5 行/其它固定文本）。为可读，本文别处用 `|`
+连接同一序列，但 baseline 的 `tree_text` 保留原样并对它取 sha256。
+
+### 9.6 默认路径不变与反作弊
+
+- `bootstrap.js` 一字未改；`--with-arkui` 不带新开关时没有新全局、没有新
+  事件，`p5d0.sh` 逐字节比对通过。
+- 新 facade 只在 `entry_host` 收到 `--hapsim-p8-facade <abc>` 时执行；执行
+  成功打印独立的 `HAPSIM-P8-FACADE-OK globals=… appStarted=false`，不与 D0
+  的 `HAPSIM-ARKUI-FACADE-OK` 混用；`globals=` 就是自检用的 `REQUIRED`
+  清单（见 §9.3）。
+- 无 `{}`/Proxy 兜底。突变自检分两组、都要求 `cp` 恢复后 strict 绿：
+  ① 删 `FontWeight` 的安装行 + `REQUIRED` 条目 → 真实 record 抛
+  `HAPSIM-P8-ENTRY-MISSING name=FontWeight`；② 只删 `SubscriberManager`
+  的安装行（首帧不调用它）→ facade 自检红
+  `HAPSIM-P8-FACADE-FAIL reason=missing-global name=SubscriberManager`。
+  两组分别证明“entry 不靠 facade 自检也能抓到首帧缺失”和“台账自检能抓到
+  首帧不调用的安装缺失”。
+- baseline `tools/p8/entry-expected.tsv` 是实跑观测值，不手填：`state=ok`
+  时比对 `record`、`ohm`、`tree_n=22` 与原始 `text=` 字段的 sha256；
+  `tree_text` 是该字段的逐字节副本（`sha256(tree_text) ==
+  tree_text_sha256`），树文本变了也算漂移。读取时与 P8-A 一样拒绝重复
+  key：`HAPSIM-P8-ENTRY-BASELINE-MISMATCH expected=duplicate-key
+  observed=<key>`，exit 1。
+
+### 9.7 复现命令
+
+```bash
+# strict：真实 entry + 首帧断言（当前绿）
+tests/integration/p8-facade-entry.sh
+
+# 棘轮（run-all 使用）
+tests/integration/p8-facade-entry.sh --baseline tools/p8/entry-expected.tsv
+
+# 两组突变自检（FontWeight 走真实 ReferenceError；SubscriberManager 走
+# facade REQUIRED 自检；/tmp 备份 + cp 恢复）
+tests/integration/p8-facade-entry-mutation.sh
+
+# baseline 重复 key 负例（只做自测，不进 run-all）
+tests/integration/p8-facade-entry-baseline-negative.sh
+```
+
+退出码：0 绿；1 entry/断言/baseline 漂移；2 前置缺失（sysroot、HAP/sha、
+es2abc、OHOS clang、baseline）。120 s wrapper 超时映射成显式红，不是成功。

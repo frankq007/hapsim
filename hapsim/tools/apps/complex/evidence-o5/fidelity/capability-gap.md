@@ -2,9 +2,11 @@
 
 结论：**host 引擎不能渲染 complex 既有页面**。D1 facade（`arkts/page/`）只实现
 `ViewPU` + `Column` + `Text` 三个全局；complex 的页面 abc 实际加载 21 个全局，
-其中 18 个 facade 没有，任何一页都会在执行期以 `ReferenceError` 失败
-（引擎归类 `arkui-page-failed`，exit 2），在产生帧之前终止。本表是保真度
-证据，不是“facade 支持了这些组件”的声明。
+其中 17 个 facade 没有（旧文写 18，误含运行时自带的 `Reflect`；三 app 并集
+缺失 22，见 [P8-FACADE-GAP.md](../../../../../docs/P8-FACADE-GAP.md) §3），
+任何一页都会在执行期以 `ReferenceError` 失败（引擎归类
+`arkui-page-failed`，exit 2），在产生帧之前终止。本表是保真度证据，不是
+“facade 支持了这些组件”的声明。
 
 ## 1. 核查方法
 
@@ -49,13 +51,13 @@ grep -o 'tryldglobalbyname 0x[0-9a-f]*, "[^"]*"' /tmp/modules.pa \
 | `List`, `ListItem`, `ForEach` | Index 5 行列表、Settings 24 行列表 | 未实现 | `ReferenceError`；无滚动/虚拟化 |
 | `Toggle`, `ToggleType` | Settings 开关 | 未实现 | `ReferenceError` |
 | `@State`（`count`/`asyncValue`/`items`/`item`/`switchOn`/`rows`） | 所有页面 | 未实现（无状态类） | 无响应式、无重渲染 |
-| `ObservedPropertySimplePU`/`ObservedPropertyObjectPU`/`SubscriberManager`/`Reflect` | 装饰器编译产物 | 未实现 | `ReferenceError` |
+| `ObservedPropertySimplePU`/`ObservedPropertyObjectPU`/`SubscriberManager` | 装饰器编译产物 | 未实现 | `ReferenceError` |
 | `ViewStackProcessor` | 装饰器编译产物 | 未实现 | `ReferenceError` |
 | `setTimeout` 异步状态更新 | Index `aboutToAppear` | 未实现（无重渲染路径） | 计时器即使执行也不会更新已画节点 |
 | `aboutToAppear` 生命周期 | Index/Detail/Settings | 未实现（只有 `initialRender`） | 初始化逻辑不运行 |
 | `registerNamedRoute` | 装饰器编译产物 | 未实现 | `ReferenceError` |
 | `FontWeight`/`HorizontalAlign` 枚举 | 页面修饰符 | 未实现 | `ReferenceError` |
-| JSON（运行时提供） | `router` 错误日志 | 运行时提供（非 facade 责任） | 不适用 |
+| JSON/Reflect（运行时提供） | `router` 错误日志；装饰器编译产物 `Reflect.set/get` | 运行时提供（非 facade 责任，旧文误把 `Reflect` 算进缺失） | 不适用 |
 
 ## 3. 模块/资源/运行时能力
 

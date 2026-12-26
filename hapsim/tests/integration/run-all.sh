@@ -528,6 +528,28 @@ timeout 120 "$root/tests/integration/p8-facade-gate.sh" \
     --baseline "$root/tools/p8/expected-gap.tsv" | tail -1
 timeout 120 "$root/tests/integration/p8-facade-gate-mutation.sh" | tail -1
 
+# P8-B entry hard gate: execute the committed complex HAP's Index record on
+# the image 1.1 runtime with the entry facade and assert the first static
+# frame.  Baseline mode is the ratchet; a mismatch is a failure, never a
+# disguised strict pass.  The wrapper enforces a 120 s cap.  This runs after
+# both P8-A stages because P8-A owns the per-record global-load census while
+# this gate owns real entry execution.
+echo "== P8-B entry facade (HAP Index record first frame)"
+entry_log=$(mktemp "${TMPDIR:-/tmp}/hapsim-p8-entry-runall.XXXXXX")
+set +e
+timeout 120 "$root/tests/integration/p8-facade-entry.sh" \
+    --baseline "$root/tools/p8/entry-expected.tsv" >"$entry_log" 2>&1
+entry_rc=$?
+set -e
+tail -1 "$entry_log"
+if [ "$entry_rc" -ne 0 ]; then
+    sed -n '1,40p' "$entry_log" >&2
+    rm -f "$entry_log"
+    echo "run-all: P8-B entry gate failed rc=$entry_rc" >&2
+    exit "$entry_rc"
+fi
+rm -f "$entry_log"
+
 echo "== P5-D2 local libwm window facade over the D1 sink"
 "$root/tests/integration/p5d2.sh" | tail -1
 

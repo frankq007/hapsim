@@ -1,0 +1,23 @@
+# P8-B entry ratchet baseline (real observation, 2026-12-26).
+#
+# Produced by tests/integration/p8-facade-entry.sh against the committed
+# tools/apps/complex/dist/entry-default-signed.hap (sha256 verified by the
+# gate) with arkts/p8/facade.js installed.  Do not hand-edit values: rerun the
+# host and copy the observed state.  Every line is `key<TAB>value`; '#' lines
+# and blanks are ignored.
+#
+# A red baseline (entry not yet complete) uses:
+#   state	missing
+#   missing	<name from the real ReferenceError>
+#   stage	<1>            (1 = HAP modules.abc record execution)
+# state=ok also compares record, ohm, tree_n and the sha256 of the
+# HAPSIM-VIEW-TREE `text=` field, so a changed tree is baseline drift too.
+# tree_text below is that exact field (comma-separated, each value quoted),
+# so sha256(tree_text) must equal tree_text_sha256; the gate compares the
+# hash, and this line is the human-readable copy of the same observation.
+state	ok
+record	entry.src.main.ets.pages.Index
+ohm	@bundle:&entry/src/main/ets/pages/Index&
+tree_n	22
+tree_text	"P6 COMPLEX HOME","P6-LOCALE:","P6-ASYNC: pending","P6-COUNT: 0","TAP (0)","OPEN alpha","OPEN bravo","OPEN charlie","OPEN delta","OPEN echo","SETTINGS"
+tree_text_sha256	08d49ef9540033ad725b588512feaa017fd8f81d64e058d58b3eef8f7267247d

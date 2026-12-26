@@ -4937,11 +4937,27 @@ mod tests {
                 && line.contains("/data/local/tmp/hapsim-o5.json")),
             "the capture tree must be received before the failure: {logged}"
         );
-        assert!(
-            lines
-                .iter()
-                .any(|line| line.contains("shell snapshot_display")),
-            "the screenshot must be captured before the failure: {logged}"
+        // The tracked script has a second capture after the failing
+        // expectation, so a loop that kept going instead of propagating the
+        // failure would take a second screenshot/receive.  Exactly one of
+        // each proves the run stopped at the failed expectation.
+        let snapshots = lines
+            .iter()
+            .filter(|line| line.contains("shell snapshot_display"))
+            .count();
+        assert_eq!(
+            snapshots, 1,
+            "the unreached second capture must not screenshot: {logged}"
+        );
+        let frame_recvs = lines
+            .iter()
+            .filter(|line| {
+                line.contains(" file recv ") && line.contains("/data/local/tmp/hapsim-o5.png")
+            })
+            .count();
+        assert_eq!(
+            frame_recvs, 1,
+            "the unreached second capture must not receive a screenshot: {logged}"
         );
         let _ = fs::remove_dir_all(&root);
     }

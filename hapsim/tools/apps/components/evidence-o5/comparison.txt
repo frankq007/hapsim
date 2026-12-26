@@ -61,8 +61,9 @@ Note: step 1 and step 3 have the same frame and canonical sha. That is the
 design intent (key Back returns to the untouched home page, no counter/state
 changed in this script), cross-checked here by sha -- not a script assertion:
 the file script cannot assert "same as the previous step" (changed is a
-built-in-script-only directive). The two lines above compare run1/0001 with
-run2/0001 and run1/0003 with run2/0003, not step 1 against step 3.
+built-in-script-only directive). The frames/0001 and frames/0003 lines in the
+byte-identical block above compare run1/0001 with run2/0001 and run1/0003 with
+run2/0003, not step 1 against step 3.
 
 ## host replays: out1 replays run1, out2 replays run2
 # command: diff -r WORK/out1 WORK/out2; echo rc  -> (no output) rc=0
