@@ -559,16 +559,24 @@ facade 的真实检查，不是门禁猜的。
 
 ### 9.3 实现集合（P8-B 首批：shared `arkts/facade/facade.js` 的 P8 模式，当时 17 个全局）
 
-> **P8-D 更新**：P8 模式现在是 **20 个全局**——在下面 17 个之上增加 `If`、
+> **P8-D 更新**：P8 模式在 P8-D 时是 **20 个全局**（不含 P8-E 才加入的
+> `Toggle`/`ToggleType`）——在下面 17 个之上增加 `If`、
 > `SynchedPropertySimpleOneWayPU`、`SynchedPropertySimpleTwoWayPU`；`ViewPU`
 > 也从“只建一次树”升级为 elmtId 依赖记录 + partial update，`ForEach` 可变、
 > `If` 可切换、生命周期可调用。语义与门禁以 [§11](#11-p8-d自己的-viewpu-语义partial-update结构控制生命周期)
 > 为准；本节保留 P8-B 首帧的当时范围作为历史。
 >
-> **P8-F 更新**：P8 模式现在是 **25 个全局**——P8-D 的 20 个再加
+> **P8-E 更新**：P8-E 的 kit mock 链把 `Toggle`/`ToggleType` 加进 roster，
+> P8 模式到 **22 个全局**（complex Settings 页的真实使用面）。
+>
+> **P8-F 更新**：P8 模式现在是 **27 个全局**——P8-E 的 22 个再加
 > `Grid`/`GridItem`/`Swiper`/`FlexAlign`/`TextAlign`（第二次 committed app
 > components 的真实使用面，见 [§13](#13-p8-fcomponents-app-覆盖gridgriditemswiperflexaligntextalign)）。
-> 本节与下表仍是 P8-B 当时的 17 名历史记录，不回填。
+> 本节与下表仍是 P8-B 当时的 17 名历史记录，不回填。名单以
+> `tools/p8/facade-required.txt` 与门禁打印的 `HAPSIM-P8-FACADE-OK globals=`
+> 为准，不再手写第二份。提交 `4c2ea0f` 的信息写的是 “20 → 25”，但那时
+> `Toggle`/`ToggleType` 已进入 roster，实际是 **22 → 27**；按 PM 决定提交
+> 信息不改写，订正只落在文档与下面的 roster 门禁里。
 
 > **P8-C 更新**：以下语义现已移入唯一实现 `arkts/facade/facade.js`；
 > `arkts/p8/preload.js` 只是选择 P8 模式的薄壳，`tools/p8/entry_host.*`
@@ -702,8 +710,9 @@ P8-B 用测试专用 C host（`tools/p8/entry_host.c`）证明了 Index record �
   `hapsimFacadeInstall(mode, options)`。
   - `mode="d0"`：安装 `ViewPU`/`Column`/`Text` 并返回共享 tree core；
     `bootstrap.js` 保留 D0 专属的 frame sink、layout/draw 与失败措辞。
-  - `mode="p8"`：安装 25 个全局（P8-C 的 17 + P8-D 的 `If`/
-    `SynchedPropertySimpleOneWayPU`/`SynchedPropertySimpleTwoWayPU` + P8-F 的
+  - `mode="p8"`：安装 27 个全局（P8-C 的 17 + P8-D 的 `If`/
+    `SynchedPropertySimpleOneWayPU`/`SynchedPropertySimpleTwoWayPU` + P8-E 的
+    `Toggle`/`ToggleType` + P8-F 的
     `Grid`/`GridItem`/`Swiper`/`FlexAlign`/`TextAlign`）、跑
     `REQUIRED` 自检并打印
     `HAPSIM-P8-FACADE-OK`，以及 `HAPSIM-VIEW-TREE`/`HAPSIM-P8-ENTRY-FRAME`。
@@ -726,7 +735,7 @@ P8-B 用测试专用 C host（`tools/p8/entry_host.c`）证明了 Index record �
 
 | 行为 | D0 | P8 |
 |---|---|---|
-| 安装全局 | 3 | 25 + REQUIRED 自检（P8-C 时 17，P8-D 时 20；complex 首帧只用到其中 17 个） |
+| 安装全局 | 3 | 27 + REQUIRED 自检（P8-C 时 17，P8-D 时 20，P8-E 时 22，P8-F 时 27；complex 首帧只用到其中 17 个） |
 | `observeComponentCreation2` 的 id | `this.elmtId_` | 递增 `nextElmtId++` |
 | `Text.create` 文本 | 总是 `String(value)` | 仅 string/number |
 | 树文本 | `sanitizeToken`（空格→下划线风格） | `quote()`（保留空格，只中和 CR/LF/TAB/引号） |
@@ -978,8 +987,14 @@ facade 归类为 `EVENT-IMPORT-MISSING`，绝不返回一个“看起来能用�
 `arkts/mocks/build.sh` 由 `mockhilog.ts`/`mockrouter.ts` 经 filesInfo +
 `es2abc --merge-abc @filesInfo` 生成双记录 abc；输出与 checkout 路径无关。
 规范构建的 sha256 提交在 `arkts/mocks/mockkits.sha256`，**每次构建都重算
-并比对**（`mock-abc-drift` 红）；abc 不入库。`--no-verify` 只给突变演练
-用，演练后用规范构建重新验证。
+并比对**（`mock-abc-drift` 红）；abc 不入库。边车是**按
+`<bundle>/<module>` 分键**的：一行一个 canonical 构建
+（`<sha256>  <bundle>/<module>`），`build.sh` 用当前 bundle/module 作 key
+查表，**键缺失即拒绝构建**（不回退到某一行或默认值），所以 complex
+（`com.hapsim.p6complex/entry`）与 components
+（`com.hapsim.p6components/entry`）各占一行、各自被同一机制校验（P8-F 起；
+P8-E 首版是无键的单行，见 DESIGN §20.4 与 §13.4）。`--no-verify` 只给突变
+演练用，演练后用规范构建重新验证。
 
 ### 12.4 七步链与 P6 canonical 映射
 
@@ -1033,7 +1048,8 @@ HAPSIM-P8-CHAIN-SCROLL app=p6_settings_rows offset=13 built=25     mode=full-bui
 **没有**虚拟化、行回收或真实滚动布局；这是已知边界，不是假装。`offset=13`
 只是本 facade 自己记录的滚动偏移，**没有外部 oracle**：P6 canonical UITree
 没有 offset 字段，门禁只断言 `built=25` 以及树/投影不变，因此一个错误但
-自洽的 offset 不会被 canonical 比较抓到。对设备录到的两个窗口（05/07）的
+自洽的 offset 不会被 canonical 比较抓到。对设备录到的三个窗口（05/07 与
+`evidence-midscroll` 的中间滚动）的
 核对、候选窗口规则与“为何暂不实现”见 §12.9（B 工作流 STOP）。
 
 ### 12.7 门禁、负例与突变
@@ -1158,6 +1174,7 @@ SHA256SUMS）。
 |---|---|---|---|---|---|
 | 05-settings（offset 0） | 行 0..11 | `p6_settings_row_0..11` | **无** | 12 | 19 |
 | 07-settings-scrolled（触底） | 行 13..23 + tail | `p6_settings_row_13..23` | **有** | 12 | 19 |
+| 中间滚动（`evidence-midscroll` 03，o=104/103 px） | 行 0..11，行 0 顶部被裁到 29/30 px | `p6_settings_row_0..11` | **无** | 12 | 19 |
 
 几何（两 run 相同）：List bounds `[70,772][1186,2410]`，高 1638 px
 （=468 vp，density 3.5）；每行 133 px（=38 vp），行距 147 px（=42 vp，
@@ -1187,28 +1204,78 @@ SHA256SUMS）。
    `start=clamp(offset, 0, total-12)`、`start=bottom-12` 在 05/07 上给出
    完全相同的结果；只有 0 与触底两个采样点。`offset=13` 又只是链自己选的
    值，设备上没有“13 行”的观测。因此“滚动到 offset=5 时构建哪 12 项、
-   顶部半行是否算”没有证据，多个规则都能复现两步。
+   顶部半行是否算”没有证据，多个规则都能复现两步。（2026-12-27 已补录
+   一个非触底样本：亚行 offset 使 `ceil`/`round` 出局，但 `floor` 与几何
+   相交仍不可分、触底规则也未被杀死，故结论仍是 STOP；见下节。）
 
 **需要的额外证据**（任一项都不能靠猜）：(a) 一次**非触底**的中间滚动录制
 （例如只滑 1 次后的 UITree + 截图），用来看首个构建行与部分可见行的关系，
-以及 `start` 是否等于 offset；(b) 一个让 facade 能从记录直接拿到 List
-视口高度/行容量的输入（例如提交一个显式 `.height(...)` 的 List fixture
-HAP，或一份行高/视口探针），否则只能把 12 当常量硬编码——那会是
-gate-only/设备专用语义；(c) 两个相差一行的 offset 录制，钉死容量边界
-（11/12/13）。
+以及 `start` 是否等于 offset（**已补录**，见下节）；(b) 一个让 facade 能
+从记录直接拿到 List 视口高度/行容量的输入（例如提交一个显式
+`.height(...)` 的 List fixture HAP，或一份行高/视口探针），否则只能把 12
+当常量硬编码——那会是 gate-only/设备专用语义；(c) 两个相差一行的 offset
+录制，钉死容量边界（11/12/13）。
 
-**候选规则对 05/07 的输出**（全部与录制一致，故无法区分）：
+**2026-12-27 追加证据 (a)：一次非触底中间滚动。**
+`tools/apps/complex/evidence-midscroll/` 用产品 `record` 路径在同一 boot 内
+录了两遍（第二遍前 `aa force-stop` + `hilog -r`）。步骤文件
+`dist/o5-steps-midscroll.txt`（sha `091aca95…`）只做最小链：首帧 →
+点 `p6_home_settings` → 设置页首帧 → **一次** `swipe p6_settings_row_0 200`
+→ 再采集。swipe 几何由记录工具从行 0 的 bounds（`[70,772][1186,905]`）
+算出：水平中心 `x=628`，y 从 898（95%）到 778（5%），所以手指只走 120 px
+（0.82 行距；第 5 个参数是 uitest 的 velocity，不是 duration）；目标是**单行
+节点**而不是 List，因为工具的行程是目标高度的 90%——List 会走 1474 px
+（约 10 行），行节点才 <1 行。两次实测 offset 由**首个构建行滚前/滚后
+bounds** 反推（不用 swipe 位移）：`905−801/802 = 104/103 px = 0.7075/0.7007`
+行，远景未触底。
 
-| 规则 | 05（offset 0） | 07（触底） | 需要的数据 |
-|---|---|---|---|
-| 固定 12 项，`start=offset` | 0..11 | 13..24 | 常量 12（记录里没有） |
-| 固定 12 项，`start=clamp(offset,0,total-12)` | 0..11 | 13..24 | 常量 12 |
-| 几何相交 `[S,S+H]`，`S=offset*147px` | 0..11 | 13..24 | 视口 1638 px + 行距（布局结果） |
-| 触底规则（只滚到底时建最后 12 项） | 0..11 | 13..24 | 常量 12 + 触底判定 |
+| run | offset | 行集合 | 子项数 | tail | 行 0 可见 | 行 11 可见 |
+|---|---|---|---|---|---|---|
+| 1 | 104 px | `p6_settings_row_0..11` | 12 | 无 | 29 px（裁剪） | 125 px（裁剪） |
+| 2 | 103 px | `p6_settings_row_0..11` | 12 | 无 | 30 px（裁剪） | 124 px（裁剪） |
 
-结论：B 停在报告，不实现窗口化；链门禁保持 `built=25`
-`virtualization=none`，canonical 差异仍是 §12.4 的 14 项
-（资源字符串 + 视口外行）。等 PM 决定是否补录 (a)/(b)/(c) 后再实现。
+两遍的 canonical（`id|type|text`）在 02/03 之间逐字节相同（`e78b0e86…`），
+即亚行滚动不改变 id 集合；两遍的 03 **帧** sha 不同（fling 停点差 1 px）。
+
+**候选规则在新样本上的输出**（o 为 px，行距 `S=147`，行高 133，
+`H=1638`，`N=25`，`C=12`）：
+
+| 规则 | 05 (o=0) | 07 (o=2023，触底) | 新 (o≈104) | 三样本后 |
+|---|---|---|---|---|
+| `start=floor(o/S)`，12 项 | 0..11 | 13..24 | **0..11** ✓ | 存活 |
+| `start=ceil(o/S)`，12 项 | 0..11 | 14..25（越界） | **1..12** ✗ | **死** |
+| `start=round(o/S)`，12 项 | 0..11 | 14..25（越界） | **1..12** ✗ | **死** |
+| `start=offset`（原始，builder 取整） | 0..11 | 13..24 | 0..11 | 存活（≡floor） |
+| `start=clamp(o,0,13)`（px 字面） | 0 | 13 | **13..24** ✗ | **死** |
+| `start=clamp(floor(o/S),0,13)` | 0..11 | 13..24 | 0..11 | 存活（≡floor；o≤2023 时 clamp 不生效） |
+| 几何相交 `[o,o+H]`（部分可见也算） | 0..11 | 13..24 | **0..11** ✓ | 存活 |
+| 触底规则（非触底时 start=0） | 0..11 | 13..24 | 0..11 | 存活，未被杀死 |
+
+读法与剩余不确定：
+
+- **ceil / round 被新样本杀死。** 小数部分 ≥0.5 时二者都等于
+  `floor+1`；本样本 `o/S=0.7075`，它们预测 `1..12`，设备建的是 `0..11`。
+  这对**加了底部 clamp 的 ceil/round 也成立**：o=104 时 clamp 不生效，所以
+  07 上“越界后靠 clamp 救回”的退路在非触底样本上没有了。
+- **floor 与几何相交在本样本上不可分。** 行高 133 < 行距 147，几何
+  `start` 对小数部分 < `133/147≈0.905` 的 offset 恒等于 `floor(o/S)`；只有
+  当视口顶落在 14 px 行间空隙里，`floor` 会点到一个已经整行滚出的行。
+  0.707 没探到该区间；(c) 里“相差一行”的录制以外，还需要一个
+  `frac(o/S)∈[0.905,1)` 的样本才能分开二者。
+- **几何容量不是恒定 12。** 对 o∈[0,2023]，相交规则 1946 个 offset 给 12
+  项、78 个给 **13** 项（例如 o=127，底边刚够到下一行顶而顶行仍部分可见）。
+  05/07/新样本都落在 12，所以三个样本钉的是“这些 offset 上是 12”，不是
+  “永远是 12”。
+- **触底规则未被杀死。** 新样本 offset <1 行，start 本来就是 0；要杀死它
+  需要一次**≥2 行**的非触底滑动。
+
+结论：新样本把 ceil/round 家族和 px 字面的 clamp 读法排除，并确认**上下
+两端的部分可见行都属于窗口**，但仍留下 `floor≡几何`（外加行间空隙细化）与
+触底规则片段，**没有唯一规则**，因此不写实现、不改产品语义。B 仍停在报告：
+链门禁保持 `built=25` `virtualization=none`，canonical 差异仍是 §12.4 的
+14 项。要收口还差两个便宜样本：一次 ≥2 行的非触底滑动（杀死触底规则、让
+start>0），和一个 `frac(o/S)∈[0.905,1)` 的 offset（分开 floor 与几何）。
+均未在本批录制。
 
 ## 13. P8-F：components app 覆盖（Grid/GridItem/Swiper/FlexAlign/TextAlign）
 
@@ -1316,9 +1383,11 @@ HAPSIM-P8-CHAIN-ROUTER back url=-
   其它成员，会以真实 `ReferenceError`/`undefined` 暴露，而不是被空对象
   兜底。
 
-P8-F 后 P8 模式 `REQUIRED` 为 **25** 个全局（P8-D 的 20 + `Grid`、
+P8-F 后 P8 模式 `REQUIRED` 为 **27** 个全局（P8-D 的 20 + P8-E 的
+`Toggle`/`ToggleType` + `Grid`、
 `GridItem`、`Swiper`、`FlexAlign`、`TextAlign`），
-`HAPSIM-P8-FACADE-OK globals=` 由同一清单生成。P8-C entry 基线
+`HAPSIM-P8-FACADE-OK globals=` 由同一清单生成，名单提交在
+`tools/p8/facade-required.txt` 并由门禁逐项核对。P8-C entry 基线
 （`n=22`、同 `tree_text_sha256`）未改变；P8-D viewpu 基线在 2026-12-27
 的动态 ForEach 批次里新增了第 7 帧 keyed reorder（共 11 帧），frame 1–6
 的键不变（见 §12.8）。P8-A 的
@@ -1341,8 +1410,12 @@ python3 tools/p8/p8_components.py            # strict
 
 门禁最后一行：`HAPSIM-P8-COMPONENTS-OK steps=3 frames=5 home_n=127
 cells=60 detail_n=9 slides=2 nav=1 hilog=3 router=2 appStarted=false`；
-基线行：`HAPSIM-P8-COMPONENTS-BASELINE-OK steps=3 cells=60`；wrapper 行：
-`HAPSIM-P8-COMPONENTS-GATE-OK strict=1 baseline=1 mutations=2`。基线
+基线行：`HAPSIM-P8-COMPONENTS-BASELINE-OK steps=3 cells=60`；roster 行：
+`HAPSIM-P8-ROSTER-OK count=27 file=tools/p8/facade-required.txt`（把 facade
+自己打印的 `FACADE-OK globals=` 与提交的
+[tools/p8/facade-required.txt](../tools/p8/facade-required.txt) 逐名比对，
+多、少、重复都红）；wrapper 行：
+`HAPSIM-P8-COMPONENTS-GATE-OK strict=1 baseline=1 mutations=3`。基线
 `tools/p8/components-baseline.tsv` 与 chain 一样拒绝重复 key
 （`BASELINE-MISMATCH expected=duplicate-key`）。
 
@@ -1354,8 +1427,11 @@ cells=60 detail_n=9 slides=2 nav=1 hilog=3 router=2 appStarted=false`；
 2. **TextAlign.Center 被删**（`var TextAlign = {};`）：编译产物仍能建树
    （modifier 记录 `undefined`），只有 driver 的语义检查能抓到，红
    `HAPSIM-P8-CHAIN-FAIL reason=textalign-global`。
+3. **TextAlign 同时从 `REQUIRED` 数组与安装行删除**：facade 自己的自检这
+   时是绿的（它只查 `REQUIRED` 里列的东西），只有提交的 roster 单元能抓到，
+   红 `HAPSIM-P8-ROSTER-FAIL … missing=TextAlign`，rc 1。
 
-两个方向都恢复后重跑基线必须重新绿。120 s 内层超时与 run-all 的 300 s
+三个方向都恢复后重跑基线必须重新绿。120 s 内层超时与 run-all 的 300 s
 上限都映射成显式红，不是成功。
 
 ### 13.6 P8-A census → covering gate（22 行覆盖映射）

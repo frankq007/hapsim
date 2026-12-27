@@ -1,0 +1,164 @@
+{
+  "ability": "EntryAbility",
+  "bundle": "com.hapsim.p6complex",
+  "deviceSize": [
+    1256,
+    2760
+  ],
+  "environment": {
+    "emulator": "unknown",
+    "hdc": "Ver: 3.2.0e",
+    "profilePath": "config/profiles/phone.json",
+    "profileSha256": "8cba92a900c48300b583b7728a8454e2c73e8563763b46f96f2a691e34993938",
+    "signTool": "unknown",
+    "systemImage": {
+      "abi": "x86_64",
+      "apiVersion": "26",
+      "sha256": "",
+      "version": "emulator 7.0.0.130(SP8DEVC00E999R4P11)"
+    },
+    "uitest": "unknown"
+  },
+  "finalState": {
+    "canonSha256": "e78b0e86f1c34f50b7fe607788b8d283a7bc0969457039a853494ea5bcc2736f",
+    "frameSha256": "54bb9c0242c66ac0f97577ad6ef1105051e79cd89904acf9c46e9615e47033f7"
+  },
+  "hap": {
+    "sha256": "70e2f28cc4f121bc97846856cc9da4e46cb54dede1bbcf91a5e7eb253de5e937",
+    "size": 98454
+  },
+  "inputs": {
+    "path": "input/events.json",
+    "sha256": "ff08c5eb69a798932195f2edc5e7a469583566b42ee3dfc7b183aa9c3977d8a4"
+  },
+  "kind": "hapsim-o5-recording",
+  "limits": {
+    "assetMaxBytes": 16777216,
+    "frameMaxDim": 4096,
+    "frameMaxPixels": 2097152,
+    "frameMaxPngBytes": 2097152,
+    "jsonDepth": 128,
+    "jsonStringBytes": 262144,
+    "jsonValues": 262144,
+    "manifestBytes": 1048576,
+    "maxDecodedBytes": 268435456,
+    "maxEvents": 4096,
+    "maxSteps": 4096,
+    "sha256sumsAggregateBytes": 67108864,
+    "sha256sumsBytes": 1048576,
+    "sha256sumsLines": 4096
+  },
+  "maskRects": [
+    [
+      0,
+      0,
+      1256,
+      136
+    ]
+  ],
+  "module": "entry",
+  "recordScript": {
+    "path": "tools/apps/complex/dist/o5-steps-midscroll.txt",
+    "sha256": "091aca95e8e333ff75b15d8cab9282115c6a04b4f53315e89e458cf7f193a27d"
+  },
+  "schemaVersion": 1,
+  "steps": [
+    {
+      "frame": {
+        "crop": [
+          0,
+          0,
+          1256,
+          2760
+        ],
+        "h": 920,
+        "maskRects": [
+          [
+            0,
+            0,
+            1256,
+            136
+          ]
+        ],
+        "path": "frames/0001-01-home.png",
+        "sha256": "926f7567e0a7b3bd314241e06b56d305da2aedde9cccb0767cf49cb98fae9a3c",
+        "w": 418
+      },
+      "id": "01-home",
+      "inputs": [
+        1
+      ],
+      "log": null,
+      "seq": 1,
+      "uitree": {
+        "canon": "uitree/0001-01-home.canon.txt",
+        "canonSha256": "4ab707af7a55ac9eee66eeec59794bbc30dc9f8167afbd670bef64ceac2845ea",
+        "raw": "uitree/0001-01-home.json"
+      }
+    },
+    {
+      "frame": {
+        "crop": [
+          0,
+          0,
+          1256,
+          2760
+        ],
+        "h": 920,
+        "maskRects": [
+          [
+            0,
+            0,
+            1256,
+            136
+          ]
+        ],
+        "path": "frames/0002-02-settings.png",
+        "sha256": "5603df25fd028f61dc5e1990136776ed8b0c060fc95417275c2f3d61f25bee4d",
+        "w": 418
+      },
+      "id": "02-settings",
+      "inputs": [
+        2
+      ],
+      "log": null,
+      "seq": 2,
+      "uitree": {
+        "canon": "uitree/0002-02-settings.canon.txt",
+        "canonSha256": "e78b0e86f1c34f50b7fe607788b8d283a7bc0969457039a853494ea5bcc2736f",
+        "raw": "uitree/0002-02-settings.json"
+      }
+    },
+    {
+      "frame": {
+        "crop": [
+          0,
+          0,
+          1256,
+          2760
+        ],
+        "h": 920,
+        "maskRects": [
+          [
+            0,
+            0,
+            1256,
+            136
+          ]
+        ],
+        "path": "frames/0003-03-settings-midscroll.png",
+        "sha256": "54bb9c0242c66ac0f97577ad6ef1105051e79cd89904acf9c46e9615e47033f7",
+        "w": 418
+      },
+      "id": "03-settings-midscroll",
+      "inputs": [],
+      "log": null,
+      "seq": 3,
+      "uitree": {
+        "canon": "uitree/0003-03-settings-midscroll.canon.txt",
+        "canonSha256": "e78b0e86f1c34f50b7fe607788b8d283a7bc0969457039a853494ea5bcc2736f",
+        "raw": "uitree/0003-03-settings-midscroll.json"
+      }
+    }
+  ]
+}

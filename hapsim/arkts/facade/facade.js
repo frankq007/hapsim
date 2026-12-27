@@ -10,12 +10,13 @@
  *       D0-only frame sink, layout and draw-list code on its side.
  *
  *   arkts/p8/build.sh                               P8 entry preload script:
- *       hapsimFacadeInstall("p8") installs the entry globals the committed
- *       complex HAP's Index record and the committed components HAP's
- *       Index/Detail records load, checks its own REQUIRED roster and prints
- *       HAPSIM-P8-FACADE-OK.  An optional `options.drive(instance, flush,
- *       teardown)` hook (used only by the gate driver shells;
- *       arkts/p8/preload.js passes none) runs after the first frame.
+ *       hapsimFacadeInstall("p8") installs the entry globals that all the
+ *       records both committed apps load (the chain gate executes complex
+ *       Index/Detail/Settings; the components gate Index/Detail), checks its
+ *       own REQUIRED roster and prints HAPSIM-P8-FACADE-OK.  An optional
+ *       `options.drive(instance, flush, teardown)` hook (used only by the
+ *       gate driver shells; arkts/p8/preload.js passes none) runs after the
+ *       first frame.
  *
  * There is exactly one implementation of component/tree/state semantics
  * below; the `mode` argument only selects which globals are installed and the

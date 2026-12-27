@@ -1,0 +1,14 @@
+capture 01-home
+page 01-home pages/Index
+expect 01-home p6_home_title|Text|P6 COMPLEX HOME
+click p6_home_settings
+capture 02-settings
+page 02-settings pages/Settings
+expect 02-settings p6_settings_title|Text|P6 SETTINGS
+expect 02-settings p6_settings_state|Text|P6-SETTINGS-STATE: off
+expect 02-settings p6_settings_row_0|Text|P6-SETTING-ROW-0
+swipe p6_settings_row_0 200
+capture 03-settings-midscroll
+page 03-settings-midscroll pages/Settings
+expect 03-settings-midscroll p6_settings_title|Text|P6 SETTINGS
+expect 03-settings-midscroll p6_settings_state|Text|P6-SETTINGS-STATE: off

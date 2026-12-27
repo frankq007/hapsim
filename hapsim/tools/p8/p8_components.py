@@ -68,6 +68,7 @@ RECORD = "entry.src.main.ets.pages.Index"
 OHM = "@bundle:&entry/src/main/ets/pages/Index&"
 DRIVER = REPO / "arkts" / "p8" / "driver-components.js"
 MOCKS_BUILD = REPO / "arkts" / "mocks" / "build.sh"
+ROSTER_FILE = REPO / "tools" / "p8" / "facade-required.txt"
 
 ENTRY_TIMEOUT = 90
 TOTAL_BUDGET = 120.0
@@ -424,6 +425,53 @@ def baseline_compare(facts: dict[str, str], observed: dict[str, str]) -> None:
           % (facts.get("steps"), facts.get("home.cells")))
 
 
+def read_roster() -> list[str]:
+    """The committed expected roster, one name per line (P8-F roster guard)."""
+    if not ROSTER_FILE.is_file():
+        raise GateRed("HAPSIM-P8-ROSTER-FAIL reason=file-missing "
+                      "file=tools/p8/facade-required.txt")
+    names = [line.strip() for line in
+             ROSTER_FILE.read_text(encoding="utf-8").splitlines()
+             if line.strip()]
+    dup = sorted({n for n in names if names.count(n) > 1})
+    if dup:
+        raise GateRed("HAPSIM-P8-ROSTER-FAIL reason=duplicate-expected "
+                      "names=%s" % ",".join(dup))
+    return names
+
+
+def check_roster(log: str) -> None:
+    """Assert the facade's own FACADE-OK roster equals the committed file.
+
+    The facade prints `HAPSIM-P8-FACADE-OK globals=<names> appStarted=false`
+    from the same REQUIRED array it checks on globalThis.  This cell compares
+    that runtime set (exact names, exact count, no duplicates) against
+    tools/p8/facade-required.txt, so a name silently dropped from BOTH REQUIRED
+    and the install line still turns the gate red even though the facade's
+    self-check would then pass.
+    """
+    expected = read_roster()
+    line = next((l for l in log.splitlines()
+                 if l.startswith("HAPSIM-P8-FACADE-OK globals=")), None)
+    if line is None:
+        raise GateRed("HAPSIM-P8-ROSTER-FAIL reason=missing-facade-ok")
+    raw = line[len("HAPSIM-P8-FACADE-OK globals="):].split(" ", 1)[0]
+    observed = [n for n in raw.split(",") if n]
+    dup = sorted({n for n in observed if observed.count(n) > 1})
+    missing = [n for n in expected if n not in observed]
+    extra = [n for n in observed if n not in expected]
+    if (len(observed) != len(expected) or set(observed) != set(expected)
+            or dup):
+        raise GateRed(
+            "HAPSIM-P8-ROSTER-FAIL expected=%d got=%d missing=%s extra=%s "
+            "duplicate=%s"
+            % (len(expected), len(observed),
+               ",".join(missing) or "-", ",".join(extra) or "-",
+               ",".join(dup) or "-"))
+    print("HAPSIM-P8-ROSTER-OK count=%d file=tools/p8/facade-required.txt"
+          % len(expected))
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(add_help=True)
     parser.add_argument("--baseline", type=Path, default=None)
@@ -471,6 +519,7 @@ def main(argv: list[str]) -> int:
             print("HAPSIM-P8-COMPONENTS-MUTATION-OK token=%s rc=%d"
                   % (token, rc))
             return 0
+        check_roster(log)
         strict_check(chain, comp, rc, log)
         if args.baseline is not None:
             baseline_compare(read_baseline(args.baseline),

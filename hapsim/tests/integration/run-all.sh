@@ -634,9 +634,11 @@ rm -f "$chain_log"
 # record's Swiper with two FlexAlign.Center slides, and router.back restoring
 # the home tree byte-for-byte.  The components bundle's mock abc is rebuilt
 # from committed sources and its keyed sha256 sidecar entry is verified every
-# run; two mutation drills (Grid roster, TextAlign.Center) must be typed reds
-# and restored from /tmp via cp.  This app has no Toggle/List and the gate
-# does not require them.
+# run; three mutation drills (Grid install roster, TextAlign.Center, TextAlign
+# dropped from REQUIRED+install) must be typed reds and restored from /tmp via
+# cp.  The baseline run also asserts the facade's `FACADE-OK globals=` roster
+# equals the committed tools/p8/facade-required.txt (`HAPSIM-P8-ROSTER-OK
+# count=27`).  This app has no Toggle/List and the gate does not require them.
 echo "== P8-F components app (Grid/GridItem/Swiper/FlexAlign/TextAlign)"
 components_log=$(mktemp "${TMPDIR:-/tmp}/hapsim-p8-components-runall.XXXXXX")
 set +e

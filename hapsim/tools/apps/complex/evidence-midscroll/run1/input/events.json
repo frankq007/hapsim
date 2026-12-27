@@ -1,0 +1,29 @@
+{
+  "events": [
+    {
+      "canonSha256": "4ab707af7a55ac9eee66eeec59794bbc30dc9f8167afbd670bef64ceac2845ea",
+      "durationMs": 0,
+      "id": "p6_home_settings",
+      "kind": "click",
+      "seq": 1,
+      "step": "01-home",
+      "x": 455,
+      "y": 2256
+    },
+    {
+      "canonSha256": "e78b0e86f1c34f50b7fe607788b8d283a7bc0969457039a853494ea5bcc2736f",
+      "durationMs": 0,
+      "id": "p6_settings_row_0",
+      "kind": "swipe",
+      "seq": 2,
+      "step": "02-settings",
+      "velocity": 200,
+      "x": 628,
+      "x2": 628,
+      "y": 898,
+      "y2": 778
+    }
+  ],
+  "kind": "hapsim-o5-input",
+  "schemaVersion": 1
+}

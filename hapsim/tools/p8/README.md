@@ -34,8 +34,9 @@ committed `tools/apps/viewpu` fixture through the product CLI.
 | `p8-facade-chain.sh` | P8-E gate wrapper (in run-all): strict + baseline + 3 negative drills (event-missing, event-import-missing, gutted-mock abc) + 2 mutation drills, `/tmp` cp restores |
 | `../arkts/p8/driver-chain.js` | P8-E gate-only driver preload (seven `__hapsimP8Step` snapshots + scroll snapshot) |
 | `p8_components.py` | P8-F components-app gate driver: builds the product CLI/engine + `driver-components.abc` from the shared facade, runs the committed components HAP through `--entry-chain`, asserts the home Grid (60 cells), Detail Swiper (2 slides), the real tap/nav/back chain and a strict/baseline ratchet |
+| [facade-required.txt](facade-required.txt) | the committed expected P8 `REQUIRED` roster, one name per line (27 as of P8-F); the components gate compares it to the facade's own `HAPSIM-P8-FACADE-OK globals=` line on every baseline run |
 | `components-baseline.tsv` | P8-F ratchet: per-step raw/projection counts and shas, `home.cells=60`, `home.textalign=1`, `detail.slides=2`, `detail.justify=1`, `back.restored=1`, hilog/router/frame counts; written from a real run, duplicate keys rejected |
-| `p8-facade-components.sh` | P8-F gate wrapper (in run-all): strict + baseline + 2 mutation drills (Grid roster removed, TextAlign.Center removed), `/tmp` cp restores |
+| `p8-facade-components.sh` | P8-F gate wrapper (in run-all): strict + baseline + 3 mutation drills (Grid roster removed, TextAlign.Center removed, TextAlign removed from REQUIRED+install → roster cell red), `/tmp` cp restores |
 | `../arkts/p8/driver-components.js` | P8-F gate-only driver preload (three snapshots + semantic Grid/Swiper assertions + tap/nav/back) |
 | `../arkts/mocks/` | `mockhilog.ts`/`mockrouter.ts` + `build.sh` (merged-abc es2abc build) + keyed `mockkits.sha256` sidecar (`<sha>  <bundle>/<module>`); the gate rebuilds and verifies the key's sha on every run |
 
@@ -143,11 +144,13 @@ its two consumers:
   returns the shared tree core.
 * `arkts/p8/build.sh` compiles it with the thin `arkts/p8/preload.js` script;
   `hapsimFacadeInstall("p8")` installs the entry globals and checks its own
-  `REQUIRED` roster.  As of P8-F that is 25 names (the original 17 plus
+  `REQUIRED` roster.  As of P8-F that is 27 names (the original 17 plus
   P8-D's `If`, `SynchedPropertySimpleOneWayPU`,
-  `SynchedPropertySimpleTwoWayPU` and P8-F's `Grid`, `GridItem`, `Swiper`,
-  `FlexAlign`, `TextAlign`); the complex Index first frame still only loads 17
-  of them.
+  `SynchedPropertySimpleTwoWayPU`, P8-E's `Toggle`, `ToggleType` and P8-F's
+  `Grid`, `GridItem`, `Swiper`, `FlexAlign`, `TextAlign`); the complex Index
+  first frame still only loads 17 of them.  The expected roster is committed
+  once in [facade-required.txt](facade-required.txt) and the components gate
+  checks the runtime `FACADE-OK globals=` against it (`ROSTER-OK count=27`).
 * `arkts/p8/driver-complex.js` and `arkts/p8/driver-viewpu.js` are gate-only
   shells passed as `build.sh OUT SHELL`.  They add only `options.drive`, so
   they are not a second facade and do not add a global.
@@ -349,13 +352,17 @@ Semantics proved from the actual records, not shapes:
 The mock abc is built for `com.hapsim.p6components/entry` and checked against
 the keyed `arkts/mocks/mockkits.sha256` entry on every build (`build.sh` now
 selects `<sha>  <bundle>/<module>`); `--no-verify` stays reserved for mutation
-drills. Two mutation drills must be typed reds and are restored from `/tmp`
+drills. Three mutation drills must be typed reds and are restored from `/tmp`
 with `cp`: removing the `Grid` install makes the REQUIRED self-check fail
-(`FACADE-FAIL reason=missing-global name=Grid`), and removing
+(`FACADE-FAIL reason=missing-global name=Grid`); removing
 `TextAlign.Center` makes the driver fail (`CHAIN-FAIL
-reason=textalign-global`). Baseline `components-baseline.tsv` is written from a
+reason=textalign-global`); and removing `TextAlign` from **both** the
+`REQUIRED` array and the install line leaves the facade's self-check green, so
+only the committed roster cell catches it (`ROSTER-FAIL … missing=TextAlign`,
+rc 1). Baseline `components-baseline.tsv` is written from a
 real run and rejects duplicate keys; the gate prints
-`HAPSIM-P8-COMPONENTS-OK …`, `HAPSIM-P8-COMPONENTS-BASELINE-OK …` and
-`HAPSIM-P8-COMPONENTS-GATE-OK strict=1 baseline=1 mutations=2`. The docs
+`HAPSIM-P8-COMPONENTS-OK …`, `HAPSIM-P8-ROSTER-OK count=27`,
+`HAPSIM-P8-COMPONENTS-BASELINE-OK …` and
+`HAPSIM-P8-COMPONENTS-GATE-OK strict=1 baseline=1 mutations=3`. The docs
 ledger is `docs/P8-FACADE-GAP.md` §13, including the P8-A census → covering
 gate map (the census numbers stay frozen: 59 rows / 22 unique).
