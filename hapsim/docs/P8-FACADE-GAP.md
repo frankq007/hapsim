@@ -564,6 +564,11 @@ facade 的真实检查，不是门禁猜的。
 > 也从“只建一次树”升级为 elmtId 依赖记录 + partial update，`ForEach` 可变、
 > `If` 可切换、生命周期可调用。语义与门禁以 [§11](#11-p8-d自己的-viewpu-语义partial-update结构控制生命周期)
 > 为准；本节保留 P8-B 首帧的当时范围作为历史。
+>
+> **P8-F 更新**：P8 模式现在是 **25 个全局**——P8-D 的 20 个再加
+> `Grid`/`GridItem`/`Swiper`/`FlexAlign`/`TextAlign`（第二次 committed app
+> components 的真实使用面，见 [§13](#13-p8-fcomponents-app-覆盖gridgriditemswiperflexaligntextalign)）。
+> 本节与下表仍是 P8-B 当时的 17 名历史记录，不回填。
 
 > **P8-C 更新**：以下语义现已移入唯一实现 `arkts/facade/facade.js`；
 > `arkts/p8/preload.js` 只是选择 P8 模式的薄壳，`tools/p8/entry_host.*`
@@ -697,8 +702,9 @@ P8-B 用测试专用 C host（`tools/p8/entry_host.c`）证明了 Index record �
   `hapsimFacadeInstall(mode, options)`。
   - `mode="d0"`：安装 `ViewPU`/`Column`/`Text` 并返回共享 tree core；
     `bootstrap.js` 保留 D0 专属的 frame sink、layout/draw 与失败措辞。
-  - `mode="p8"`：安装 20 个全局（原 17 + P8-D 的 `If`/
-    `SynchedPropertySimpleOneWayPU`/`SynchedPropertySimpleTwoWayPU`）、跑
+  - `mode="p8"`：安装 25 个全局（P8-C 的 17 + P8-D 的 `If`/
+    `SynchedPropertySimpleOneWayPU`/`SynchedPropertySimpleTwoWayPU` + P8-F 的
+    `Grid`/`GridItem`/`Swiper`/`FlexAlign`/`TextAlign`）、跑
     `REQUIRED` 自检并打印
     `HAPSIM-P8-FACADE-OK`，以及 `HAPSIM-VIEW-TREE`/`HAPSIM-P8-ENTRY-FRAME`。
   - 两个 build script（`arkts/bootstrap/build.sh`、`arkts/page/build.sh`）
@@ -720,7 +726,7 @@ P8-B 用测试专用 C host（`tools/p8/entry_host.c`）证明了 Index record �
 
 | 行为 | D0 | P8 |
 |---|---|---|
-| 安装全局 | 3 | 20 + REQUIRED 自检（P8-C 时 17；complex 首帧只用到 17 个） |
+| 安装全局 | 3 | 25 + REQUIRED 自检（P8-C 时 17，P8-D 时 20；complex 首帧只用到其中 17 个） |
 | `observeComponentCreation2` 的 id | `this.elmtId_` | 递增 `nextElmtId++` |
 | `Text.create` 文本 | 总是 `String(value)` | 仅 string/number |
 | 树文本 | `sanitizeToken`（空格→下划线风格） | `quote()`（保留空格，只中和 CR/LF/TAB/引号） |
@@ -909,7 +915,8 @@ complex 4 帧（首帧 → `count=1` → `items+foxtrot` → `slice(0,4)`），f
   当前实现不同，以真实 record 为准改 facade，并把差异补进本节。
 - P8-D 时仍不在范围的内容由 P8-E 接手：Detail/Settings 页、点击派发、
   router 页面栈与 List 滚动（见 §12）。**仍不在范围**：List 虚拟化、真实
-  布局/渲染、`setTimeout`/定时器语义、真实 hilog 服务。
+  布局/渲染、`setTimeout`/定时器语义、真实 hilog 服务。第二个 committed
+  app（components）的 Grid/GridItem/Swiper/FlexAlign/TextAlign 覆盖见 §13。
 
 ### 11.5 复现命令（P8-D）
 
@@ -1064,3 +1071,190 @@ python3 tools/p8/p8_chain.py --mocks-abc <gutted.abc> \
 - P8-C entry 门禁现在带 `--entry-mocks-abc` 运行：严格模式要求
   `HAPSIM-P8-MOCKS-OK`，基线仍比对原 `tree_text_sha256`，因此“注册开启时
   首帧字节不变（n=22、同 text sha）”是被断言的，不是口头声明。
+- **P8-F 扩展**：同一产品路径/同一份 facade 现在也跑第二个 committed app
+  （components，bundle `com.hapsim.p6components`），覆盖
+  Grid/GridItem/Swiper/FlexAlign/TextAlign 与真实 `pushUrl`/`back`；见
+  §13。complex 的七个快照、基线、负例与突变不受影响。
+
+## 13. P8-F：components app 覆盖（Grid/GridItem/Swiper/FlexAlign/TextAlign）
+
+§9–§12 的门禁都只跑 committed complex HAP。components HAP（bundle
+`com.hapsim.p6components`，module `entry`，pages `Index`/`Detail`）用的是
+另一套组件面：**Grid + GridItem + Swiper + Image**（complex 用
+List + Toggle），另有 `TextAlign`、`FlexAlign` 两个 enum。P8-F 在**同一份**
+`arkts/facade/facade.js` 里补上这五个全局，并新增一条产品路径门禁
+`tests/integration/p8-facade-components.sh`（驱动
+`tools/p8/p8_components.py` + `arkts/p8/driver-components.js`）。
+
+### 13.1 范围与门禁形状
+
+- **不改 HAP、不改 app 的 `.ets`**；components HAP 的 sha256 每次由门禁与
+  `dist/entry-default-signed.hap.sha256` 核对
+  （`424eaf47…d714`，见 §1 表）。
+- **同一份 facade、同一条产品路径**：`hapsim run com.hapsim.p6components
+  --hap … --entry-ohm '@bundle:&entry/src/main/ets/pages/Index&'
+  --entry-preload-abc <driver-components.abc> --entry-mocks-abc <mocks>
+  --entry-chain`。engine 仍用运行时自己的 `SetBundleName` +
+  `SetMockModuleList` 预执行 mock 记录（§12.1，无符号拦截、无文件系统
+  映射）；sibling `pages/Detail` 由 engine 在同一 VM/abc 执行。
+- **mock 构建按 bundle 分键**：`arkts/mocks/build.sh` 的 sha256 边车从
+  P8-E 的单行改为按 `<bundle>/<module>` 分键（见 §13.4、DESIGN §20.4），
+  本 app 的键是 `com.hapsim.p6components/entry`，规范构建
+  `dfe4ae81…f27c`。门禁每次构建都比对该键；`--no-verify` 仍只给突变演练。
+- **driver 与 chain 同协议**：`__hapsimP8Step` 返回 `ok` / `nav:push:<ohm>`
+  / `error:<token>` / `done`。三个快照 `01-home-initial`、`02-detail`、
+  `03-home-back`；失败先打印 `HAPSIM-P8-COMPONENTS-ASSERT-FAIL`，再以
+  `error:<token>` 由 engine 打印 `HAPSIM-P8-CHAIN-FAIL reason=<token>`。
+- **components app 没有 Toggle/List**：门禁不要求它们；complex 的
+  Toggle/List 覆盖仍由 §12 的链门禁负责。
+
+### 13.2 逐全局语义与观测事实
+
+committed 源码与编译产物的真实调用面（`arkts/facade/facade.js` 实现）：
+
+| 全局 | 实现语义 | 观测到的 UITree / 门禁事实 |
+|---|---|---|
+| `Grid` | `component("Grid")`：`create/pop` 容器；`columnsTemplate/columnsGap/rowsGap` 等属性记录在节点上 | `cmp_grid` 是 `Grid` 节点；其下 `ForEach` 有 **60** 个 `GridItem`（`HAPSIM-P8-COMPONENTS-GRID cells=60`）；`columnsTemplate='1fr 1fr 1fr'`、`columnsGap=6`、`rowsGap=6`、`layoutWeight=1` 被读回断言 |
+| `GridItem` | `component("GridItem")`：`create(builder,false)/pop`；首个参数是空 builder，`create` 不调用它（既非 label 也非 options） | 每个 cell 是 `GridItem>Text`；60 个 id `cmp_cell_0..59`，文本 `CMP-CELL-0..59` |
+| `Swiper` | `component("Swiper")`：`create/pop` 容器；`index/autoPlay/loop/indicator` 记录在节点上 | `cmp_swiper` 是 `Swiper`，恰好 **2** 个 `Column` 子节点；`index=0`、`autoPlay=false`、`loop=false`、`indicator=true` 被读回断言；含 `cmp_slide_0/1` 两段文本 |
+| `FlexAlign` | `{ Center: 1 }` —— committed app 只读 `Center` | 两个 slide 的 `Column.justifyContent === FlexAlign.Center`（值 1）；`HAPSIM-P8-COMPONENTS-SWIPER justify=center` |
+| `TextAlign` | `{ Center: 1 }` —— committed app 只读 `Center` | 60 个 cell `Text.textAlign === TextAlign.Center`（值 1）；`HAPSIM-P8-COMPONENTS-GRID textalign=center` |
+
+首帧实跑（`home_n=127`）：`Column > Text(ImageFit/标题) > Image > Text >
+Button > Grid > ForEach > (GridItem > Text) × 60`。Detail（`detail_n=9`）：
+`Column > Text > Text > Swiper > (Column > Text) × 2 > Button`。
+
+真实 handler / 路由证据（全部来自 mock 记录，不是字符串匹配）：
+
+```text
+HAPSIM-P8-CHAIN-HILOG info HAPSIM_CMP HAPSIM_CMP_NAV_DETAIL
+HAPSIM-P8-CHAIN-ROUTER pushUrl url=pages/Detail
+HAPSIM-P8-CHAIN-HILOG info HAPSIM_CMP HAPSIM_CMP_DETAIL_APPEAR
+HAPSIM-P8-CHAIN-HILOG info HAPSIM_CMP HAPSIM_CMP_BACK_DETAIL
+HAPSIM-P8-CHAIN-ROUTER back url=-
+```
+
+`02-detail` 的快照是 engine 执行真实 `pages/Detail` record 后得到的；
+`03-home-back` 先 `router.back()`，再由 facade `pageBack()` 恢复下页树，
+门禁断言它的 id|type|text 投影与 `01-home-initial` **完全相同**
+（`restored=1`，`home_not_restored` 是类型化红）。`Detail` 的
+`aboutToAppear` 从 `router.getParams()` 取参数并打印
+`HAPSIM_CMP_DETAIL_APPEAR`（此 app 无参数，仍证明生命周期与 kit 调用真实
+发生）。
+
+### 13.3 记录但不解释的属性（inert-but-used）
+
+以下属性被 compiled record 调用，facade 只在当前节点上**记录值**（或按
+现有语义记录 options 对象），不测量、不布局、不渲染。门禁对其中加粗的项
+读回断言；其余列在此，绝不静默丢弃：
+
+- `Grid`：**columnsTemplate / columnsGap / rowsGap**，以及通用
+  `width/height/layoutWeight`
+- `Swiper`：**index / autoPlay / loop / indicator**，以及 `width/height`
+- `Text`：**textAlign**，以及 `fontSize/fontColor/fontWeight/backgroundColor/
+  width/height`
+- `Column`：**justifyContent**，以及 `width/height/padding/backgroundColor/
+  alignItems`
+- `Image`：**width/height/objectFit**（`ImageFit.Contain`）
+- `Button`：`width/height/fontSize/onClick`（onClick 由 driver 的真实派发
+  路径调用）
+
+`padding({...})` 与 `{ space }` 仍是记录（数字 `space` 会存进
+`node.space`），不参与布局。`Image.create({...$r...})` 的 resource 对象
+不被解析：节点保留类型与 id，但没有真实图片资源（见 §13.5）。
+
+### 13.4 与 complex 的差异、仍未覆盖的部分
+
+- **Grid 没有虚拟化/滚动语义**：门禁只证明 60 个 cell 全部构建、
+  `ForEach` 在 Grid 内工作；`swipe:cmp_grid` 的真实滚动、`cmp_cell_59`
+  可见性不在本批（P6 o5 证据是模拟器侧，不是本门禁）。
+- **Swiper 没有翻页/手势/indicator 渲染**：`index/loop/autoPlay/
+  indicator` 只是记录值；两页幻灯片是普通 `Column` 子树，不会真正切换。
+- **布局/测量/绘制、真实字体颜色、Image 资源**仍不做；与 §9.4/§11.4
+  的边界相同。
+- **没有 `Toggle`/`List`**：本 app 不加载，门禁不覆盖；complex 覆盖在 §12。
+- **`setTimeout`/事件循环**仍未实现（§12.5），本 app 的
+  `aboutToAppear` 只用 hilog，不需要它；entry 记录本身的
+  `aboutToAppear` 仍按 chain 的做法在 lifecycle OFF 下不执行，driver 在
+  第一帧后才打开 `pageLifecycle`，以便 Detail 的 `aboutToAppear` 真实运行。
+- **enum 只暴露被使用的成员**：`FlexAlign`/`TextAlign` 都只有 `Center`
+  （值为运行时的真实数字 1）。其它成员不存在；若未来 committed app 读
+  其它成员，会以真实 `ReferenceError`/`undefined` 暴露，而不是被空对象
+  兜底。
+
+P8-F 后 P8 模式 `REQUIRED` 为 **25** 个全局（P8-D 的 20 + `Grid`、
+`GridItem`、`Swiper`、`FlexAlign`、`TextAlign`），
+`HAPSIM-P8-FACADE-OK globals=` 由同一清单生成。P8-C entry 基线
+（`n=22`、同 `tree_text_sha256`）与 P8-D viewpu 基线（10 帧）均未改变；
+P8-A 的 `implemented.txt`/`expected-gap.tsv`/`facade-assertions.tsv`
+**未触碰**，strict 仍按设计报告 59 行 / 22 唯一（见 §13.6）。
+
+### 13.5 复现命令与突变
+
+```bash
+# strict + 基线（run-all 使用）
+tests/integration/p8-facade-components.sh \
+    --baseline tools/p8/components-baseline.tsv
+
+# 人工刷新基线（审查后提交；不要手填）
+python3 tools/p8/p8_components.py --emit-baseline
+
+# 直接从产品 CLI 跑（与 wrapper 相同的参数面）
+python3 tools/p8/p8_components.py            # strict
+```
+
+门禁最后一行：`HAPSIM-P8-COMPONENTS-OK steps=3 frames=5 home_n=127
+cells=60 detail_n=9 slides=2 nav=1 hilog=3 router=2 appStarted=false`；
+基线行：`HAPSIM-P8-COMPONENTS-BASELINE-OK steps=3 cells=60`；wrapper 行：
+`HAPSIM-P8-COMPONENTS-GATE-OK strict=1 baseline=1 mutations=2`。基线
+`tools/p8/components-baseline.tsv` 与 chain 一样拒绝重复 key
+（`BASELINE-MISMATCH expected=duplicate-key`）。
+
+突变（均实跑；`/tmp` 备份 + `cp` 还原，禁止 git checkout/reset）：
+
+1. **Grid 从 REQUIRED 安装行消失**：删 `globalThis.Grid = Grid;`，facade
+   自己的 REQUIRED 自检必须红
+   `HAPSIM-P8-FACADE-FAIL reason=missing-global name=Grid`（never green）。
+2. **TextAlign.Center 被删**（`var TextAlign = {};`）：编译产物仍能建树
+   （modifier 记录 `undefined`），只有 driver 的语义检查能抓到，红
+   `HAPSIM-P8-CHAIN-FAIL reason=textalign-global`。
+
+两个方向都恢复后重跑基线必须重新绿。120 s 内层超时与 run-all 的 300 s
+上限都映射成显式红，不是成功。
+
+### 13.6 P8-A census → covering gate（22 行覆盖映射）
+
+> **这是覆盖映射，不是台账重写。** `tools/p8/implemented.txt`、
+> `expected-gap.tsv`、`facade-assertions.tsv` 在 P8-F 批次保持字节不变；
+> P8-A strict 仍按设计报告 `missing=59 unique=22`。本表只回答“这 22 个
+> 唯一 census 名字现在由哪条门禁实际看守”。
+
+| # | census 名字 | 当前覆盖门禁 | 覆盖事实 |
+|---:|---|---|---|
+| 1 | `Row` | P8-C entry 首帧 + P8-E chain | entry baseline `n=22` + text sha；七步快照 |
+| 2 | `Button` | P8-C entry 首帧 + P8-E chain | 首帧断言 `OPEN alpha…`；chain 点击/快照 |
+| 3 | `Image` | P8-C entry 首帧 + P8-E chain | 首帧树；chain 投影 |
+| 4 | `ImageFit` | P8-C entry 首帧 + P8-E chain | 首帧树；chain 投影 |
+| 5 | `FontWeight` | P8-C entry 首帧 + P8-E chain | entry mutation 走真实 `ReferenceError`；chain 快照 |
+| 6 | `HorizontalAlign` | P8-C entry 首帧 + P8-E chain | 首帧树；chain 快照 |
+| 7 | `List` | P8-C 首帧 + P8-E chain + P8-D ForEach | chain `SCROLL built=25`；P8-D 动态 ForEach |
+| 8 | `ListItem` | P8-C 首帧 + P8-E chain + P8-D ForEach | chain 25 行；P8-D rows 增删 |
+| 9 | `ForEach` | P8-C 首帧 + P8-E chain + P8-D ForEach | 首帧 5 行；chain scroll；P8-D add/remove |
+| 10 | `Toggle` | P8-E chain | `06-settings-toggle` 真实 `onChange` |
+| 11 | `ToggleType` | P8-E chain | Settings Toggle 构造 |
+| 12 | `ObservedPropertySimplePU` | P8-D viewpu | partial update / update-id 断言 |
+| 13 | `ObservedPropertyObjectPU` | P8-D viewpu | 数组 set + ForEach 重建 |
+| 14 | `SubscriberManager` | P8-D viewpu + P8-C entry mutation | teardown 路径；REQUIRED 自检 drill |
+| 15 | `ViewStackProcessor` | P8-D viewpu | 依赖记录 elmtId |
+| 16 | `registerNamedRoute` | P8-E chain | Detail/Settings sibling record 执行 |
+| 17 | `FlexAlign` | **P8-F components**（语义，非仅 shape） | Detail 两 slide `justifyContent=Center` |
+| 18 | `TextAlign` | **P8-F components**（语义，非仅 shape） | 60 cell `textAlign=Center` 读回 |
+| 19 | `Grid` | **P8-F components**（语义，非仅 shape） | `cmp_grid` + 60 GridItem + 属性 |
+| 20 | `GridItem` | **P8-F components**（语义，非仅 shape） | 60 个 `GridItem>Text` cell |
+| 21 | `Swiper` | **P8-F components**（语义，非仅 shape） | `cmp_swiper` + 2 slides + 属性 |
+| 22 | `setTimeout` | **未覆盖，文档化待办** | GAP §12.5 `P6-ASYNC`：不注入假定时器，单独决策 |
+
+`ViewPU`/`Column`/`Text` 不在 22 个“缺失”名单里（P8-A 已把它们算作
+implemented），因此不占行；它们的回归由 P8-C/P8-D 的基线保证。本批新增的
+五个 components 名字不是 shape-only：`p8_components.py` 逐 cell/逐 slide
+读回节点属性与计数，去掉 enum 成员或 Grid 安装会按 §13.5 类型化红。

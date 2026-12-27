@@ -625,6 +625,34 @@ if [ "$chain_rc" -ne 0 ]; then
 fi
 rm -f "$chain_log"
 
+# P8-F components-app coverage gate: the second committed app's own
+# Index/Detail records run through the same product CLI + runtime kit-mock
+# registration, with the shared facade now owning Grid/GridItem/Swiper and the
+# FlexAlign/TextAlign enum members.  It asserts the exact 60 ForEach cells
+# under the Grid, TextAlign.Center recorded on every cell, a real tap through
+# the compiled handler (hilog + router.pushUrl pages/Detail), the Detail
+# record's Swiper with two FlexAlign.Center slides, and router.back restoring
+# the home tree byte-for-byte.  The components bundle's mock abc is rebuilt
+# from committed sources and its keyed sha256 sidecar entry is verified every
+# run; two mutation drills (Grid roster, TextAlign.Center) must be typed reds
+# and restored from /tmp via cp.  This app has no Toggle/List and the gate
+# does not require them.
+echo "== P8-F components app (Grid/GridItem/Swiper/FlexAlign/TextAlign)"
+components_log=$(mktemp "${TMPDIR:-/tmp}/hapsim-p8-components-runall.XXXXXX")
+set +e
+timeout 300 "$root/tests/integration/p8-facade-components.sh" \
+    --baseline "$root/tools/p8/components-baseline.tsv" >"$components_log" 2>&1
+components_rc=$?
+set -e
+tail -1 "$components_log"
+if [ "$components_rc" -ne 0 ]; then
+    sed -n '1,80p' "$components_log" >&2
+    rm -f "$components_log"
+    echo "run-all: P8-F components gate failed rc=$components_rc" >&2
+    exit "$components_rc"
+fi
+rm -f "$components_log"
+
 echo "== P5-D2 local libwm window facade over the D1 sink"
 "$root/tests/integration/p5d2.sh" | tail -1
 

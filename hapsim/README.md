@@ -118,7 +118,7 @@ tools/                                  tools/
 | [tests/integration/p8-facade-viewpu-baseline-negative.sh](tests/integration/p8-facade-viewpu-baseline-negative.sh) | P8-D baseline 重复 key 负例自测（**不接 run-all**）：追加重复 `fixture_frame1_n`，必须 `HAPSIM-P8-VIEWPU-BASELINE-MISMATCH expected=duplicate-key observed=fixture_frame1_n` + exit 1；原 baseline 仍绿 |
 | [arkts/bootstrap/](arkts/bootstrap/) | `bootstrap.js`/`selftest.js` 与 `hapsim-bootstrap.abc`：ES module 导出 `main(args)`；SamgrHost + 53 个注册项（2 个手写 SA + 51 个空壳） |
 | [arkts/facade/](arkts/facade/) | **唯一 facade 实现** `facade.js`：`hapsimFacadeInstall(mode, options)` 由 D0 bootstrap/page 与 P8 entry preload 共用；组件/tree/state/枚举/`ListItem`/`ViewPU` 语义只此一份，无 `{}`/Proxy 兜底。P8-D 起 P8 模式还实现稳定 elmtId 注册表、`ViewStackProcessor` 依赖记录、`ObservedProperty*PU`/`SynchedProperty*PU` 的 `set()`→脏标→单次 partial update、`observeComponentCreation2` update 复用节点、`ForEach` 清子重建、`If`/`ifElseBranchUpdateFunction` 分支替换、`aboutToAppear`/`aboutToDisappear`（`options.lifecycle` 控制）与 `options.drive` 钩子 |
-| [arkts/p8/](arkts/p8/) | P8 entry preload 薄壳 `preload.js` + `build.sh`：`build.sh OUT [SHELL]` 把 `arkts/facade/facade.js` 拼到薄壳前、包一层 IIFE（不让 `hapsimFacadeInstall` 变成额外全局），编译成普通 script abc。默认 `preload.js` 安装 P8 模式 20 个全局（P8-D 增 `If`、`SynchedPropertySimpleOneWayPU`、`SynchedPropertySimpleTwoWayPU`；首帧仍只用到其中 17 个），按 `REQUIRED` 核对 `globalThis` 并以同一清单生成 `FACADE-OK globals=`；gate-only shell `driver-complex.js`/`driver-viewpu.js` 只加 `options.drive`，不是第二份 facade，也不新增全局。仅由 conf `entry_preload_abc`（`hapsim run --entry-preload-abc`）在 entry 模式执行，`--with-arkui` 默认路径不变 |
+| [arkts/p8/](arkts/p8/) | P8 entry preload 薄壳 `preload.js` + `build.sh`：`build.sh OUT [SHELL]` 把 `arkts/facade/facade.js` 拼到薄壳前、包一层 IIFE（不让 `hapsimFacadeInstall` 变成额外全局），编译成普通 script abc。默认 `preload.js` 安装 P8 模式 25 个全局（P8-D 增 `If`、`SynchedPropertySimpleOneWayPU`、`SynchedPropertySimpleTwoWayPU`；P8-F 增 `Grid`、`GridItem`、`Swiper`、`FlexAlign`、`TextAlign`；complex 首帧仍只用到其中 17 个），按 `REQUIRED` 核对 `globalThis` 并以同一清单生成 `FACADE-OK globals=`；gate-only shell `driver-complex.js`/`driver-viewpu.js`/`driver-chain.js`/`driver-components.js` 只加驱动钩子，不是第二份 facade，也不新增全局。仅由 conf `entry_preload_abc`（`hapsim run --entry-preload-abc`）在 entry 模式执行，`--with-arkui` 默认路径不变 |
 | [spikes/p0/](spikes/p0/) | P0/P0.5 演示：执行 `.abc`；`hap_host` 按 `@bundle:` 记录执行 HAP 的 `ets/modules.abc` |
 | [spikes/p0/runtime-manifest.json](spikes/p0/runtime-manifest.json) | 固定运行时：image/loader/ArkVM/etsstdlib 的版本与 SHA-256；`env.sh` 校验已提取库，`verify-runtime.sh` 校验三张镜像 |
 | [spikes/p06/](spikes/p06/) | P0.6：`libruntime.z.so` / ArkUI 的 dlopen、同 SONAME shim 注入，以及镜像 ArkUI/Rosen + CPU Skia 的离屏首帧（`out/first-frame.png`） |
@@ -240,8 +240,9 @@ P8-A facade 差距计数（单一来源：[docs/P8-FACADE-GAP.md](docs/P8-FACADE
 
 P8-C 产品化 entry（[docs/P8-FACADE-GAP.md](docs/P8-FACADE-GAP.md) §9–§10）：
 facade 语义只有一份实现 `arkts/facade/facade.js`，`install(mode)` 同时服务
-D0 bootstrap（3 全局 + frame sink）与 P8 entry（20 全局 + REQUIRED 自检；
+D0 bootstrap（3 全局 + frame sink）与 P8 entry（25 全局 + REQUIRED 自检；
 P8-D 增 `If`/`SynchedPropertySimpleOneWayPU`/`SynchedPropertySimpleTwoWayPU`，
+P8-F 增 `Grid`/`GridItem`/`Swiper`/`FlexAlign`/`TextAlign`，
 complex Index 首帧仍只用其中 17 个）；
 `arkts/p8/preload.js` 只是选择 P8 模式的薄壳，`arkts/p8/facade.js` 与
 `tools/p8/entry_host.*` 已删除。真实路径是
@@ -301,6 +302,7 @@ tests/integration/p8-facade-entry-baseline-negative.sh  # P8-B baseline 重复 k
 tests/integration/p8-facade-viewpu.sh --baseline tools/p8/viewpu-expected.tsv  # P8-D ViewPU 语义棘轮（complex @State/ForEach + fixture if/@Prop/@Link/lifecycle；≤120s）
 tests/integration/p8-facade-viewpu-mutation.sh  # P8-D 突变：set() 不标脏必须红，恢复后绿
 tests/integration/p8-facade-viewpu-baseline-negative.sh  # P8-D baseline 重复 key 负例（不接 run-all）
+tests/integration/p8-facade-components.sh --baseline tools/p8/components-baseline.tsv  # P8-F components Grid/Swiper 覆盖棘轮（≤120s）
 
 # HAP 预检（只读元数据，不安装）
 cargo run -q -p hapsim-cli -- tests/hap/good-deflate.hap

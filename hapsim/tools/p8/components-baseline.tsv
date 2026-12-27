@@ -1,0 +1,48 @@
+# P8-F components-app ratchet baseline (real observation, 2026-12-27).
+#
+# Produced by tests/integration/p8-facade-components.sh through the product CLI
+# (hapsim run --entry-ohm ... --entry-preload-abc ... --entry-mocks-abc ...
+# --entry-chain) against the committed components HAP (bundle
+# com.hapsim.p6components, sha256 verified by the gate) on the image 1.1
+# runtime.  The kit mocks are the committed arkts/mocks sources built by
+# arkts/mocks/build.sh for <bundle>/<module>; the gate verifies that keyed
+# sha256 sidecar entry.  The driver is arkts/p8/driver-components.js.
+#
+# Every line is key<TAB>value; '#' lines and blanks are ignored.  A duplicate
+# key is rejected.  `chain_ok` is the native call count (three snapshots + the
+# nav continuation + the final done call) and the executed sibling-record
+# count.  projection_sha256 hashes the id|type|text lines of that step's
+# id-bearing projection (containers without an inspector id are not in it).
+# `home.n`/`detail.n`/`back.n` are the raw UITree node counts; `home.cells` is
+# the number of GridItem descendants of cmp_grid.  Do not hand-edit values:
+# rerun
+#   python3 tools/p8/p8_components.py --emit-baseline
+# and review the diff.
+state	ok
+steps	3
+frames	5
+chain_ok	steps=5 nav=1
+step.01-home-initial.app	Index
+step.01-home-initial.n	65
+step.01-home-initial.raw_n	127
+step.01-home-initial.projection_sha256	ff20cfb96119d28c1507b8261b4415b8df004758ad9596cd913e38c07f8f3aea
+step.02-detail.app	Detail
+step.02-detail.n	6
+step.02-detail.raw_n	9
+step.02-detail.projection_sha256	c1825b34887407078902830b0343f9ba920ab732f40165c3920a3247aa36ed51
+step.03-home-back.app	Index
+step.03-home-back.n	65
+step.03-home-back.raw_n	127
+step.03-home-back.projection_sha256	ff20cfb96119d28c1507b8261b4415b8df004758ad9596cd913e38c07f8f3aea
+home.cells	60
+home.textalign	1
+home.n	127
+detail.swiper	1
+detail.slides	2
+detail.justify	1
+detail.n	9
+back.restored	1
+back.n	127
+hilog.count	3
+router.pushUrl	1
+router.back	1

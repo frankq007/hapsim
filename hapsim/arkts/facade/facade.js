@@ -11,9 +11,10 @@
  *
  *   arkts/p8/build.sh                               P8 entry preload script:
  *       hapsimFacadeInstall("p8") installs the entry globals the committed
- *       complex HAP's Index record loads, checks its own REQUIRED roster and
- *       prints HAPSIM-P8-FACADE-OK.  An optional `options.drive(instance,
- *       flush, teardown)` hook (used only by the P8-D gate driver shells;
+ *       complex HAP's Index record and the committed components HAP's
+ *       Index/Detail records load, checks its own REQUIRED roster and prints
+ *       HAPSIM-P8-FACADE-OK.  An optional `options.drive(instance, flush,
+ *       teardown)` hook (used only by the gate driver shells;
  *       arkts/p8/preload.js passes none) runs after the first frame.
  *
  * There is exactly one implementation of component/tree/state semantics
@@ -210,10 +211,20 @@ function hapsimFacadeInstall(mode, options) {
     }
     /* Modifiers both pages call.  They record the value on the node currently
      * being built; they deliberately do not measure or lay out.  Every
-     * component object gets real methods, never {} fallback. */
+     * component object gets real methods, never {} fallback.
+     *
+     * P8-F adds the attributes the committed components HAP calls.  They are
+     * recorded inert on the node (the gate reads them back), not interpreted:
+     *   Grid    columnsTemplate/columnsGap/rowsGap
+     *   Swiper  index/autoPlay/loop/indicator
+     *   Text    textAlign
+     *   Column  justifyContent
+     * See docs/P8-FACADE-GAP §13 for the per-global ledger. */
     var MODIFIERS = ["id", "width", "height", "fontSize", "fontColor",
         "fontWeight", "backgroundColor", "onClick", "onChange", "padding",
-        "objectFit", "alignItems", "layoutWeight"];
+        "objectFit", "alignItems", "layoutWeight",
+        "columnsTemplate", "columnsGap", "rowsGap", "textAlign",
+        "justifyContent", "index", "autoPlay", "loop", "indicator"];
     /* Apply an attribute to the node currently being built and, for P8, keep
      * the compiled event handler addressable by elmtId.  The handler itself is
      * never wrapped: tapping calls the compiled function unchanged. */
@@ -288,6 +299,19 @@ function hapsimFacadeInstall(mode, options) {
     Toggle.pop = function () { closeAuto(); };
     var List = component("List", null);
     var ForEach = component("ForEach", null);
+    /* P8-F components-app containers.  The committed HAP compiles them as
+     * ordinary create/pop containers:
+     *   Grid.create(); ... ForEach.create(); ... Grid.pop();
+     *   GridItem.create(() => {}, false); <children>; GridItem.pop();
+     *   Swiper.create(); ... Swiper.pop();
+     * GridItem's first argument is an empty builder, so create() ignores it
+     * (it is neither a label nor an options object) and the child Text is
+     * created under the GridItem by the next compiled update function.  No
+     * auto-close and no re-entrant builder handling are needed: unlike
+     * ListItem, GridItem.pop() is emitted by the compiled record. */
+    var Grid = component("Grid", null);
+    var GridItem = component("GridItem", null);
+    var Swiper = component("Swiper", null);
     /* if/else: the compiled code opens an If node, calls
      * ifElseBranchUpdateFunction(branchId, build) and lets initialRender pop.
      * canRetake is the reuse fast path; this facade never retakes. */
@@ -742,6 +766,14 @@ function hapsimFacadeInstall(mode, options) {
     var ImageFit = {
         Contain: 0, Cover: 1, Auto: 2, Fill: 3, ScaleDown: 4, None: 5
     };
+    /* P8-F enums.  The committed components and multi-module apps only ever
+     * read `.Center` (Detail/multi-module `justifyContent(FlexAlign.Center)`
+     * and Index `textAlign(TextAlign.Center)`); no other member is loaded by
+     * any committed record.  Expose exactly that member, with the runtime's
+     * real numeric value, and leave the rest absent -- the same no-fallback
+     * rule as the component globals.  See docs/P8-FACADE-GAP §13. */
+    var FlexAlign = { Center: 1 };
+    var TextAlign = { Center: 1 };
 
     /* Flatten the tree once, rejecting an unbalanced build the same way for
      * both modes.  D0 sanitizes the strings afterwards; P8 keeps the spaces. */
@@ -984,6 +1016,9 @@ function hapsimFacadeInstall(mode, options) {
         globalThis.ForEach = ForEach;
         globalThis.If = If;
         globalThis.ListItem = ListItem;
+        globalThis.Grid = Grid;
+        globalThis.GridItem = GridItem;
+        globalThis.Swiper = Swiper;
         globalThis.ObservedPropertySimplePU = ObservedPropertySimplePU;
         globalThis.ObservedPropertyObjectPU = ObservedPropertyObjectPU;
         globalThis.SynchedPropertySimpleOneWayPU = SynchedPropertySimpleOneWayPU;
@@ -993,6 +1028,8 @@ function hapsimFacadeInstall(mode, options) {
         globalThis.FontWeight = FontWeight;
         globalThis.HorizontalAlign = HorizontalAlign;
         globalThis.ImageFit = ImageFit;
+        globalThis.FlexAlign = FlexAlign;
+        globalThis.TextAlign = TextAlign;
         globalThis.registerNamedRoute = registerNamedRoute;
 
         /* The ledger is this list, not the install statements above: after the
@@ -1003,14 +1040,17 @@ function hapsimFacadeInstall(mode, options) {
          * global that is not there.  HAPSIM-P8-FACADE-OK reuses this same
          * list; there is no second hand-written roster to drift.  P8-D added
          * If and the two SynchedProperty*PU classes the fixture's compiled
-         * if/else and @Prop/@Link require. */
+         * if/else and @Prop/@Link require.  P8-F adds the five names the
+         * committed components HAP's Index/Detail records load: Grid,
+         * GridItem, Swiper, FlexAlign and TextAlign. */
         var REQUIRED = ["ViewPU", "Column", "Text", "Row", "Button", "Image",
             "Toggle", "ToggleType", "List", "ForEach", "If", "ListItem",
+            "Grid", "GridItem", "Swiper",
             "ObservedPropertySimplePU",
             "ObservedPropertyObjectPU", "SynchedPropertySimpleOneWayPU",
             "SynchedPropertySimpleTwoWayPU", "SubscriberManager",
             "ViewStackProcessor", "FontWeight", "HorizontalAlign", "ImageFit",
-            "registerNamedRoute"];
+            "FlexAlign", "TextAlign", "registerNamedRoute"];
         for (var ri = 0; ri < REQUIRED.length; ri++) {
             if (typeof globalThis[REQUIRED[ri]] === "undefined") {
                 print("HAPSIM-P8-FACADE-FAIL reason=missing-global name=" +

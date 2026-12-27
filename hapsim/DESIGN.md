@@ -4682,9 +4682,16 @@ entry_chain     = 1
 来源。build.sh 用 filesInfo（`path;record;esm;sourcePath;package`）和
 `es2abc --merge-abc @filesInfo` 生成一个含两个记录的 abc；输出与仓库
 checkout 路径无关（记录的是相对 sourcePath）。`arkts/mocks/mockkits.sha256`
-是规范构建（默认 bundle/module）的 sha256，**每次构建都重算并比对**，
-不一致即 `mock-abc-drift` 红。abc 是构建产物，不入库；`--no-verify` 只供
-突变演练（演练后必须用规范构建重新验证 sha）。
+是规范构建的 sha256，**每次构建都重算并比对**，不一致即 `mock-abc-drift`
+红。abc 是构建产物，不入库；`--no-verify` 只供突变演练（演练后必须用规范
+构建重新验证 sha）。
+
+P8-F 把边车从单行改为**按 `<bundle>/<module>` 分键**（记录名嵌入 bundle
+与 module，abc 字节随之不同），每行格式 `<sha256>  <bundle>/<module>`：
+`com.hapsim.p6complex/entry`（P8-E 的 canonical）与
+`com.hapsim.p6components/entry`（P8-F 的 components app）。build.sh 用
+位置参数 `OUT [BUNDLE [MODULE]]` 选择键，键不存在或 sha 不符都拒绝构建，
+所以每个门禁构建都是 sha 校验的；`--no-verify` 的语义不变。
 
 ### 20.5 七步链
 
