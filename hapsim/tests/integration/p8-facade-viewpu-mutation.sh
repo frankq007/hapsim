@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# P8-D ViewPU mutation self-check (both directions of the partial-update
-# promise).
+# P8-D ViewPU mutation self-check: both directions of the partial-update
+# promise, plus three drills on the keyed ForEach diff (P8 mainline).
 #
 # Direction under-mark: disable the one dependency-tracking line in the shared
 # facade (`markDependentsDirty` no longer marks the recorded elmtIds dirty).
@@ -15,12 +15,22 @@
 # assertion must catch it as `over-render ids=8,9,10 extra=10` and the gate
 # must be red.
 #
+# The three keyed-ForEach drills (P8-D dynamic ForEach) each mutate one part
+# of the shared facade's keyed diff and must be red with a typed line:
+#   (a) ignore-array-change: the diff returns early on update, so the tree
+#       keeps the old rows/order -> `fixture-add` stale red;
+#   (b) delete-not-applied: removed keys are neither cleared nor dropped ->
+#       `residue=three` red;
+#   (c) over-mark: an unrelated Text elmtId is also marked dirty during the
+#       ForEach update -> `foreach-multiset` red (extra id in the trace).
+#
 # After each direction the source is restored from a /tmp backup with `cp`
 # (never git checkout/reset/stash) and the strict gate must be green again.
 # The trap restores on every exit path.
 #
 # Output: a MUTATION-OK line per direction plus the final
-#   HAPSIM-P8-VIEWPU-MUTATION-OK directions=under-mark,over-mark
+#   HAPSIM-P8-VIEWPU-MUTATION-OK directions=under-mark,over-mark,
+#     ignore-array-change,delete-not-applied,over-mark-forEach
 set -euo pipefail
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -65,6 +75,64 @@ if text.count(needle) != 1:
 text = text.replace(
     needle,
     needle + "                owner.dirt_[Number(id) + 1] = true;\n")
+open(path, "w", encoding="utf-8").write(text)
+PY
+}
+
+mutate_ignore_array_change() {
+    python3 - "$facade" <<'PY'
+import sys
+path = sys.argv[1]
+needle = "        var prev = rec.forEachState;\n"
+if open(path, encoding="utf-8").read().count(needle) != 1:
+    raise SystemExit("mutation: expected exactly one forEachState line")
+text = open(path, encoding="utf-8").read()
+text = text.replace(
+    needle,
+    needle +
+    "        if (prev !== undefined) {\n"
+    "            return; /* P8 mutation: array change ignored */\n"
+    "        }\n")
+open(path, "w", encoding="utf-8").write(text)
+PY
+}
+
+mutate_delete_not_applied() {
+    python3 - "$facade" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+guard = "            if (known[prev.keys[r]] !== true) {\n"
+assign = "        rec.node.children = nextNodes;\n"
+if text.count(guard) != 1 or text.count(assign) != 1:
+    raise SystemExit("mutation: expected one delete guard and one reorder assignment")
+text = text.replace(
+    guard, "            if (false) { /* P8 mutation: delete not applied */\n")
+text = text.replace(
+    assign, "        /* P8 mutation: reorder/delete not applied */\n")
+open(path, "w", encoding="utf-8").write(text)
+PY
+}
+
+mutate_overmark_unrelated() {
+    python3 - "$facade" <<'PY'
+import sys
+path = sys.argv[1]
+needle = "        rec.node.children = nextNodes;\n"
+if open(path, encoding="utf-8").read().count(needle) != 1:
+    raise SystemExit("mutation: expected exactly one reorder assignment")
+text = open(path, encoding="utf-8").read()
+inject = (
+    needle +
+    "        for (var um in registry) {\n"
+    "            if (Object.prototype.hasOwnProperty.call(registry, um) &&\n"
+    "                    registry[um].owner === rec.owner &&\n"
+    "                    registry[um].type === \"Text\") {\n"
+    "                rec.owner.dirt_[um] = true; /* P8 mutation: over-mark */\n"
+    "                break;\n"
+    "            }\n"
+    "        }\n")
+text = text.replace(needle, inject)
 open(path, "w", encoding="utf-8").write(text)
 PY
 }
@@ -130,6 +198,38 @@ run_gate
 expect_green over-mark
 echo "HAPSIM-P8-VIEWPU-MUTATION-OK direction=over-mark restored-rc=0"
 
+# Direction 3 (keyed ForEach): array change ignored.  The ForEach updateFn
+# still runs once, but the diff returns before touching the rows, so the
+# snapshots keep the initial three rows in the initial order.
+mutate_ignore_array_change
+run_gate
+expect_red ignore-array-change 'fixture-add'
+cp "$bak" "$facade"
+run_gate
+expect_green ignore-array-change
+echo "HAPSIM-P8-VIEWPU-MUTATION-OK direction=ignore-array-change restored-rc=0"
+
+# Direction 4: delete not applied.  Removed keys are not cleared and the
+# child list is not reordered, so the removed rows stay in the tree.
+mutate_delete_not_applied
+run_gate
+expect_red delete-not-applied 'residue=three'
+cp "$bak" "$facade"
+run_gate
+expect_green delete-not-applied
+echo "HAPSIM-P8-VIEWPU-MUTATION-OK direction=delete-not-applied restored-rc=0"
+
+# Direction 5: over-mark an unrelated elmtId.  The tree text is unchanged, so
+# only the exact-multiset layer can catch the extra updateFn invocation.
+mutate_overmark_unrelated
+run_gate
+expect_red over-mark-forEach 'foreach-multiset'
+cp "$bak" "$facade"
+run_gate
+expect_green over-mark-forEach
+echo "HAPSIM-P8-VIEWPU-MUTATION-OK direction=over-mark-forEach restored-rc=0"
+
 trap - EXIT
 rm -f "$bak"
-echo "HAPSIM-P8-VIEWPU-MUTATION-OK directions=under-mark,over-mark"
+echo "HAPSIM-P8-VIEWPU-MUTATION-OK directions=under-mark,over-mark,"\
+"ignore-array-change,delete-not-applied,over-mark-forEach"

@@ -7,8 +7,9 @@
 # requires:
 #   * exit 2 (Error::Usage),
 #   * the typed usage text "--entry-chain requires --entry-mocks-abc",
-#   * no launcher.conf written (the refusal happens during argument parsing,
-#     before any data-root/instance write).
+#   * the data root itself does not exist afterwards (the refusal happens
+#     during argument parsing, before any data-root/instance directory or
+#     launcher.conf is created).
 #
 # It complements the launcher-side config-error guard in
 # p8-facade-entry-conf-tamper.sh: the CLI guard and the engine guard are
@@ -58,8 +59,9 @@ set -e
 [ "$rc" -eq 2 ] || fail "exit=${rc} want=2"
 printf '%s\n' "$out" | grep -q -- '--entry-chain requires --entry-mocks-abc' \
     || fail "missing-guard-text"
-if find "$tmp/data" -name launcher.conf 2>/dev/null | grep -q .; then
-    fail "launcher-conf-written-before-refusal"
-fi
+# The refusal happens before any data-root write, so the directory must not
+# exist at all.  (Checking only for launcher.conf was vacuously true: the CLI
+# refuses while parsing and never creates the data directory.)
+[ ! -e "$tmp/data" ] || fail "data-root-created-before-refusal"
 
 echo "HAPSIM-P8-ENTRY-CHAIN-GUARD-OK exit=${rc} text=entry-chain-requires-mocks"

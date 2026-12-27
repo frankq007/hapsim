@@ -40,8 +40,8 @@
  *     once and nothing else (sibling nodes are not rebuilt).
  *   - A component create() called while an update function is running reuses
  *     the node registered for that elmtId and updates it in place; ForEach
- *     clears its child rows and re-runs the item builder, If replaces its
- *     branch subtree.
+ *     runs a keyed diff (reuse survivors, create new keys, delete removed
+ *     keys, reorder to the new key list), If replaces its branch subtree.
  *   - The compiled Index record's own element id / partial-update shape wins
  *     over any assumption here; deviations are recorded in docs/P8-FACADE-GAP.
  *   - options.updates is a gate-only observer: it records the updateFn
@@ -192,6 +192,9 @@ function hapsimFacadeInstall(mode, options) {
             if (rec !== undefined && rec.node === node) {
                 delete registry[node.elmtId];
             }
+            /* A removed key must leave nothing addressable behind, including
+             * the compiled handler the tap path would otherwise find. */
+            delete handlers[node.elmtId];
         }
         node.children = [];
     }
@@ -682,10 +685,28 @@ function hapsimFacadeInstall(mode, options) {
             this.updating_ = false;
         }
     };
-    /* ForEach: on initial render it walks the array once; on update (the
-     * ForEach elmtId was marked dirty by the @State array set) it clears the
-     * rows and rebuilds them, so adds and removes are reflected. */
-    ViewPU.prototype.forEachUpdateFunction = function (elmtId, array, itemGen) {
+    /* ForEach: initial render walks the array once and captures each row node;
+     * an update (the ForEach elmtId was marked dirty by the @State array set)
+     * runs a *keyed* diff against the previous key list:
+     *
+     *   - a key present before is reused: its node (and every elmtId under it)
+     *     is kept untouched and never re-created, so survivors keep their
+     *     identity and their update functions do not run;
+     *   - a key absent before is created by re-running the compiled item
+     *     builder, so it gets fresh elmtIds;
+     *   - a key no longer present has its subtree removed and its elmtId
+     *     registrations forgotten, so no node/text residue remains;
+     *   - the ForEach's children are then ordered to match the new key list
+     *     exactly (a pure move, no rebuild).
+     *
+     * This is the facade's documented model, not a device observation: the P6
+     * recordings only cover static rows, so whether real ArkUI moves or
+     * re-creates a reordered keyed child cannot be read off them.  See
+     * docs/P8-FACADE-GAP §12.8.  One keyed set still yields one ForEach
+     * updateFn invocation; creation of a new row is initial-render work
+     * (`created`), not a partial-update run. */
+    ViewPU.prototype.forEachUpdateFunction = function (elmtId, array, itemGen,
+                                                      keyGen) {
         if (!array || typeof itemGen !== "function") {
             return;
         }
@@ -704,12 +725,73 @@ function hapsimFacadeInstall(mode, options) {
             forEachElmtId = renderingElmtId();
             rec = registry[forEachElmtId];
         }
-        if (rec !== undefined && rec.node !== undefined) {
-            clearChildren(rec.node);
-        }
+        var keyOf = typeof keyGen === "function"
+            ? keyGen
+            : function (item, index) { return index; };
+        var keys = [];
+        var known = Object.create(null);
         for (var i = 0; i < array.length; i++) {
-            itemGen(array[i], i);
+            var key = String(keyOf(array[i], i));
+            if (known[key] === true) {
+                fail("foreach-duplicate-key", key);
+            }
+            known[key] = true;
+            keys.push(key);
         }
+        if (rec === undefined || rec.node === undefined) {
+            /* No container to key (defensive path): plain positional build. */
+            for (var d = 0; d < array.length; d++) {
+                itemGen(array[d], d);
+            }
+            return;
+        }
+        var prev = rec.forEachState;
+        if (prev === undefined) {
+            /* Initial render: the item builder appends exactly one child. */
+            var firstKeys = [];
+            var firstNodes = [];
+            for (var n = 0; n < array.length; n++) {
+                var beforeNew = rec.node.children.length;
+                itemGen(array[n], n);
+                var createdNode = rec.node.children[beforeNew];
+                if (createdNode === undefined) {
+                    fail("foreach-item-node", keys[n]);
+                }
+                firstKeys.push(keys[n]);
+                firstNodes.push(createdNode);
+            }
+            rec.forEachState = { keys: firstKeys, nodes: firstNodes };
+            return;
+        }
+        var oldIndex = Object.create(null);
+        for (var o = 0; o < prev.keys.length; o++) {
+            oldIndex[prev.keys[o]] = o;
+        }
+        var nextNodes = [];
+        var nextKeys = [];
+        for (var k = 0; k < keys.length; k++) {
+            var old = oldIndex[keys[k]];
+            if (old !== undefined) {
+                nextNodes.push(prev.nodes[old]);
+                nextKeys.push(keys[k]);
+                continue;
+            }
+            var before = rec.node.children.length;
+            itemGen(array[k], k);
+            var fresh = rec.node.children[before];
+            if (fresh === undefined) {
+                fail("foreach-item-node", keys[k]);
+            }
+            nextNodes.push(fresh);
+            nextKeys.push(keys[k]);
+        }
+        for (var r = 0; r < prev.keys.length; r++) {
+            if (known[prev.keys[r]] !== true) {
+                clearSubtree(prev.nodes[r]);
+            }
+        }
+        rec.node.children = nextNodes;
+        rec.forEachState = { keys: nextKeys, nodes: nextNodes };
     };
     ViewPU.prototype.ifElseBranchUpdateFunction = function (branchId, branchFunc) {
         var elmtId = renderingElmtId();
@@ -900,6 +982,21 @@ function hapsimFacadeInstall(mode, options) {
             }
         });
         return found;
+    }
+    /* Lowest elmtId whose registered component type is `type`, or -1.  Used by
+     * gate drivers to name the ForEach elmtId the update trace should contain;
+     * nothing on the production path calls it. */
+    function elmtIdOfType(type) {
+        var ids = [];
+        for (var key in registry) {
+            if (Object.prototype.hasOwnProperty.call(registry, key) &&
+                    registry[key].type === type &&
+                    registry[key].node !== undefined) {
+                ids.push(Number(key));
+            }
+        }
+        ids.sort(ViewPU.compareNumber);
+        return ids.length === 0 ? -1 : ids[0];
     }
     function pageNewRoot() {
         root = { type: "root", children: [] };
@@ -1093,6 +1190,7 @@ function hapsimFacadeInstall(mode, options) {
             return node !== undefined && node.elmtId !== undefined
                 ? node.elmtId : -1;
         },
+        elmtIdOfType: elmtIdOfType,
         scrollList: listOffset,
         setPageLifecycle: function (on) { pageLifecycle = on === true; }
     };

@@ -38,6 +38,9 @@ Fixed tokens:
         counts=<id:count,...> dirty=<drained> dependents=<recorded>
         created=<initial-render create count>
         (emitted by the facade only when options.updates is set)
+    HAPSIM-P8-VIEWPU-FOREACH elmtId=<n>       (fixture ForEach, driver)
+    HAPSIM-P8-VIEWPU-ROWIDS step=<...> ids=<key:elmtId,...>
+        (fixture row identity; -1 means the key is not in the tree)
     HAPSIM-P8-VIEWPU-TRACE-EQUIV frames=<n>
     HAPSIM-P8-VIEWPU-TRACE-DELTA step=<n>
     HAPSIM-P8-VIEWPU-ASSERT-FAIL reason=...
@@ -54,6 +57,12 @@ elmtId must run once.  Over-invalidating therefore prints a typed
 dirty marking prints ``reason=under-render ... missing=...``.  The trace
 equivalence cell runs the same complex driver with options.updates false and
 true and requires byte-identical n/text on every step.
+
+Keyed ForEach assertion (fixture add/remove/reorder): each array change must
+produce exactly ``{forEachElmtId: 1}`` in the update trace (ids, counts, dirty,
+dependents and seq), and the ROWIDS observations must show survivor keys keep
+their elmtId, new keys get fresh ones, and removed keys resolve to -1 with no
+text residue.  A wrong multiset prints ``reason=foreach-multiset ...``.
 """
 
 from __future__ import annotations
@@ -107,11 +116,18 @@ LIFECYCLE_RE = re.compile(
 UPDATES_RE = re.compile(
     r"^HAPSIM-P8-VIEWPU-UPDATES flush=(\d+) seq=(\S+) ids=(\S+) "
     r"counts=(\S+) dirty=(\S+) dependents=(\S+) created=(\d+)$")
+ROWIDS_RE = re.compile(
+    r"^HAPSIM-P8-VIEWPU-ROWIDS step=(\S+) ids=(\S+)$")
+FOREACH_RE = re.compile(r"^HAPSIM-P8-VIEWPU-FOREACH elmtId=(-?\d+)$")
 TRACE_MARK = "var TRACE_UPDATES = false; /* P8_TRACE_UPDATES */"
 
 COMPLEX_TITLE = p8e.EXPECTED_TITLE
 COMPLEX_ITEMS = p8e.EXPECTED_ITEMS
 FIXTURE_ROWS = ["ROW one", "ROW two", "ROW three"]
+FIXTURE_REORDER = ["ROW three", "ROW one", "ROW two"]
+# Fixture drive frames: 1 first, 2 if/else, 3 @Link, 4 @Prop, 5 ForEach add,
+# 6 ForEach remove, 7 ForEach reorder.  The array changes are 5/6/7.
+FIXTURE_ARRAY_FRAMES = (5, 6, 7)
 
 
 class GateRed(RuntimeError):
@@ -202,6 +218,30 @@ def parse_updates(log: str) -> dict[int, dict]:
     return updates
 
 
+def parse_rowids(log: str) -> tuple[int, dict[str, dict[str, int]]]:
+    """Return (forEach elmtId, {step: {key: elmtId}}).  The driver prints one
+    ROWIDS line per snapshot; elmtId -1 means the key's node is not in the
+    tree, which is how a removed key is proven gone."""
+    foreach_id = -1
+    rows: dict[str, dict[str, int]] = {}
+    for line in log.splitlines():
+        match = FOREACH_RE.match(line)
+        if match:
+            foreach_id = int(match.group(1))
+            continue
+        match = ROWIDS_RE.match(line)
+        if not match:
+            continue
+        step = match.group(1)
+        ids: dict[str, int] = {}
+        if match.group(2) != "-":
+            for part in match.group(2).split(","):
+                key, value = part.split(":", 1)
+                ids[key] = int(value)
+        rows[step] = ids
+    return foreach_id, rows
+
+
 def parse_frames(log: str) -> list[dict]:
     frames = []
     for line in log.splitlines():
@@ -220,7 +260,8 @@ def parse_frames(log: str) -> list[dict]:
 def run_scenario(prereq: dict, cli: Path, engine: Path, host: Path,
                  scratch: Path, *, hap: Path, bundle: str, ohm: str,
                  preload: Path, instance: str
-                 ) -> tuple[int, list[dict], str, dict[int, dict], list[str]]:
+                 ) -> tuple[int, list[dict], str, dict[int, dict], list[str],
+                            int, dict[str, dict[str, int]]]:
     rc, log = p8e.run_entry(prereq, cli, engine, preload, scratch, host,
                             hap=hap, bundle=bundle, ohm=ohm,
                             instance=instance)
@@ -232,8 +273,12 @@ def run_scenario(prereq: dict, cli: Path, engine: Path, host: Path,
             lifecycle = "aboutToAppear=%s aboutToDisappear=%s" % (
                 match.group(1), match.group(2))
     update_lines = [line for line in log.splitlines()
-                    if line.startswith("HAPSIM-P8-VIEWPU-UPDATES ")]
-    return rc, frames, lifecycle, parse_updates(log), update_lines
+                    if line.startswith(("HAPSIM-P8-VIEWPU-UPDATES ",
+                                        "HAPSIM-P8-VIEWPU-ROWIDS ",
+                                        "HAPSIM-P8-VIEWPU-FOREACH "))]
+    foreach_id, rowids = parse_rowids(log)
+    return (rc, frames, lifecycle, parse_updates(log), update_lines,
+            foreach_id, rowids)
 
 
 def open_rows(texts: list[str]) -> list[str]:
@@ -286,9 +331,9 @@ def assert_complex(frames: list[dict]) -> list[str]:
 
 def assert_fixture(frames: list[dict], lifecycle: str) -> list[str]:
     reasons = []
-    if len(frames) != 6:
-        return ["frames=%d-want-6" % len(frames)]
-    first, branch, link, prop, added, removed = frames
+    if len(frames) != 7:
+        return ["frames=%d-want-7" % len(frames)]
+    first, branch, link, prop, added, removed, reordered = frames
 
     requirement("PHASE appeared" in first["texts"],
                 reasons, "lifecycle-appear-text")
@@ -327,9 +372,112 @@ def assert_fixture(frames: list[dict], lifecycle: str) -> list[str]:
                 reasons, "fixture-remove")
     requirement(removed["n"] == first["n"] - 2, reasons, "fixture-remove-n")
 
+    # ForEach reorder: the tree is the projection of the new array, in the new
+    # order, and the removed key stays gone.
+    requirement(row_texts(reordered["texts"]) == FIXTURE_REORDER,
+                reasons, "reorder-rows")
+    requirement(reordered["n"] == first["n"], reasons, "reorder-n")
+    requirement("ROW four" not in reordered["texts"],
+                reasons, "residue=four")
+    requirement(reordered["texts"].count("ROW one") == 1 and
+                reordered["texts"].count("ROW two") == 1 and
+                reordered["texts"].count("ROW three") == 1,
+                reasons, "reorder-duplicate")
+
     requirement(lifecycle == "aboutToAppear=appeared aboutToDisappear=1",
                 reasons, "lifecycle=%s" % (lifecycle or "missing"))
     return reasons
+
+
+def assert_keyed_for_each(frames: list[dict], updates: dict[int, dict],
+                          for_each_id: int, rowids: dict[str, dict[str, int]]
+                          ) -> list[str]:
+    """The keyed-diff contract, asserted from the update trace and the
+    identity observations:
+      * exactly one updateFn runs per array change (the ForEach elmtId), once;
+      * survivors keep their elmtId; new keys get fresh ones; removed keys
+        resolve to -1 and leave no text residue.
+    """
+    reasons = []
+    if for_each_id < 0:
+        return ["foreach-id-missing"]
+    for frame in FIXTURE_ARRAY_FRAMES:
+        update = updates.get(frame)
+        if update is None:
+            reasons.append("updates-missing flush=%d label=fixture" % frame)
+            continue
+        if update["ids"] != [for_each_id] or \
+                update["counts"].get(for_each_id) != 1:
+            reasons.append(
+                "foreach-multiset flush=%d ids=%s counts=%s want=%d:1"
+                % (frame, fmt_ids(update["ids"]), counts_text(update),
+                   for_each_id))
+        if update["dirty"] != [for_each_id]:
+            reasons.append("foreach-dirty flush=%d dirty=%s"
+                           % (frame, fmt_ids(update["dirty"])))
+        if update["dependents"] != [for_each_id]:
+            reasons.append("foreach-dependents flush=%d dependents=%s"
+                           % (frame, fmt_ids(update["dependents"])))
+        if update["seq"] != [for_each_id]:
+            reasons.append("foreach-seq flush=%d seq=%s"
+                           % (frame, fmt_ids(update["seq"])))
+
+    if len(frames) != 7:
+        return reasons
+    _, _, _, _, added, removed, reordered = frames
+    step_names = ("initial", "add", "remove", "reorder")
+    for name in step_names:
+        if name not in rowids:
+            reasons.append("rowids-missing step=%s" % name)
+    if reasons:
+        return reasons
+
+    initial = rowids["initial"]
+    add = rowids["add"]
+    remove = rowids["remove"]
+    reorder = rowids["reorder"]
+
+    if sorted(initial) != ["one", "three", "two"] or \
+            any(v < 0 for v in initial.values()) or \
+            len(set(initial.values())) != 3:
+        reasons.append("rowids-initial ids=%s" % _rowids_text(initial))
+    # Survivors: same key -> same elmtId across add, and one/two across
+    # remove and reorder.
+    for key in ("one", "two", "three"):
+        if add.get(key) != initial.get(key):
+            reasons.append("rowids-survivor step=add key=%s %s!=%s"
+                           % (key, add.get(key), initial.get(key)))
+    for key in ("one", "two"):
+        if remove.get(key) != initial.get(key):
+            reasons.append("rowids-survivor step=remove key=%s %s!=%s"
+                           % (key, remove.get(key), initial.get(key)))
+        if reorder.get(key) != initial.get(key):
+            reasons.append("rowids-survivor step=reorder key=%s %s!=%s"
+                           % (key, reorder.get(key), initial.get(key)))
+    if add.get("four", -1) < 0:
+        reasons.append("rowids-new key=four elmtId=%s" % add.get("four"))
+    # Removed keys: gone from the tree and, in particular, no stale node kept
+    # alive.  three is re-added by the reorder, so it must be fresh there.
+    for key in ("three", "four"):
+        if remove.get(key) != -1:
+            reasons.append("rowids-removed key=%s elmtId=%s"
+                           % (key, remove.get(key)))
+    if reorder.get("three", -1) < 0:
+        reasons.append("rowids-new key=three elmtId=%s"
+                       % reorder.get("three"))
+    elif reorder.get("three") == initial.get("three"):
+        reasons.append("rowids-reused-deleted key=three elmtId=%s"
+                       % reorder.get("three"))
+    # Text residue across the removed snapshots.
+    for key in ("three", "four"):
+        needle = "ROW %s" % key
+        if needle in removed["texts"]:
+            reasons.append("residue=%s" % key)
+    return reasons
+
+
+def _rowids_text(ids: dict[str, int]) -> str:
+    return ",".join("%s:%d" % (key, ids[key]) for key in sorted(ids)) or "-"
 
 
 def fmt_ids(ids: list[int] | set[int]) -> str:
@@ -511,16 +659,18 @@ def main() -> int:
         complex_off_preload = build_trace_variant(
             prereq, scratch, COMPLEX_SHELL, "complex-notrace", False)
 
-        c_rc, c_frames, c_life, c_updates, c_update_lines = run_scenario(
+        (c_rc, c_frames, c_life, c_updates, c_update_lines,
+         _c_foreach, _c_rowids) = run_scenario(
             prereq, cli, engine, host, scratch, hap=COMPLEX_HAP,
             bundle=COMPLEX_BUNDLE, ohm=COMPLEX_OHM, preload=complex_preload,
             instance="p8-viewpu-complex")
-        f_rc, f_frames, f_life, f_updates, f_update_lines = run_scenario(
+        (f_rc, f_frames, f_life, f_updates, f_update_lines,
+         f_foreach, f_rowids) = run_scenario(
             prereq, cli, engine, host, scratch, hap=FIXTURE_HAP,
             bundle=FIXTURE_BUNDLE, ohm=FIXTURE_OHM, preload=fixture_preload,
             instance="p8-viewpu-fixture")
         (o_rc, o_frames, _o_life, o_updates,
-         o_update_lines) = run_scenario(
+         o_update_lines, _o_foreach, _o_rowids) = run_scenario(
             prereq, cli, engine, host, scratch, hap=COMPLEX_HAP,
             bundle=COMPLEX_BUNDLE, ohm=COMPLEX_OHM,
             preload=complex_off_preload, instance="p8-viewpu-complex-off")
@@ -548,6 +698,8 @@ def main() -> int:
             c_updates, list(range(2, len(c_frames) + 1)), "complex"))
         reasons.extend(update_assertions(
             f_updates, list(range(2, len(f_frames) + 1)), "fixture"))
+        reasons.extend(assert_keyed_for_each(
+            f_frames, f_updates, f_foreach, f_rowids))
         reasons.extend(trace_equivalence(
             c_frames, o_frames, c_updates, o_updates))
         if o_update_lines:
@@ -576,7 +728,7 @@ def main() -> int:
             return 1
 
         first_c, state_c, add_c, remove_c = c_frames
-        first_f, branch_f, link_f, prop_f, _add_f, _rem_f = f_frames
+        first_f, branch_f, link_f, prop_f = f_frames[:4]
         print("HAPSIM-P8-VIEWPU-FIRST n=%d" % first_c["n"])
         print('HAPSIM-P8-VIEWPU-STATE n=%d text="P6-COUNT: 1"'
               % state_c["n"])

@@ -850,10 +850,10 @@ pub fn generate(plan: &Plan, paths: &LaunchPaths) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hapsim_plan::{AudioBackend, Options, Renderer};
+    use hapsim_plan::{AudioBackend, EntryInput, Options, Renderer};
     use std::os::unix::fs::PermissionsExt;
 
-    fn plan(root: &Path) -> Plan {
+    fn options(root: &Path) -> Options {
         Options {
             bundle: "com.example.app".into(),
             module: "entry".into(),
@@ -881,8 +881,10 @@ mod tests {
             with_wm: false,
             entry: None,
         }
-        .plan()
-        .unwrap()
+    }
+
+    fn plan(root: &Path) -> Plan {
+        options(root).plan().unwrap()
     }
 
     #[test]
@@ -924,6 +926,74 @@ mod tests {
         let text_on = render(&plan_on, &paths);
         assert!(text_on
             .contains("etsstdlib_abc = ${SYSROOT}/system/etc/etsstdlib.abc"));
+    }
+
+    /// P8 mainline follow-up: pin the *rendered* entry-chain conf shape that
+    /// the engine parses, not just the plan field.  The plan crate cannot
+    /// depend on this crate, so the semantic pin lives here: the exact
+    /// `line()` formatting (key padded to 13 columns, ` = value`) and the
+    /// mocks key must appear; the default conf must have no `entry_chain`.
+    #[test]
+    fn entry_chain_renders_the_engine_conf_keys() {
+        let root = std::env::temp_dir().join(format!(
+            "hapsim-launch-entry-chain-{}",
+            std::process::id()
+        ));
+        let paths = LaunchPaths {
+            host: PathBuf::from("/opt/hapsim/host"),
+            sysroot: PathBuf::from("/opt/hapsim/sysroot"),
+            api_version: "26".into(),
+            engine: None,
+        };
+
+        // Default (no entry): the key must be absent, not empty.
+        let text_off = render(&plan(&root), &paths);
+        assert!(
+            !text_off.contains("entry_chain"),
+            "default conf leaked entry_chain:\n{text_off}"
+        );
+
+        let mut o = options(&root);
+        o.hap = Some(root.join("entry.hap"));
+        o.entry = Some(EntryInput {
+            ohm: "@bundle:&entry/src/main/ets/pages/Index&".into(),
+            preload_abc: root.join("preload.abc"),
+            mocks_abc: Some(root.join("mocks.abc")),
+            chain: true,
+        });
+        let plan = o.plan().unwrap();
+        let mocks = plan
+            .entry
+            .as_ref()
+            .unwrap()
+            .mocks_abc
+            .as_ref()
+            .unwrap()
+            .display()
+            .to_string();
+        let text = render(&plan, &paths);
+
+        // Build the expected lines with the same formatter the renderer uses.
+        let mut want_chain = String::new();
+        line(&mut want_chain, "entry_chain", "1");
+        // Pin the shape literally too: 11-char key padded to 13, then " = ".
+        assert_eq!(want_chain, "entry_chain   = 1\n");
+        assert!(
+            text.contains(&want_chain),
+            "missing rendered {want_chain:?} in:\n{text}"
+        );
+        assert_eq!(
+            text.matches("entry_chain").count(),
+            1,
+            "entry_chain must appear exactly once:\n{text}"
+        );
+
+        let mut want_mocks = String::new();
+        line(&mut want_mocks, "entry_mocks_abc", &mocks);
+        assert!(
+            text.contains(&want_mocks),
+            "missing rendered {want_mocks:?} in:\n{text}"
+        );
     }
 
     #[test]

@@ -954,6 +954,51 @@ mod tests {
         assert_eq!(o.plan().expect_err("bare module name").code(), "usage");
     }
 
+    /// P8 mainline L-1: the plan layer itself refuses `chain = true` without
+    /// `mocks_abc` (the same refusal the CLI guard makes), and the request it
+    /// resolves keeps `chain = true` with mocks present.  Deleting the
+    /// plan-side check reds this test instead of leaving the workspace green.
+    /// The *rendered* conf shape is pinned in hapsim-launch's
+    /// `entry_chain_renders_the_engine_conf_keys` (this crate cannot depend on
+    /// the launch crate).
+    #[test]
+    fn entry_chain_requires_mocks_and_writes_the_conf_key() {
+        let root = std::env::temp_dir().join(format!(
+            "hapsim-plan-entry-chain-{}",
+            std::process::id()
+        ));
+        let mut o = opts(&root);
+        o.hap = Some(root.join("entry.hap"));
+        o.entry = Some(EntryInput {
+            ohm: "@bundle:&entry/src/main/ets/pages/Index&".into(),
+            preload_abc: root.join("preload.abc"),
+            mocks_abc: None,
+            chain: true,
+        });
+        let err = o
+            .plan()
+            .expect_err("chain without --entry-mocks-abc must be rejected");
+        assert_eq!(err.code(), "usage", "{err}");
+        assert!(
+            err.to_string()
+                .contains("--entry-chain requires --entry-mocks-abc"),
+            "{err}"
+        );
+
+        // With mocks present the request resolves with chain still set; the
+        // rendered `entry_chain` conf line is asserted in hapsim-launch.
+        o.entry = Some(EntryInput {
+            ohm: "@bundle:&entry/src/main/ets/pages/Index&".into(),
+            preload_abc: root.join("preload.abc"),
+            mocks_abc: Some(root.join("mocks.abc")),
+            chain: true,
+        });
+        let plan = o.plan().unwrap();
+        let entry = plan.entry.expect("entry request is resolved");
+        assert!(entry.chain);
+        assert!(entry.mocks_abc.is_some());
+    }
+
     /// Hold the instance lock the way an engine does: one fd, LOCK_EX.
     fn hold_lock(dir: &Path) -> std::fs::File {
         std::fs::create_dir_all(dir).unwrap();

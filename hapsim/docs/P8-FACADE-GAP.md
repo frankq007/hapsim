@@ -862,8 +862,10 @@ HAPSIM-P8-VIEWPU-LIST-REMOVE n=20
 HAPSIM-P8-VIEWPU-IF-ELSE n=17 text="BRANCH other"
 HAPSIM-P8-VIEWPU-PROP-LINK n=17 text="PROP beta|CHILD beta|LINK 5"
 HAPSIM-P8-VIEWPU-LIFECYCLE aboutToAppear=appeared aboutToDisappear=1
+HAPSIM-P8-VIEWPU-FOREACH elmtId=12
+HAPSIM-P8-VIEWPU-ROWIDS step=reorder ids=three:23,one:14,two:16
 HAPSIM-P8-VIEWPU-TRACE-EQUIV frames=4
-HAPSIM-P8-VIEWPU-OK frames=10
+HAPSIM-P8-VIEWPU-OK frames=11
 ```
 
 `HAPSIM-P8-VIEWPU-UPDATES` 只在 `options.updates === true` 时由 facade
@@ -876,8 +878,9 @@ HAPSIM-P8-VIEWPU-OK frames=10
 `reason=under-render … missing=…`，两者都走 `ASSERT-FAIL` + `STRICT-RED`。
 
 complex 4 帧（首帧 → `count=1` → `items+foxtrot` → `slice(0,4)`），fixture
-6 帧（首帧 → `show=false` → `value=5` → `label='beta'` → `rows+four` →
-`slice(0,2)`）。驱动用的是**编译出来的 setter**（`instance.count = 1`、
+7 帧（首帧 → `show=false` → `value=5` → `label='beta'` → `rows+four` →
+`slice(0,2)` → keyed reorder `['three','one','two']`）。驱动用的是**编译出来的
+setter**（`instance.count = 1`、
 `instance.items = instance.items.concat([...])`），不是直接改内部字段，
 所以走的就是 `@State` 生成的 `ObservedProperty*.set()` 路径。
 
@@ -892,12 +895,16 @@ complex 4 帧（首帧 → `count=1` → `items+foxtrot` → `slice(0,4)`），f
   `UPDATES` 行、OFF 必须没有，且每步 `n`/`text=` 逐字节相同，否则打印
   `TRACE-DELTA step=N` 并以 `trace-delta step=N` 红。这就是“观测不改变
   执行”的证明。
-- 突变（双向）：(1) under-mark——注释 `markDependentsDirty` 里唯一的
+- 突变（五个方向）：(1) under-mark——注释 `markDependentsDirty` 里唯一的
   `owner.dirt_[id] = true;`，红（`state-count-text` +
   `under-render … missing=8,9`）；(2) over-mark——保留该行并额外
   `owner.dirt_[Number(id) + 1] = true;`，文本快照不变、旧门禁会漏，但
-  update-id 断言必须红（`over-render ids=8,9,10 extra=10`）。两个方向都
-  用 `/tmp` 备份 + `cp` 还原，还原后各自必须重新绿，并各打印一行
+  update-id 断言必须红（`over-render ids=8,9,10 extra=10`）；(3)
+  ignore-array-change——keyed diff 在更新时提前返回，树保持旧行/旧序，红
+  `fixture-add`；(4) delete-not-applied——既不清除被删 key 也不重排子节点，
+  红 `residue=three`；(5) over-mark-forEach——在 ForEach 更新里额外标脏一个
+  无关 Text elmtId，文本不变但精确多重集断言红 `foreach-multiset`。五个方向
+  都用 `/tmp` 备份 + `cp` 还原，还原后各自必须重新绿，并各打印一行
   `MUTATION-OK direction=…`。基线负例在 /tmp 副本里追加重复
   `fixture_frame1_n`，要求 exit 1。
 
@@ -1026,7 +1033,8 @@ HAPSIM-P8-CHAIN-SCROLL app=p6_settings_rows offset=13 built=25     mode=full-bui
 **没有**虚拟化、行回收或真实滚动布局；这是已知边界，不是假装。`offset=13`
 只是本 facade 自己记录的滚动偏移，**没有外部 oracle**：P6 canonical UITree
 没有 offset 字段，门禁只断言 `built=25` 以及树/投影不变，因此一个错误但
-自洽的 offset 不会被 canonical 比较抓到。
+自洽的 offset 不会被 canonical 比较抓到。对设备录到的两个窗口（05/07）的
+核对、候选窗口规则与“为何暂不实现”见 §12.9（B 工作流 STOP）。
 
 ### 12.7 门禁、负例与突变
 
@@ -1075,6 +1083,114 @@ python3 tools/p8/p8_chain.py --mocks-abc <gutted.abc> \
   （components，bundle `com.hapsim.p6components`），覆盖
   Grid/GridItem/Swiper/FlexAlign/TextAlign 与真实 `pushUrl`/`back`；见
   §13。complex 的七个快照、基线、负例与突变不受影响。
+
+### 12.8 动态 ForEach：keyed diff（本 facade 的文档化模型，非设备验证）
+
+P8-D 的 `ViewPU.forEachUpdateFunction` 已从“清空子节点再全量重建”改为
+**按 key 的 diff**：
+
+1. 首次渲染为每个 item 建行，并按 `keyGen(array[i], i)`（编译产物传入的
+   第 4 个参数，例如 complex 的 `(item) => item`、fixture 的
+   `(row) => row`）记录 `key -> 行节点`。
+2. 更新时对每个新 key：旧集合里有的**复用**原节点及其下所有 elmtId，不重
+   跑 item builder；旧集合没有的调用 item builder 新建（新 elmtId）。
+3. 旧集合里消失的 key 用 `clearSubtree` 删除子树、注销 elmtId 与 handler，
+   树里不留节点/文本残留。
+4. 最后把 ForEach 的 `children` 按新 key 顺序重排（纯移动，不重建）。
+
+因此一次 `this.rows = ...` 仍然只让 ForEach 的 updateFn 运行一次，更新轨迹
+的 multiset 恰好是 `{forEachElmtId: 1}`；新增行的创建属于
+`isInitialRender=true` 的 `created`，不是 partial-update 的 `run`。survivor
+的 updateFn 一次都不跑（`dirty` 只落在 ForEach elmtId 本身）。
+
+**这不是设备观测。** P6 的 canonical UITree 只录了 complex app 的静态
+ForEach 行，没有运行期 reorder；真实 ArkUI 对 keyed reorder 的存活子节点
+是“移动”还是“销毁重建”无法从已提交证据读出。本 facade 采用上表的“复用
+并移动”作为**自己的文档化模型**。能在设备上定论的可观测事实是：在一个
+运行期重排 keyed 数组的 app 上，比较重排前后存活行的 UITree
+`accessibilityId`/`hashcode`（inspector id）——若同一 key 在新位置仍是同一
+id，则是移动；若是新 id，则是重建。另外在 item builder 里打一条 hilog，
+看重排后存活行的 builder 是否再次执行，可区分“复用不重渲染”与“重建”。
+这两项都需要一次新的真机录制，不在本批证据内。
+
+门禁（`p8_viewpu.py`）现在断言：fixture 的 add/remove/reorder 三个 flush
+的 ids/counts/dirty/dependents/seq 精确等于 `{ForEach elmtId: 1}`；驱动用
+`facade.elmtIdForAppId('v_row_<key>')` 打印的 `ROWIDS` 证明
+`one/two` 在 add/remove/reorder 后 elmtId 不变、`four` 新建、被删除的
+`three/four` 解析为 -1 且无文本残留、reorder 后 `three` 是新建 elmtId。
+
+已知边界：被删行的 elmtId 会从 `registry`/`handlers` 注销，但它留在
+`@State` 属性 `dependentElmtIds_` 里的历史依赖记录不会被回溯清除；
+`updateDirtyElements` 对已注销的 elmtId 会安全跳过，而当前 fixture 的行
+只在构建时读数组、其 Text 不注册对 `rows` 的依赖，所以本批没有可观测影响。
+若未来的 app 在行 builder 里让某个子节点依赖该数组本身，删除后需要另行
+清理依赖表——这不在本模型已断言的范围。
+
+### 12.9 List 窗口化：证据不足，B 工作流 STOP（不改产品语义）
+
+`facade.scrollList` 仍是 §12.6 的“全量构建 + offset”，语义**未改**。下面是
+按规格要求对 committed 设备证据做的现象核对与规则推导，结论是：已录的两步
+**不足以**在 facade 能获得的数据上钉死唯一窗口规则。
+
+**观测现象**（`tools/apps/complex/evidence/run1|run2/05-settings`、
+`07-settings-scrolled/uitree.json`；两 run 逐字节一致，见
+`evidence/consistency.txt`）：
+
+| 步骤 | List 子项 | 行 id | tail | 子项数 | node_count |
+|---|---|---|---|---|---|
+| 05-settings（offset 0） | 行 0..11 | `p6_settings_row_0..11` | **无** | 12 | 19 |
+| 07-settings-scrolled（触底） | 行 13..23 + tail | `p6_settings_row_13..23` | **有** | 12 | 19 |
+
+几何（两 run 相同）：List bounds `[70,772][1186,2410]`，高 1638 px
+（=468 vp，density 3.5）；每行 133 px（=38 vp），行距 147 px（=42 vp，
+含 `List({space:4})`）。05 的第 11 行被 List 下边缘裁到 21 px；07 的第 13
+行被上边缘裁到 21 px，即**部分可见的行也被构建**。内容总高
+`25*133 + 24*14 = 3661 px`，最大滚动 `3661-1638 = 2023 px`；`e2e.sh` 在
+看到 tail 后又滑 2 次把 List **夹到底部**，07 正是最大滚动
+（2023 px = 13.76 行）。因此设备实际 offset 是 2023 px，而不是链里记的
+13；链的 `offset=13` 是本 facade 自己选的行索引，恰好等于
+`25 - 12`（触底时的首个构建下标），**没有设备 oracle**。
+
+**能复现两步的规则**：窗口 = 与 `[S, S+H]` 相交的 item（部分可见也算），
+`H=1638 px`、行距 147 px。对“按行对齐”的 offset，它等价于“固定 12 项、
+从 offset 开始”：05（S=0）→ 0..11；07（S=2023，触底）→ 13..24。容量
+12 也被两步共同钉死：容量 13 会让 05 多出 row_12、07 多出 row_12（13
+项），与录制不符。
+
+**为什么仍 STOP**：
+
+1. **容量 12 不可由 facade 从 committed 记录算出。** 编译后的 Settings
+   List 只记录 `List.create({space:4})`、`.width('100%')`、
+   `.layoutWeight(1)`；行高 38 记录在子 Text 上，但 List 的**解析高度**
+   （468 vp）是 Column 里 `layoutWeight(1)` 的布局结果，记录里没有。没有
+   468 vp（或等价的行容量）就无法算出“12”，而做布局不在 facade 的语义
+   范围（§2/§12.6）。
+2. **中间 offset 的窗口起点未被钉死。** 07 是触底态，`start=offset`、
+   `start=clamp(offset, 0, total-12)`、`start=bottom-12` 在 05/07 上给出
+   完全相同的结果；只有 0 与触底两个采样点。`offset=13` 又只是链自己选的
+   值，设备上没有“13 行”的观测。因此“滚动到 offset=5 时构建哪 12 项、
+   顶部半行是否算”没有证据，多个规则都能复现两步。
+
+**需要的额外证据**（任一项都不能靠猜）：(a) 一次**非触底**的中间滚动录制
+（例如只滑 1 次后的 UITree + 截图），用来看首个构建行与部分可见行的关系，
+以及 `start` 是否等于 offset；(b) 一个让 facade 能从记录直接拿到 List
+视口高度/行容量的输入（例如提交一个显式 `.height(...)` 的 List fixture
+HAP，或一份行高/视口探针），否则只能把 12 当常量硬编码——那会是
+gate-only/设备专用语义；(c) 两个相差一行的 offset 录制，钉死容量边界
+（11/12/13）。
+
+**候选规则对 05/07 的输出**（全部与录制一致，故无法区分）：
+
+| 规则 | 05（offset 0） | 07（触底） | 需要的数据 |
+|---|---|---|---|
+| 固定 12 项，`start=offset` | 0..11 | 13..24 | 常量 12（记录里没有） |
+| 固定 12 项，`start=clamp(offset,0,total-12)` | 0..11 | 13..24 | 常量 12 |
+| 几何相交 `[S,S+H]`，`S=offset*147px` | 0..11 | 13..24 | 视口 1638 px + 行距（布局结果） |
+| 触底规则（只滚到底时建最后 12 项） | 0..11 | 13..24 | 常量 12 + 触底判定 |
+
+结论：B 停在报告，不实现窗口化；链门禁保持 `built=25`
+`virtualization=none`，canonical 差异仍是 §12.4 的 14 项
+（资源字符串 + 视口外行）。等 PM 决定是否补录 (a)/(b)/(c) 后再实现。
 
 ## 13. P8-F：components app 覆盖（Grid/GridItem/Swiper/FlexAlign/TextAlign）
 
@@ -1185,8 +1301,10 @@ HAPSIM-P8-CHAIN-ROUTER back url=-
 P8-F 后 P8 模式 `REQUIRED` 为 **25** 个全局（P8-D 的 20 + `Grid`、
 `GridItem`、`Swiper`、`FlexAlign`、`TextAlign`），
 `HAPSIM-P8-FACADE-OK globals=` 由同一清单生成。P8-C entry 基线
-（`n=22`、同 `tree_text_sha256`）与 P8-D viewpu 基线（10 帧）均未改变；
-P8-A 的 `implemented.txt`/`expected-gap.tsv`/`facade-assertions.tsv`
+（`n=22`、同 `tree_text_sha256`）未改变；P8-D viewpu 基线在 2026-12-27
+的动态 ForEach 批次里新增了第 7 帧 keyed reorder（共 11 帧），frame 1–6
+的键不变（见 §12.8）。P8-A 的
+`implemented.txt`/`expected-gap.tsv`/`facade-assertions.tsv`
 **未触碰**，strict 仍按设计报告 59 行 / 22 唯一（见 §13.6）。
 
 ### 13.5 复现命令与突变
@@ -1243,7 +1361,7 @@ cells=60 detail_n=9 slides=2 nav=1 hilog=3 router=2 appStarted=false`；
 | 10 | `Toggle` | P8-E chain | `06-settings-toggle` 真实 `onChange` |
 | 11 | `ToggleType` | P8-E chain | Settings Toggle 构造 |
 | 12 | `ObservedPropertySimplePU` | P8-D viewpu | partial update / update-id 断言 |
-| 13 | `ObservedPropertyObjectPU` | P8-D viewpu | 数组 set + ForEach 重建 |
+| 13 | `ObservedPropertyObjectPU` | P8-D viewpu | 数组 set + ForEach keyed diff（§12.8） |
 | 14 | `SubscriberManager` | P8-D viewpu + P8-C entry mutation | teardown 路径；REQUIRED 自检 drill |
 | 15 | `ViewStackProcessor` | P8-D viewpu | 依赖记录 elmtId |
 | 16 | `registerNamedRoute` | P8-E chain | Detail/Settings sibling record 执行 |

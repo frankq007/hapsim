@@ -3,6 +3,10 @@
 # Written from a real run (not hand-filled) on 2026-12-26 by:
 #   tests/integration/p8-facade-viewpu.sh --emit-baseline
 # Regenerated for the item-190 update-id keys on 2026-12-27 the same way.
+# Refreshed 2026-12-27 for the keyed ForEach reorder frame (fixture frame 7):
+# fixture_frame7_* are new, fixture_drive_updates 12:2 -> 12:3 because the
+# reorder is a third array set (same single ForEach updateFn run); frames 1-6
+# are unchanged under the keyed diff.
 #
 # Two scenarios share one shared facade (arkts/facade/facade.js):
 #   complex = committed P6 complex HAP pages/Index, driver-complex.js
@@ -11,7 +15,8 @@
 # Frame meaning:
 #   complex 1 first frame, 2 @State count=1, 3 ForEach +foxtrot, 4 slice(0,4)
 #   fixture 1 first frame, 2 if/else show=false, 3 @Link value=5,
-#           4 @Prop label=beta, 5 ForEach +four, 6 slice(0,2)
+#           4 @Prop label=beta, 5 ForEach +four, 6 slice(0,2),
+#           7 keyed reorder ['three','one','two'] (three re-added at front)
 #
 # Columns: key<TAB>value.  text_sha256 is sha256 of the exact HAPSIM-VIEW-TREE
 # `text=` field.  Duplicate keys are rejected by p8_viewpu.py, like P8-A/P8-C.
@@ -41,7 +46,7 @@ complex_frame4_text_sha256	bfb8502f05f1e1918c9e934d681c075b7ebe8c407f8c8ca949583
 complex_frame4_updates	11:1
 complex_ohm	@bundle:&entry/src/main/ets/pages/Index&
 complex_record	entry.src.main.ets.pages.Index
-fixture_drive_updates	3:1,5:1,6:1,8:1,9:1,10:1,12:2
+fixture_drive_updates	3:1,5:1,6:1,8:1,9:1,10:1,12:3
 fixture_frame1_n	17
 fixture_frame1_text_sha256	bbb2c697d288033f2e55f989fba82b5257b9ab7adaf7f5c2be6a0086ca4f8e7e
 fixture_frame2_n	17
@@ -59,6 +64,9 @@ fixture_frame5_updates	12:1
 fixture_frame6_n	15
 fixture_frame6_text_sha256	4199589df559ab20cdb356e46d85d26e3d0e55a22f71cb1abf8f8dbf7686f042
 fixture_frame6_updates	12:1
+fixture_frame7_n	17
+fixture_frame7_text_sha256	54d2145385a9de735e8669174d86ab70a8c30a7dd33347854c6938c9a6e1ad13
+fixture_frame7_updates	12:1
 fixture_lifecycle	aboutToAppear=appeared aboutToDisappear=1
 fixture_ohm	@bundle:&entry/src/main/ets/pages/Index&
 fixture_record	entry.src.main.ets.pages.Index
