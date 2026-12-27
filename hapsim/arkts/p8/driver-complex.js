@@ -16,6 +16,11 @@
  * committed ViewPU fixture instead.
  */
 (function () {
+    /* The gate's trace-equivalence cell rebuilds this same shell from this
+     * same source with the literal flipped to true; the operations below are
+     * identical in both builds.  A direct build keeps the production-shaped
+     * default (off). */
+    var TRACE_UPDATES = false; /* P8_TRACE_UPDATES */
     function drive(instance, flush) {
         /* frame 2: one real @State change through the compiled setter. */
         instance.count = 1;
@@ -29,5 +34,5 @@
         instance.items = instance.items.slice(0, 4);
         flush();
     }
-    hapsimFacadeInstall("p8", { drive: drive });
+    hapsimFacadeInstall("p8", { drive: drive, updates: TRACE_UPDATES });
 })();

@@ -550,12 +550,24 @@ if [ "$entry_rc" -ne 0 ]; then
 fi
 rm -f "$entry_log"
 
+# P8-C classifier negative: a committed HAP with module.json but no
+# ets/modules.abc must be refused with the typed exit code 2 before
+# launcher.conf is written.  This is the end-to-end reference the reason
+# table lacked; the other five entry-* classifiers stay marked
+# "classifier-only" in tools/reason-exits.tsv.
+echo "== P8-C entry-abc-missing classifier (no ets/modules.abc)"
+timeout 120 "$root/tests/integration/p8-facade-entry-abc-missing.sh" | tail -1
+
 # P8-D ViewPU semantics hard gate: on the same product CLI/engine path, drive
 # the committed complex Index's real @State/ForEach setters and the committed
 # ViewPU fixture's if/else, @Prop, @Link, ForEach and lifecycle, asserting
-# every before/after UITree snapshot.  Baseline mode is the ratchet; the
-# mutation drill proves a facade that stops marking dependents dirty turns the
-# gate red.  Host-only plus the image runtime, no emulator.
+# every before/after UITree snapshot.  Baseline mode is the ratchet.  The
+# update-id assertions require each flush's updateFn elmtIds to equal the
+# recorded dependents (each once), so the mutation drill is red in BOTH
+# directions: under-mark (no dirty marking) and over-mark (id+1 marked too).
+# A separate cell runs the same driver with options.updates false/true and
+# requires byte-identical n/text on every step.  Host-only plus the image
+# runtime, no emulator.
 echo "== P8-D ViewPU semantics (partial update / if / ForEach / @Prop @Link / lifecycle)"
 viewpu_log=$(mktemp "${TMPDIR:-/tmp}/hapsim-p8-viewpu-runall.XXXXXX")
 set +e

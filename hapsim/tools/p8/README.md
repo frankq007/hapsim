@@ -203,8 +203,19 @@ behavior follows the real compiled records; if a real record ever disagrees,
 the facade changes to match it and the difference is recorded in §11.4.
 
 The gate prints `HAPSIM-P8-VIEWPU-FIRST/STATE/LIST-ADD/LIST-REMOVE/IF-ELSE/
-PROP-LINK/LIFECYCLE/OK`; `--baseline` compares every frame's `n` and the
-sha256 of its exact `text=` field (duplicate keys rejected); the mutation
-drill comments out the single `owner.dirt_[id] = true;` line and requires
-`STRICT-RED` + exit 1, then restores from `/tmp` with `cp`. A 120 s wrapper
-timeout is an explicit red (`reason=timeout`), never a pass.
+PROP-LINK/LIFECYCLE/TRACE-EQUIV/OK`, plus one
+`HAPSIM-P8-VIEWPU-UPDATES flush=N seq=… ids=… counts=… dirty=…
+dependents=… created=…` per flush in the instrumented (`options.updates`)
+runs. Every drive flush must have `ids == dependents == dirty` and each id
+exactly once, so an extra elmtId is a typed `over-render` red and a missing
+one is `under-render`. `--baseline` compares every frame's `n` and the
+sha256 of its exact `text=` field (duplicate keys rejected) and ratchets the
+update-id multisets (`*_frameN_updates`, `*_drive_updates`), excluding the
+initial frame and teardown. A second run of the same complex driver with
+`options.updates` false must match the ON run's n/text on every step
+(`TRACE-EQUIV`; any delta is `TRACE-DELTA step=N` + red). The mutation drill
+is bidirectional: under-mark (comment out the single
+`owner.dirt_[id] = true;` line) and over-mark (also mark `id + 1`) must both
+be `STRICT-RED` + exit 1, with a `/tmp` `cp` restore and a green re-run after
+each direction. A 120 s wrapper timeout is an explicit red
+(`reason=timeout`), never a pass.

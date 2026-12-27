@@ -34,12 +34,26 @@ Fixed tokens:
     HAPSIM-P8-VIEWPU-IF-ELSE n=<n> text="<BRANCH other>"
     HAPSIM-P8-VIEWPU-PROP-LINK n=<n> text="<PROP beta|CHILD beta|LINK 5>"
     HAPSIM-P8-VIEWPU-LIFECYCLE aboutToAppear=<...> aboutToDisappear=<0|1>
+    HAPSIM-P8-VIEWPU-UPDATES flush=N seq=<ids in call order> ids=<unique>
+        counts=<id:count,...> dirty=<drained> dependents=<recorded>
+        created=<initial-render create count>
+        (emitted by the facade only when options.updates is set)
+    HAPSIM-P8-VIEWPU-TRACE-EQUIV frames=<n>
+    HAPSIM-P8-VIEWPU-TRACE-DELTA step=<n>
     HAPSIM-P8-VIEWPU-ASSERT-FAIL reason=...
     HAPSIM-P8-VIEWPU-STRICT-RED reason=...
     HAPSIM-P8-VIEWPU-BASELINE-OK state=...
     HAPSIM-P8-VIEWPU-BASELINE-MISMATCH expected=... observed=...
     HAPSIM-P8-VIEWPU-SKIPPED reason=...       (prerequisite missing, exit 2)
     HAPSIM-P8-VIEWPU-OK frames=...
+
+Over-render assertion: for every drive frame with updates, the invocations
+must be exactly the recorded dependents (no extra, none missing) and each
+elmtId must run once.  Over-invalidating therefore prints a typed
+``reason=over-render ids=... extra=...`` and goes STRICT-RED; dropping the
+dirty marking prints ``reason=under-render ... missing=...``.  The trace
+equivalence cell runs the same complex driver with options.updates false and
+true and requires byte-identical n/text on every step.
 """
 
 from __future__ import annotations
@@ -90,6 +104,10 @@ TREE_RE = p8e.TREE_RE
 QUOTED_RE = p8e.QUOTED_RE
 LIFECYCLE_RE = re.compile(
     r"^HAPSIM-P8-LIFECYCLE aboutToAppear=(\S*) aboutToDisappear=(\S+)$")
+UPDATES_RE = re.compile(
+    r"^HAPSIM-P8-VIEWPU-UPDATES flush=(\d+) seq=(\S+) ids=(\S+) "
+    r"counts=(\S+) dirty=(\S+) dependents=(\S+) created=(\d+)$")
+TRACE_MARK = "var TRACE_UPDATES = false; /* P8_TRACE_UPDATES */"
 
 COMPLEX_TITLE = p8e.EXPECTED_TITLE
 COMPLEX_ITEMS = p8e.EXPECTED_ITEMS
@@ -138,6 +156,52 @@ def build_preload(prereq: dict, scratch: Path, shell: Path,
     return out
 
 
+def build_trace_variant(prereq: dict, scratch: Path, shell: Path,
+                        name: str, updates: bool) -> Path:
+    """Build the same driver shell from the same source with only the
+    TRACE_UPDATES literal flipped.  This is what makes the equivalence cell
+    an observation test: the facade and the operations are identical."""
+    text = shell.read_text(encoding="utf-8")
+    if text.count(TRACE_MARK) != 1:
+        raise GateRed(
+            "HAPSIM-P8-VIEWPU-ASSERT-FAIL reason=trace-marker detail=%s"
+            % shell.name)
+    literal = "true" if updates else "false"
+    text = text.replace(
+        TRACE_MARK, "var TRACE_UPDATES = %s; /* P8_TRACE_UPDATES */" % literal)
+    source = scratch / (name + ".js")
+    source.write_text(text, encoding="utf-8")
+    return build_preload(prereq, scratch, source, name + ".abc")
+
+
+def _id_list(field: str) -> list[int]:
+    if field == "-":
+        return []
+    return [int(part) for part in field.split(",") if part]
+
+
+def parse_updates(log: str) -> dict[int, dict]:
+    updates: dict[int, dict] = {}
+    for line in log.splitlines():
+        match = UPDATES_RE.match(line)
+        if not match:
+            continue
+        counts = {}
+        if match.group(4) != "-":
+            for part in match.group(4).split(","):
+                key, value = part.split(":", 1)
+                counts[int(key)] = int(value)
+        updates[int(match.group(1))] = {
+            "seq": _id_list(match.group(2)),
+            "ids": _id_list(match.group(3)),
+            "counts": counts,
+            "dirty": _id_list(match.group(5)),
+            "dependents": _id_list(match.group(6)),
+            "created": int(match.group(7)),
+        }
+    return updates
+
+
 def parse_frames(log: str) -> list[dict]:
     frames = []
     for line in log.splitlines():
@@ -155,7 +219,8 @@ def parse_frames(log: str) -> list[dict]:
 
 def run_scenario(prereq: dict, cli: Path, engine: Path, host: Path,
                  scratch: Path, *, hap: Path, bundle: str, ohm: str,
-                 preload: Path, instance: str) -> tuple[int, list[dict], str]:
+                 preload: Path, instance: str
+                 ) -> tuple[int, list[dict], str, dict[int, dict], list[str]]:
     rc, log = p8e.run_entry(prereq, cli, engine, preload, scratch, host,
                             hap=hap, bundle=bundle, ohm=ohm,
                             instance=instance)
@@ -166,7 +231,9 @@ def run_scenario(prereq: dict, cli: Path, engine: Path, host: Path,
         if match:
             lifecycle = "aboutToAppear=%s aboutToDisappear=%s" % (
                 match.group(1), match.group(2))
-    return rc, frames, lifecycle
+    update_lines = [line for line in log.splitlines()
+                    if line.startswith("HAPSIM-P8-VIEWPU-UPDATES ")]
+    return rc, frames, lifecycle, parse_updates(log), update_lines
 
 
 def open_rows(texts: list[str]) -> list[str]:
@@ -265,8 +332,90 @@ def assert_fixture(frames: list[dict], lifecycle: str) -> list[str]:
     return reasons
 
 
+def fmt_ids(ids: list[int] | set[int]) -> str:
+    values = sorted(ids)
+    return "-" if not values else ",".join(str(i) for i in values)
+
+
+def counts_text(update: dict | None) -> str:
+    if not update or not update["ids"]:
+        return "-"
+    return ",".join("%d:%d" % (i, update["counts"][i])
+                    for i in update["ids"])
+
+
+def cumulative_counts(updates: dict[int, dict],
+                      frames: list[int]) -> str:
+    counts: dict[int, int] = {}
+    for frame in frames:
+        update = updates.get(frame)
+        if update is None:
+            continue
+        for elmtId, count in update["counts"].items():
+            counts[elmtId] = counts.get(elmtId, 0) + count
+    ids = sorted(counts)
+    return "-" if not ids else ",".join("%d:%d" % (i, counts[i])
+                                       for i in ids)
+
+
+def update_assertions(updates: dict[int, dict], frames: list[int],
+                      label: str) -> list[str]:
+    """The partial-update half of the promise: the elmtIds that really ran
+    must be exactly the recorded dependents, each exactly once, and they must
+    be exactly the dirt_ set that was drained.  `extra` is over-rendering;
+    `missing` is the under-mark defect."""
+    reasons = []
+    for frame in frames:
+        update = updates.get(frame)
+        if update is None:
+            reasons.append("updates-missing flush=%d label=%s"
+                           % (frame, label))
+            continue
+        ran = set(update["ids"])
+        dependents = set(update["dependents"])
+        dirty = set(update["dirty"])
+        extra = sorted(ran - dependents)
+        missing = sorted(dependents - ran)
+        if extra:
+            reasons.append("over-render ids=%s extra=%s flush=%d label=%s"
+                           % (fmt_ids(ran), fmt_ids(extra), frame, label))
+        if missing:
+            reasons.append("under-render ids=%s missing=%s flush=%d label=%s"
+                           % (fmt_ids(ran), fmt_ids(missing), frame, label))
+        if ran != dirty:
+            reasons.append("dirty-mismatch ids=%s dirty=%s flush=%d label=%s"
+                           % (fmt_ids(ran), fmt_ids(dirty), frame, label))
+        repeated = [i for i in update["ids"] if update["counts"].get(i) != 1]
+        if repeated:
+            reasons.append("update-count ids=%s counts=%s flush=%d label=%s"
+                           % (fmt_ids(ran), counts_text(update), frame, label))
+    return reasons
+
+
+def trace_equivalence(on_frames: list[dict], off_frames: list[dict],
+                      on_updates: dict[int, dict],
+                      off_updates: dict[int, dict]) -> list[str]:
+    reasons = []
+    if len(on_frames) != len(off_frames):
+        print("HAPSIM-P8-VIEWPU-TRACE-DELTA step=0")
+        reasons.append("trace-frames on=%d off=%d"
+                       % (len(on_frames), len(off_frames)))
+    for step, (on_frame, off_frame) in enumerate(
+            zip(on_frames, off_frames), 1):
+        if (on_frame["n"] != off_frame["n"] or
+                on_frame["text_field"] != off_frame["text_field"]):
+            print("HAPSIM-P8-VIEWPU-TRACE-DELTA step=%d" % step)
+            reasons.append("trace-delta step=%d" % step)
+    if not on_updates:
+        reasons.append("trace-on-no-updates")
+    if off_updates:
+        reasons.append("trace-off-emitted flush=%d" % min(off_updates))
+    return reasons
+
+
 def facts_of(complex_frames: list[dict], fixture_frames: list[dict],
-             lifecycle: str) -> dict[str, str]:
+             lifecycle: str, complex_updates: dict[int, dict],
+             fixture_updates: dict[int, dict]) -> dict[str, str]:
     facts = {
         "complex_record": COMPLEX_RECORD,
         "complex_ohm": COMPLEX_OHM,
@@ -282,6 +431,22 @@ def facts_of(complex_frames: list[dict], fixture_frames: list[dict],
         facts["fixture_frame%d_n" % i] = str(frame["n"])
         facts["fixture_frame%d_text_sha256" % i] = hashlib.sha256(
             frame["text_field"].encode()).hexdigest()
+    # Update-id facts exist only in the instrumented (ON) run.  The first
+    # frame is initial component creation and the lifecycle teardown happens
+    # after the last flush, so neither appears in these ratchet keys; this
+    # keeps the counts independent of teardown order.
+    complex_drive = list(range(2, len(complex_frames) + 1))
+    fixture_drive = list(range(2, len(fixture_frames) + 1))
+    for i in complex_drive:
+        facts["complex_frame%d_updates" % i] = counts_text(
+            complex_updates.get(i))
+    facts["complex_drive_updates"] = cumulative_counts(
+        complex_updates, complex_drive)
+    for i in fixture_drive:
+        facts["fixture_frame%d_updates" % i] = counts_text(
+            fixture_updates.get(i))
+    facts["fixture_drive_updates"] = cumulative_counts(
+        fixture_updates, fixture_drive)
     return facts
 
 
@@ -337,35 +502,59 @@ def main() -> int:
               % (COMPLEX_RECORD, FIXTURE_RECORD))
         cli, engine, _ = p8e.build_artifacts(prereq, scratch)
 
-        complex_preload = build_preload(
-            prereq, scratch, COMPLEX_SHELL, "complex-driver.abc")
-        fixture_preload = build_preload(
-            prereq, scratch, FIXTURE_SHELL, "fixture-driver.abc")
+        # ON == options.updates true; OFF == the same shell/operations with
+        # the literal false, i.e. the production-shaped default option.
+        complex_preload = build_trace_variant(
+            prereq, scratch, COMPLEX_SHELL, "complex-trace", True)
+        fixture_preload = build_trace_variant(
+            prereq, scratch, FIXTURE_SHELL, "fixture-trace", True)
+        complex_off_preload = build_trace_variant(
+            prereq, scratch, COMPLEX_SHELL, "complex-notrace", False)
 
-        c_rc, c_frames, c_life = run_scenario(
+        c_rc, c_frames, c_life, c_updates, c_update_lines = run_scenario(
             prereq, cli, engine, host, scratch, hap=COMPLEX_HAP,
             bundle=COMPLEX_BUNDLE, ohm=COMPLEX_OHM, preload=complex_preload,
             instance="p8-viewpu-complex")
-        f_rc, f_frames, f_life = run_scenario(
+        f_rc, f_frames, f_life, f_updates, f_update_lines = run_scenario(
             prereq, cli, engine, host, scratch, hap=FIXTURE_HAP,
             bundle=FIXTURE_BUNDLE, ohm=FIXTURE_OHM, preload=fixture_preload,
             instance="p8-viewpu-fixture")
+        (o_rc, o_frames, _o_life, o_updates,
+         o_update_lines) = run_scenario(
+            prereq, cli, engine, host, scratch, hap=COMPLEX_HAP,
+            bundle=COMPLEX_BUNDLE, ohm=COMPLEX_OHM,
+            preload=complex_off_preload, instance="p8-viewpu-complex-off")
 
         # Echo every snapshot's n/text so a reviewer (and the mutation drill)
         # sees which layer produced each frame.
         for frame in c_frames + f_frames:
             print("HAPSIM-VIEW-TREE n=%d text=%s"
                   % (frame["n"], frame["text_field"]))
+        # The update facts are emitted by the facade only in the ON runs;
+        # echo them so the assertion sets are visible to a reviewer.
+        for line in c_update_lines + f_update_lines:
+            print(line)
 
         reasons = []
         if c_rc != 0:
             reasons.append("complex-rc=%d" % c_rc)
         if f_rc != 0:
             reasons.append("fixture-rc=%d" % f_rc)
+        if o_rc != 0:
+            reasons.append("complex-off-rc=%d" % o_rc)
         reasons.extend(assert_complex(c_frames))
         reasons.extend(assert_fixture(f_frames, f_life))
+        reasons.extend(update_assertions(
+            c_updates, list(range(2, len(c_frames) + 1)), "complex"))
+        reasons.extend(update_assertions(
+            f_updates, list(range(2, len(f_frames) + 1)), "fixture"))
+        reasons.extend(trace_equivalence(
+            c_frames, o_frames, c_updates, o_updates))
+        if o_update_lines:
+            reasons.append("trace-off-emitted-lines=%d"
+                           % len(o_update_lines))
 
-        observed = facts_of(c_frames, f_frames, f_life)
+        observed = facts_of(c_frames, f_frames, f_life, c_updates, f_updates)
 
         if args.emit_baseline:
             for key in sorted(observed):
@@ -402,6 +591,7 @@ def main() -> int:
               % (prop_f["n"], prop_link_text))
         print("HAPSIM-P8-VIEWPU-LIFECYCLE %s" % f_life)
 
+        print("HAPSIM-P8-VIEWPU-TRACE-EQUIV frames=%d" % len(o_frames))
         if args.baseline:
             print("HAPSIM-P8-VIEWPU-BASELINE-OK state=ok frames=%d"
                   % (len(c_frames) + len(f_frames)))

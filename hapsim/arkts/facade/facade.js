@@ -43,6 +43,11 @@
  *     branch subtree.
  *   - The compiled Index record's own element id / partial-update shape wins
  *     over any assumption here; deviations are recorded in docs/P8-FACADE-GAP.
+ *   - options.updates is a gate-only observer: it records the updateFn
+ *     elmtIds that ran per flush (plus the drained dirty set and recorded
+ *     dependents) and prints HAPSIM-P8-VIEWPU-UPDATES.  The production
+ *     preload passes no option, so nothing is recorded or printed and the
+ *     update order, dirty sets and call counts are unchanged.
  *
  * Detail/Settings pages, List virtualization/scroll, scroll events and real
  * layout/rendering remain out of scope.
@@ -53,6 +58,14 @@ function hapsimFacadeInstall(mode, options) {
     var opts = options || {};
     var isP8 = mode === "p8";
     var lifecycleEnabled = opts.lifecycle === true;
+    /* Opt-in observation for the gate: per-flush updateFn invocations that
+     * are real partial updates (isInitialRender false), the dirty set that
+     * was drained, and the dependents recorded on the properties.  Initial
+     * node creation is counted separately (`created`) because it is not a
+     * partial update.  The production preload passes no option, so nothing
+     * is recorded or printed on that path; the facts cannot influence
+     * update order, the dirty sets or call counts. */
+    var traceUpdates = opts.updates === true;
     var failFn = typeof opts.fail === "function" ? opts.fail : function (reason, detail) {
         print("HAPSIM-P8-FACADE-FAIL reason=" + reason +
             (detail ? " detail=" + detail : ""));
@@ -63,6 +76,12 @@ function hapsimFacadeInstall(mode, options) {
     var stack = [root];
     var frames = 0;
     var nextElmtId = 1;
+
+    function newUpdateEpoch() {
+        return { runs: [], counts: {}, dirty: {}, dependents: {}, created: 0 };
+    }
+    var updateHistory = [];
+    var updateEpoch = newUpdateEpoch();
 
     /* P8 partial-update bookkeeping.  elmtId -> record:
      *   { owner: ViewPU, type: string, node: node|undefined,
@@ -292,6 +311,9 @@ function hapsimFacadeInstall(mode, options) {
         }
         for (var id in property.dependentElmtIds_) {
             if (Object.prototype.hasOwnProperty.call(property.dependentElmtIds_, id)) {
+                if (traceUpdates) {
+                    updateEpoch.dependents[id] = true;
+                }
                 owner.dirt_[id] = true;
             }
         }
@@ -496,6 +518,15 @@ function hapsimFacadeInstall(mode, options) {
             popFn = function () { classObject.pop(); };
         }
         var updateFn = function (updateElmtId, isInitialRender) {
+            if (traceUpdates) {
+                if (isInitialRender) {
+                    updateEpoch.created += 1;
+                } else {
+                    updateEpoch.runs.push(updateElmtId);
+                    updateEpoch.counts[updateElmtId] =
+                        (updateEpoch.counts[updateElmtId] || 0) + 1;
+                }
+            }
             renderStack.push(updateElmtId);
             ViewStackProcessor.StartGetAccessRecordingFor(updateElmtId);
             try {
@@ -561,6 +592,13 @@ function hapsimFacadeInstall(mode, options) {
             while (Object.keys(this.dirt_).length > 0) {
                 var pending = this.dirt_;
                 this.dirt_ = {};
+                if (traceUpdates) {
+                    for (var pk in pending) {
+                        if (Object.prototype.hasOwnProperty.call(pending, pk)) {
+                            updateEpoch.dirty[pk] = true;
+                        }
+                    }
+                }
                 var ids = Object.keys(pending).map(Number).sort(ViewPU.compareNumber);
                 for (var i = 0; i < ids.length; i++) {
                     var elmtId = ids[i];
@@ -694,9 +732,61 @@ function hapsimFacadeInstall(mode, options) {
     function quote(text) {
         return "\"" + text.replace(/[\r\n\t]/g, " ").replace(/"/g, "'") + "\"";
     }
+    /* Opt-in facts only.  `seq` is the invocation order (duplicates kept:
+     * a single elmtId can legitimately run twice in one drain), `ids`/`counts`
+     * are the unique invocation multiset, `dirty` is the union of the dirt_
+     * sets drained this flush, and `dependents` is the union of property
+     * dependents recorded by markDependentsDirty.  A partial update with no
+     * structural rebuild has ids == dirty == dependents and every count 1. */
+    function sortedIdList(map) {
+        var ids = [];
+        for (var key in map) {
+            if (Object.prototype.hasOwnProperty.call(map, key)) {
+                ids.push(Number(key));
+            }
+        }
+        ids.sort(function (a, b) { return a - b; });
+        return ids;
+    }
+    function fmtIds(list) {
+        return list.length === 0 ? "-" : list.join(",");
+    }
+    function recordUpdateFacts(flushNo) {
+        var ids = sortedIdList(updateEpoch.counts);
+        var parts = [];
+        for (var i = 0; i < ids.length; i++) {
+            parts.push(ids[i] + ":" + updateEpoch.counts[ids[i]]);
+        }
+        var dirty = sortedIdList(updateEpoch.dirty);
+        var deps = sortedIdList(updateEpoch.dependents);
+        print("HAPSIM-P8-VIEWPU-UPDATES flush=" + flushNo +
+            " seq=" + fmtIds(updateEpoch.runs) +
+            " ids=" + fmtIds(ids) +
+            " counts=" + (parts.length === 0 ? "-" : parts.join(",")) +
+            " dirty=" + fmtIds(dirty) +
+            " dependents=" + fmtIds(deps) +
+            " created=" + updateEpoch.created);
+        var counts = {};
+        for (var j = 0; j < ids.length; j++) {
+            counts[ids[j]] = updateEpoch.counts[ids[j]];
+        }
+        updateHistory.push({
+            flush: flushNo,
+            seq: updateEpoch.runs.slice(),
+            ids: ids,
+            counts: counts,
+            dirty: dirty,
+            dependents: deps,
+            created: updateEpoch.created
+        });
+        updateEpoch = newUpdateEpoch();
+    }
     function flush() {
         var nodes = collect();
         frames += 1;
+        if (traceUpdates) {
+            recordUpdateFacts(frames);
+        }
         var types = [];
         var texts = [];
         for (var k = 0; k < nodes.length; k++) {
@@ -805,6 +895,9 @@ function hapsimFacadeInstall(mode, options) {
     return {
         root: root,
         collect: collect,
-        ViewPU: ViewPU
+        ViewPU: ViewPU,
+        /* Empty unless options.updates was set; exposed so a gate driver can
+         * read the same facts the typed line prints, without a second facade. */
+        updateFacts: function () { return updateHistory; }
     };
 }

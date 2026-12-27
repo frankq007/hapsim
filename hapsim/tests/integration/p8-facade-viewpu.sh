@@ -12,6 +12,12 @@
 #   * the committed unsigned ViewPU fixture HAP (tools/apps/viewpu), driving
 #     if/else, @Link, @Prop, ForEach and aboutToAppear/aboutToDisappear.
 #
+# The gate also asserts the partial-update half: for every drive flush the
+# updateFn elmtId multiset must equal the recorded dependents, each id exactly
+# once (an extra id is `over-render`), and a third run of the same complex
+# driver with options.updates false must produce byte-identical n/text at
+# every step (HAPSIM-P8-VIEWPU-TRACE-EQUIV).
+#
 # Default (strict): every snapshot is asserted (before/after n and text); any
 # mismatch prints HAPSIM-P8-VIEWPU-ASSERT-FAIL + ...-STRICT-RED and exits 1.
 # --baseline FILE additionally checks the observed n/text-sha facts against

@@ -11,6 +11,10 @@
  * The gate parses the HAPSIM-VIEW-TREE frames and the lifecycle line.
  */
 (function () {
+    /* The gate rebuilds this same shell with the literal true for the
+     * update-fact run; the operations and the lifecycle option are identical.
+     * A direct build keeps the production-shaped default (off). */
+    var TRACE_UPDATES = false; /* P8_TRACE_UPDATES */
     function drive(instance, flush, teardown) {
         /* frame 2: if/else branch switch (Text branch -> Button branch). */
         instance.show = false;
@@ -40,5 +44,9 @@
         print("HAPSIM-P8-LIFECYCLE aboutToAppear=" + instance.phase +
             " aboutToDisappear=" + (instance.disappeared ? "1" : "0"));
     }
-    hapsimFacadeInstall("p8", { drive: drive, lifecycle: true });
+    hapsimFacadeInstall("p8", {
+        drive: drive,
+        lifecycle: true,
+        updates: TRACE_UPDATES
+    });
 })();

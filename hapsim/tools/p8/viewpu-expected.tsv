@@ -2,6 +2,7 @@
 #
 # Written from a real run (not hand-filled) on 2026-12-26 by:
 #   tests/integration/p8-facade-viewpu.sh --emit-baseline
+# Regenerated for the item-190 update-id keys on 2026-12-27 the same way.
 #
 # Two scenarios share one shared facade (arkts/facade/facade.js):
 #   complex = committed P6 complex HAP pages/Index, driver-complex.js
@@ -17,28 +18,47 @@
 # HAP inputs (sha256 sidecars are verified by the gate):
 #   complex  tools/apps/complex/dist/entry-default-signed.hap
 #   fixture  tools/apps/viewpu/dist/entry-default-unsigned.hap
+#
+# Update-id ratchet (item 190): *_frameN_updates is the multiset of updateFn
+# invocations with isInitialRender=false during that flush, as sorted
+# id:count pairs; *_drive_updates is the cumulative multiset over the drive
+# frames.  The initial-render frame and the lifecycle teardown are excluded,
+# so teardown order cannot affect these counts.  Pristine complex drive is
+# elmtIds 8,9,11,11 -> 8:1,9:1,11:2; the gate also requires this set to equal
+# the recorded dependents and each id to run exactly once, so marking id+1
+# dirty turns it red (over-render) instead of silently re-rendering.
+complex_drive_updates	8:1,9:1,11:2
 complex_frame1_n	22
 complex_frame1_text_sha256	08d49ef9540033ad725b588512feaa017fd8f81d64e058d58b3eef8f7267247d
 complex_frame2_n	22
 complex_frame2_text_sha256	8f0f7cd7ab978501a9f12f19f74999f84d00a48f30f0d79fb07519734a59c669
+complex_frame2_updates	8:1,9:1
 complex_frame3_n	24
 complex_frame3_text_sha256	e50bd9f80aa88fd494344f58304b0cd717a5e31f485f06f3939080926552d7f3
+complex_frame3_updates	11:1
 complex_frame4_n	20
 complex_frame4_text_sha256	bfb8502f05f1e1918c9e934d681c075b7ebe8c407f8c8ca949583f19afb9f309
+complex_frame4_updates	11:1
 complex_ohm	@bundle:&entry/src/main/ets/pages/Index&
 complex_record	entry.src.main.ets.pages.Index
+fixture_drive_updates	3:1,5:1,6:1,8:1,9:1,10:1,12:2
 fixture_frame1_n	17
 fixture_frame1_text_sha256	bbb2c697d288033f2e55f989fba82b5257b9ab7adaf7f5c2be6a0086ca4f8e7e
 fixture_frame2_n	17
 fixture_frame2_text_sha256	7634bd2b1c349561eeae28cfa3aedd37fc2244318406c13a1e9bf93adca82948
+fixture_frame2_updates	3:1
 fixture_frame3_n	17
 fixture_frame3_text_sha256	2a93ce1ec99b120b372f79f6e126425f27ed525e98bb6995233d32119b271d13
+fixture_frame3_updates	9:1,10:1
 fixture_frame4_n	17
 fixture_frame4_text_sha256	f72485bdcafdde649416f118620cbbb717750e4d7bad055c6fef9cf52b3187c2
+fixture_frame4_updates	5:1,6:1,8:1
 fixture_frame5_n	19
 fixture_frame5_text_sha256	b07e2605d3cff2447d935f06b0aa54e58e1f93227ac0ab09ac35a260d0111634
+fixture_frame5_updates	12:1
 fixture_frame6_n	15
 fixture_frame6_text_sha256	4199589df559ab20cdb356e46d85d26e3d0e55a22f71cb1abf8f8dbf7686f042
+fixture_frame6_updates	12:1
 fixture_lifecycle	aboutToAppear=appeared aboutToDisappear=1
 fixture_ohm	@bundle:&entry/src/main/ets/pages/Index&
 fixture_record	entry.src.main.ets.pages.Index

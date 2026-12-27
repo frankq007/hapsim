@@ -10,7 +10,9 @@
 抽取 ArkUI 全局实际使用面，与 `arkts/` 现有 facade 做差集，并新增一个**真的在
 host 引擎里执行**的逐页/逐 ability 门禁。**没有实现任何新的全局语义**：
 
-- 不改 `arkts/bootstrap/bootstrap.js` 的 facade 行为，不新增组件/状态/事件/布局；
+- 不改 `arkts/facade/facade.js` 的 D0 分支行为（它由 `arkts/bootstrap/build.sh`
+  拼在 `bootstrap.js` 前），不改 `arkts/bootstrap/bootstrap.js` 的 D0 专属代码；
+  不新增组件/状态/事件/布局；
 - 不改 D0 冻结契约、off path、golden、record/replay 契约，不改 app 的 `.ets`；
 - 不新增 reason token；新增的事件 token 只在本文件与 README 行登记。
 
@@ -375,7 +377,8 @@ HAPSIM-P8-FACADE-GATE-BASELINE-OK missing=59 unique=22 appStarted=false
    assertion-missing-rc=1 restored-rc=0`。
 
 2. **安装突变**（手工执行，不提交）：临时删除
-   `arkts/bootstrap/bootstrap.js` 的 `globalThis.Text = Text;`，strict 输出
+   `arkts/facade/facade.js` 的 D0 分支 `globalThis.Text = Text;`（`else`
+   块内；不是 P8 分支 `if (isP8)` 块里的同名安装行），strict 输出
    6 条 `HAPSIM-P8-GLOBAL-MISSING ... name=Text`（每个 page record 一条）与
    `HAPSIM-P8-ASSERT name=Text status=fail`，`missing-unique` 从 22 变 23。
    用 `/tmp` 备份恢复后 `cmp` 逐字节一致；`git status` 不显示该文件的改动。
@@ -513,8 +516,9 @@ committed complex HAP（sha256 `70e2f28c…e937`，门禁每次核对 `.sha256`�
 `entry.src.main.ets.pages.Index` **静态首帧**：
 
 - 不重建/修改 HAP，不改 app 的 `.ets`，不改 record/replay 与 golden；
-- 不改 `arkts/bootstrap/bootstrap.js`，因此 `--with-arkui` 默认路径的
-  输出/事件/abc 逐字节不变（`p5d0.sh` 绿）；
+- 不改 `arkts/facade/facade.js` 的 D0 分支（它由 `arkts/bootstrap/build.sh`
+  拼在 `bootstrap.js` 前，即 `--with-arkui` 的 facade），因此 `--with-arkui`
+  默认路径的输出/事件/abc 逐字节不变（`p5d0.sh` 绿）；
 - 新增 facade 只能由 entry 门禁的新 token 启用，见 §9.6。
 
 Detail/Settings、动态 ForEach、List 滚动/虚拟化、`setTimeout` 与
@@ -733,6 +737,13 @@ P8-B 用测试专用 C host（`tools/p8/entry_host.c`）证明了 Index record �
 | `entry-record-missing` | 2 | 运行时 `Cannot find module … which is application Entry Point` |
 | `entry-module-failed` | 1 | record 求值失败（如 `ReferenceError`）或无法证明成功 |
 
+`entry-abc-missing` 由 `tests/integration/p8-facade-entry-abc-missing.sh`
+端到端负向验证：用 `tests/hap/installable-v1.hap`（有 `module.json`、无
+`ets/modules.abc`）走真实 CLI，断言退出码等于 `tools/reason-exits.tsv`
+允许的 2，且拒绝发生在写 `launcher.conf` 之前。其余五个 `entry-*` 分类
+token 仍无测试引用，已在 `tools/reason-exits.tsv` 标注为
+“classifier-only (no test reference)”，不假装有覆盖。
+
 成功发 `HAPSIM-ENTRY-OK`（不是 `HAPSIM-BOOTSTRAP-OK`），fd 3 为
 `reason=ok appStarted=false bootstrapOnly=false`。记录异常时
 `native/runtime-shim` 在 stderr 打印 `HAPSIM-ENTRY-EXCEPTION
@@ -833,9 +844,11 @@ fixture 覆盖 complex 没有的形状：`@State show`（if/else）、`@State la
 `tools/p8/p8_viewpu.py`。后者先校验两份 HAP 的 `.sha256`，构建产品 CLI/
 engine 一次，再用 shared facade 拼两个 **driver 薄壳**
 （`arkts/p8/driver-complex.js`、`arkts/p8/driver-viewpu.js`，只加
-`options.drive`），分别跑 complex 与 fixture，逐帧比对 UITree 快照并打印：
+`options.drive` 与 `options.updates`），分别跑 complex 与 fixture，逐帧
+比对 UITree 快照，并打印更新事实与等价性 token：
 
 ```text
+HAPSIM-P8-VIEWPU-UPDATES flush=2 seq=8,9 ids=8,9 counts=8:1,9:1 dirty=8,9 dependents=8,9 created=0
 HAPSIM-P8-VIEWPU-FIRST n=22
 HAPSIM-P8-VIEWPU-STATE n=22 text="P6-COUNT: 1"
 HAPSIM-P8-VIEWPU-LIST-ADD n=24
@@ -843,8 +856,18 @@ HAPSIM-P8-VIEWPU-LIST-REMOVE n=20
 HAPSIM-P8-VIEWPU-IF-ELSE n=17 text="BRANCH other"
 HAPSIM-P8-VIEWPU-PROP-LINK n=17 text="PROP beta|CHILD beta|LINK 5"
 HAPSIM-P8-VIEWPU-LIFECYCLE aboutToAppear=appeared aboutToDisappear=1
+HAPSIM-P8-VIEWPU-TRACE-EQUIV frames=4
 HAPSIM-P8-VIEWPU-OK frames=10
 ```
+
+`HAPSIM-P8-VIEWPU-UPDATES` 只在 `options.updates === true` 时由 facade
+打印（生产 preload 不传该选项，零记录零输出）。`seq` 是 updateFn 调用顺序
+（保留重复），`ids`/`counts` 是其多重集，`dirty` 是本轮排空的 `dirt_`
+集合，`dependents` 是属性实际记录的依赖集；`created` 是初始建树次数，
+单独计数。门禁对每个 drive flush 要求
+`ids == dependents == dirty` 且每个 id 恰好运行 1 次：多出 id 打印
+`reason=over-render ids=… extra=…`，缺少打印
+`reason=under-render … missing=…`，两者都走 `ASSERT-FAIL` + `STRICT-RED`。
 
 complex 4 帧（首帧 → `count=1` → `items+foxtrot` → `slice(0,4)`），fixture
 6 帧（首帧 → `show=false` → `value=5` → `label='beta'` → `rows+four` →
@@ -854,10 +877,22 @@ complex 4 帧（首帧 → `count=1` → `items+foxtrot` → `slice(0,4)`），f
 
 - `--baseline tools/p8/viewpu-expected.tsv`：逐 key 比对每帧 `n` 与
   `text=` 字段的 sha256、ohm、record、lifecycle；重复 key 直接拒绝
-  （`BASELINE-MISMATCH expected=duplicate-key`）。
-- 突变：把 `markDependentsDirty` 里唯一的 `owner.dirt_[id] = true;` 注释掉，
-  必须红（`STRICT-RED`/`ASSERT-FAIL reason=state-count-text`，且无 `OK`）；
-  用 `/tmp` 备份 + `cp` 还原后必须重新绿。基线负例在 /tmp 副本里追加重复
+  （`BASELINE-MISMATCH expected=duplicate-key`）。item 190 另加
+  `*_frameN_updates` 与 `*_drive_updates` 棘轮：首帧（初始建树）与
+  teardown 不进入这些 key，因此生命周期顺序不影响计数；complex pristine
+  drive 固定为 elmtId `8,9,11,11`（`8:1,9:1,11:2`）。文本 sha 不变。
+- trace 等价：同一份 `driver-complex.js` 源、同一操作序列，只把
+  `TRACE_UPDATES` 字面量分别编译为 false/true 各跑一遍；ON 必须有
+  `UPDATES` 行、OFF 必须没有，且每步 `n`/`text=` 逐字节相同，否则打印
+  `TRACE-DELTA step=N` 并以 `trace-delta step=N` 红。这就是“观测不改变
+  执行”的证明。
+- 突变（双向）：(1) under-mark——注释 `markDependentsDirty` 里唯一的
+  `owner.dirt_[id] = true;`，红（`state-count-text` +
+  `under-render … missing=8,9`）；(2) over-mark——保留该行并额外
+  `owner.dirt_[Number(id) + 1] = true;`，文本快照不变、旧门禁会漏，但
+  update-id 断言必须红（`over-render ids=8,9,10 extra=10`）。两个方向都
+  用 `/tmp` 备份 + `cp` 还原，还原后各自必须重新绿，并各打印一行
+  `MUTATION-OK direction=…`。基线负例在 /tmp 副本里追加重复
   `fixture_frame1_n`，要求 exit 1。
 
 ### 11.4 GAP：真实 record 优先，driver 不假装
