@@ -922,7 +922,7 @@ tests/integration/p8-facade-viewpu-baseline-negative.sh
 ```
 
 
-## 12. P8-E：运行时 kit 注册、六步交互链与语义边界
+## 12. P8-E：运行时 kit 注册、七步交互链与语义边界
 
 ### 12.1 机制（无符号拦截、无文件系统映射）
 
@@ -967,23 +967,24 @@ facade 归类为 `EVENT-IMPORT-MISSING`，绝不返回一个“看起来能用�
 并比对**（`mock-abc-drift` 红）；abc 不入库。`--no-verify` 只给突变演练
 用，演练后用规范构建重新验证。
 
-### 12.4 六步链与 P6 canonical 映射
+### 12.4 七步链与 P6 canonical 映射
 
-步骤取自 [P7-B-NOTES.md](P7-B-NOTES.md) §1.1：
+步骤是 [P7-B-NOTES.md](P7-B-NOTES.md) §1.1 的六步链，并在
+`01-home-initial` 之后插入 P6 的 `02-home-tap`（点一次 `p6_home_tap`）：
 
 | 链步骤 | 动作 | 映射的 P6 canonical | canonical 差异（全部带 reason） |
 |---|---|---|---|
 | `01-home-initial` | 首帧快照 | `01-home-initial` | 2：`p6_home_locale` 资源字符串未解析；`p6_home_async` pending（见 §12.5） |
-| `02-detail` | tap `p6_item_0` → 执行 Detail 记录 → 快照 | `03-detail` | 0 |
-| `03-home-back` | tap `p6_detail_back` → `router.back()` → 恢复首页树 | `04-home-return` | 4：资源字符串、async、`P6-COUNT`/`TAP` 0 vs canonical 1（P6 先点了 TAP，本链不点） |
-| `04-settings` | tap `p6_home_settings` → 执行 Settings 记录 → 快照 | `05-settings` | 14：资源字符串 + 12 个视口外行 + tail（全量构建） |
-| `05-settings-toggle` | tap `p6_settings_toggle`（`onChange(!isOn)`）→ 快照 | `06-settings-toggle` | 同上 |
-| `06-settings-scrolled` | `scrollList('p6_settings_rows', 13)` → 快照 | `07-settings-scrolled` | 14：资源字符串 + 13 个视口上方行 |
+| `02-home-tap` | tap `p6_home_tap`（真实 handler，`P6-COUNT`/`TAP` 0→1）→ 快照 | `02-home-tap` | 2：资源字符串、async |
+| `03-detail` | tap `p6_item_0` → 执行 Detail 记录 → 快照 | `03-detail` | 0 |
+| `04-home-back` | tap `p6_detail_back` → `router.back()` → 恢复首页树 | `04-home-return` | 2：资源字符串、async（count/TAP 已与 canonical 一致） |
+| `05-settings` | tap `p6_home_settings` → 执行 Settings 记录 → 快照 | `05-settings` | 14：资源字符串 + 12 个视口外行 + tail（全量构建） |
+| `06-settings-toggle` | tap `p6_settings_toggle`（`onChange(!isOn)`）→ 快照 | `06-settings-toggle` | 同上 |
+| `07-settings-scrolled` | `scrollList('p6_settings_rows', 13)` → 快照 | `07-settings-scrolled` | 14：资源字符串 + 13 个视口上方行 |
 
-`02-home-tap` 没有链对应步，门禁打印
-`HAPSIM-P8-CHAIN-CANON-UNMAPPED canonical=02-home-tap reason=p6-short-script-tapped-TAP`。
-结构比较用快照的 id-bearing 投影（`id|type|text`，无 inspector id 的
-容器/ForEach/ListItem 不进入 canonical），逐节点按 id 顺序比对；每个
+七个链步骤与七个 P6 canonical 目录 **1:1** 对应，不再有 UNMAPPED
+canonical。结构比较用快照的 id-bearing 投影（`id|type|text`，无 inspector
+id 的容器/ForEach/ListItem 不进入 canonical），逐节点按 id 顺序比对；每个
 canonical 节点必须在观察序列中按序出现。差异只允许上面列出的 reason，
 其它任何差异都是 `CANON-FAIL`。
 
@@ -999,8 +1000,10 @@ canonical 节点必须在观察序列中按序出现。差异只允许上面列�
   `HAPSIM_P6_DETAIL_APPEAR item=alpha` 是证据。
 - `$r('app.string.*')` 返回对象而非字符串，宿主 facade 没有资源管理器，
   两个 locale 节点的 text 为空（reason `resource-string-not-resolved`）。
-- P6 canonical 的 `04-home-return` 记录 `P6-COUNT: 1`（short 脚本先点了
-  TAP）；本链不点 TAP，观察到 0（reason `p6-tapped-tap-first`）。
+- 链在打开 Detail 前先点 `p6_home_tap`（新增 `02-home-tap` 快照），因此
+  `P6-COUNT`/`TAP` 在 `02-home-tap` 与 `04-home-back` 都是 1，与 canonical
+  `02-home-tap`/`04-home-return` 一致；此前 `03-home-back` 的
+  `p6-tapped-tap-first` 差异已消失。
 
 ### 12.6 List 滚动：全量构建 + offset，不是虚拟化
 
@@ -1011,29 +1014,50 @@ offset；25 个 ListItem（24 行 + tail）始终全部在树里。驱动打印
 HAPSIM-P8-CHAIN-SCROLL app=p6_settings_rows offset=13 built=25     mode=full-build-offset virtualization=none appStarted=false
 ```
 
-门禁断言 `built=25`、第 05/06 步 raw node 数相同、两步投影相同（offset 不
-进入投影），并且第 06 步按可见窗口（行 13..23 + tail）对 canonical 07 比较。
+门禁断言 `built=25`、第 06/07 步 raw node 数相同、两步投影相同（offset 不
+进入投影），并且第 07 步按可见窗口（行 13..23 + tail）对 canonical 07 比较。
 **没有**虚拟化、行回收或真实滚动布局；这是已知边界，不是假装。
 
 ### 12.7 门禁、负例与突变
 
 ```bash
-tests/integration/p8-facade-chain.sh                       # strict + 基线 + 负例 + 突变
+tests/integration/p8-facade-chain.sh                       # strict + 基线 + 3 负例 + 2 突变
 tests/integration/p8-facade-chain.sh --baseline tools/p8/chain-baseline.tsv
 python3 tools/p8/p8_chain.py --emit-baseline               # 人工刷新基线（审查后提交）
 python3 tools/p8/p8_chain.py --negative event-missing     --expect-red HAPSIM-P8-CHAIN-EVENT-MISSING
 python3 tools/p8/p8_chain.py --negative event-import-missing     --expect-red HAPSIM-P8-CHAIN-EVENT-IMPORT-MISSING
+python3 tools/p8/p8_chain.py --mocks-abc <gutted.abc> \
+    --expect-red HAPSIM-P8-CHAIN-EVENT-IMPORT-MISSING --expect-no-echo
 ```
 
-- strict 另断言：真实 handler 的 6 条 HILOG 行、3 个 router 事件
+- strict 另断言：真实 handler 的 7 条 HILOG 行（新增
+  `HAPSIM_P6_TAP count=1`）、3 个 router 事件
   （`pushUrl pages/Detail`、`back`、`pushUrl pages/Settings`）、Detail
-  文本 `P6-DETAIL-ITEM: alpha`、两次点击导致的变化
-  （`CLICK-CHANGE proof=nav-item`、`proof=toggle`）、SCROLL 一致性。
+  文本 `P6-DETAIL-ITEM: alpha`、**三次**点击导致的变化
+  （`CLICK-CHANGE proof=home-tap`：`P6-COUNT` 0→1、`TAP` 0→1；
+  `proof=nav-item`；`proof=toggle`）、SCROLL 一致性。
+- 负例有三个：(1) `event-missing`；(2) 驱动把注册标记清掉后的
+  `event-import-missing`；(3) **产品形态的“没有可用 mock”演练**——从
+  提交的 mock 源码出发，删掉注册标记并把 hilog/router 的导出体清空，用
+  `arkts/mocks/build.sh --no-verify` 构建一个 gate-only abc，再以
+  `--mocks-abc` 跑整条链。handler 自己的 `TypeError` 必须变成
+  `HAPSIM-P8-CHAIN-EVENT-IMPORT-MISSING`（或 `CHAIN-FAIL` 的
+  step-threw），rc≠0，且 `--expect-no-echo` 断言**零**
+  `HAPSIM-P8-CHAIN-HILOG`、**零** `HAPSIM-P8-CHAIN-ROUTER` 行：空壳 mock
+  不能伪造成功回显；任何回显都会打印
+  `HAPSIM-P8-CHAIN-MUTATION-FAIL reason=echo` 并失败。源码用 `/tmp`
+  备份 + `cp` 还原，随后用**规范构建**
+  （sha 校验）重建 abc 并再跑 strict+基线绿。`spikes/p8e` 里“完全不注册”
+  的字面运行只是调查证据，不是产品路径；CLI/plan 的
+  `--entry-chain requires --entry-mocks-abc` 守卫**不放宽**，gutted abc
+  就是产品形态下对“没有可用 mock”的等价演练。
 - 突变：(1) `h.onClick({})` 改成 `void 0`（派发 no-op）→ tap 返回 ok 但
   没有 nav → `CHAIN-FAIL reason=nav-missing`；(2) mock `pushUrl` 不再入栈
   也不再记录 nav → 同样 `nav-missing`。两者都用 `/tmp` 备份 + `cp` 还原，
   还原后 strict+基线必须重新绿；mock 还原后用**规范构建**（sha 校验）
   再跑一遍。门禁输出 `HAPSIM-P8-CHAIN-MUTATION-OK mutation=…`。
+- 门禁最后一行：`HAPSIM-P8-CHAIN-GATE-OK strict=1 baseline=1 negatives=3
+  mutations=2`。
 - P8-C entry 门禁现在带 `--entry-mocks-abc` 运行：严格模式要求
   `HAPSIM-P8-MOCKS-OK`，基线仍比对原 `tree_text_sha256`，因此“注册开启时
   首帧字节不变（n=22、同 text sha）”是被断言的，不是口头声明。

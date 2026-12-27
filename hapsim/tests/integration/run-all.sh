@@ -588,13 +588,14 @@ timeout 300 "$root/tests/integration/p8-facade-viewpu-mutation.sh" | tail -1
 # P8-E interaction-chain hard gate: the committed complex HAP's own
 # pages/Index/Detail/Settings records run through the product CLI with the
 # runtime's kit-mock registration (SetBundleName + SetMockModuleList, no
-# symbol interception).  Strict and baseline cover six snapshots against the
-# P6 canonical UITrees (documented diffs only), the real handler hilog lines,
-# router push/back events, two click-induced changes and the honest
-# "full build + offset" List.  Negative drills must be typed reds
-# (EVENT-MISSING / EVENT-IMPORT-MISSING) and both mutation drills (onClick
-# no-op, pushUrl no-op) must be red, then restored from /tmp via cp and green.
-# The mock abc is rebuilt from committed sources and sha-verified every run.
+# symbol interception).  Strict and baseline cover seven snapshots against the
+# seven P6 canonical UITrees 1:1 (documented diffs only), the real handler
+# hilog lines, router push/back events, three click-induced changes and the
+# honest "full build + offset" List.  Negative drills must be typed reds
+# (EVENT-MISSING / EVENT-IMPORT-MISSING / the product-form gutted-mock abc with
+# zero echo) and both mutation drills (onClick no-op, pushUrl no-op) must be
+# red, then restored from /tmp via cp and green.  The mock abc is rebuilt from
+# committed sources and sha-verified every run.
 echo "== P8-E interaction chain (kit mocks / router stack / clicks / List scroll)"
 chain_log=$(mktemp "${TMPDIR:-/tmp}/hapsim-p8-chain-runall.XXXXXX")
 set +e

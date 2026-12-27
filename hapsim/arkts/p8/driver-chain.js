@@ -15,7 +15,8 @@
  *   "error:<token>"    typed chain red; native prints the exact token line
  *   "done"             chain complete
  *
- * The six steps mirror docs/P7-B-NOTES.md §1.1.  All taps go through the
+ * The seven steps are the P7-B six-step chain (docs/P7-B-NOTES.md §1.1) with
+ * P6's 02-home-tap inserted after 01-home-initial.  All taps go through the
  * compiled handlers the facade recorded per elmtId; the router mock carries
  * the params, so Detail's own aboutToAppear reads the real item.
  *
@@ -125,17 +126,17 @@
 
     globalThis.__hapsimP8Step = function () {
         stepNo += 1;
-        if (NEGATIVE === "event-missing" && stepNo === 2) {
+        if (NEGATIVE === "event-missing" && stepNo === 3) {
             var missing = tapAppId("p6_home_title");
-            return tapError("02-detail", missing);
+            return tapError("03-detail", missing);
         }
-        if (NEGATIVE === "event-import-missing" && stepNo === 2) {
+        if (NEGATIVE === "event-import-missing" && stepNo === 3) {
             /* Simulate the kit shim not being registered at call time: the
              * compiled handler's first hilog call throws, and the facade
              * classifies the failure as an unresolved kit import. */
             globalThis.__hapsimKitMocks = undefined;
             var unregistered = tapAppId("p6_item_0");
-            return tapError("02-detail", unregistered);
+            return tapError("03-detail", unregistered);
         }
         switch (stepNo) {
             case 1:
@@ -148,65 +149,77 @@
                 snapshot("01-home-initial", "Index");
                 return "ok";
             case 2: {
+                /* The P6 short script tapped the counter before opening
+                 * Detail; this step makes the chain's home state match the
+                 * canonical 02-home-tap and 04-home-return trees. */
+                var homeTap = tapAppId("p6_home_tap");
+                var homeTapErr = tapError("02-home-tap", homeTap);
+                if (homeTapErr !== null) {
+                    return homeTapErr;
+                }
+                snapshot("02-home-tap", "Index");
+                return "ok";
+            }
+            case 3: {
                 var tapped = tapAppId("p6_item_0");
-                var tapErr = tapError("02-detail", tapped);
+                var tapErr = tapError("03-detail", tapped);
                 if (tapErr !== null) {
                     return tapErr;
                 }
-                var pushErr = expectPush("02-detail", "pages/Detail");
+                var pushErr = expectPush("03-detail", "pages/Detail");
                 if (pushErr !== null) {
                     return pushErr;
                 }
                 facade.pageBegin();
                 return "nav:push:" + DETAIL_OHM;
             }
-            case 3:
-                snapshot("02-detail", "Detail");
+            case 4:
+                snapshot("03-detail", "Detail");
                 return "ok";
-            case 4: {
+            case 5: {
                 var backTap = tapAppId("p6_detail_back");
-                var backTapErr = tapError("03-home-back", backTap);
+                var backTapErr = tapError("04-home-back", backTap);
                 if (backTapErr !== null) {
                     return backTapErr;
                 }
-                var backErr = expectBack("03-home-back");
+                var backErr = expectBack("04-home-back");
                 if (backErr !== null) {
                     return backErr;
                 }
                 facade.pageBack();
-                snapshot("03-home-back", "Index");
+                snapshot("04-home-back", "Index");
                 return "ok";
             }
-            case 5: {
+            case 6: {
                 var settingsTap = tapAppId("p6_home_settings");
-                var settingsTapErr = tapError("04-settings", settingsTap);
+                var settingsTapErr = tapError("05-settings", settingsTap);
                 if (settingsTapErr !== null) {
                     return settingsTapErr;
                 }
                 var settingsPush =
-                    expectPush("04-settings", "pages/Settings");
+                    expectPush("05-settings", "pages/Settings");
                 if (settingsPush !== null) {
                     return settingsPush;
                 }
                 facade.pageBegin();
                 return "nav:push:" + SETTINGS_OHM;
             }
-            case 6:
-                snapshot("04-settings", "Settings");
+            case 7:
+                snapshot("05-settings", "Settings");
                 return "ok";
-            case 7: {
+            case 8: {
                 var toggleTap = tapAppId("p6_settings_toggle");
-                var toggleErr = tapError("05-settings-toggle", toggleTap);
+                var toggleErr = tapError("06-settings-toggle", toggleTap);
                 if (toggleErr !== null) {
                     return toggleErr;
                 }
-                snapshot("05-settings-toggle", "Settings");
+                snapshot("06-settings-toggle", "Settings");
                 return "ok";
             }
-            case 8:
+            case 9:
                 scrollBuilt = facade.scrollList("p6_settings_rows", 13);
                 if (scrollBuilt < 0) {
-                    stepFail("06-settings-scrolled", "scroll-target-missing",
+                    stepFail("07-settings-scrolled", "scroll-target-missing",
                         "p6_settings_rows");
                     return "error:scroll-target-missing";
                 }
@@ -214,7 +227,7 @@
                     " built=" + scrollBuilt +
                     " mode=full-build-offset virtualization=none" +
                     " appStarted=false");
-                snapshot("06-settings-scrolled", "Settings");
+                snapshot("07-settings-scrolled", "Settings");
                 return "ok";
             default:
                 return "done";

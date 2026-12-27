@@ -4581,7 +4581,7 @@ hdc/emulator/uitest 等，设备采集失败归 1）。**record/replay 不使用
 **exit 3 不复用**：3 在 §7.13 专指 ArkTS 运行时初始化失败（panda::JSNApi），
 record/replay 一律不以 3 退出。
 
-## 20. P8-E：kit mock 注册、bundle/模块根与六步交互链
+## 20. P8-E：kit mock 注册、bundle/模块根与七步交互链
 
 本节是 P8-E 的产品实现契约。它替换 P8-E 尖刺里 `-rdynamic` + 重定向
 `open/fopen/access/stat` 的探针手法：**产品路径不允许任何符号拦截，也不
@@ -4686,14 +4686,21 @@ checkout 路径无关（记录的是相对 sourcePath）。`arkts/mocks/mockkits
 不一致即 `mock-abc-drift` 红。abc 是构建产物，不入库；`--no-verify` 只供
 突变演练（演练后必须用规范构建重新验证 sha）。
 
-### 20.5 六步链
+### 20.5 七步链
+
+七个快照：`01-home-initial` → `02-home-tap`（真实 `p6_home_tap` handler，
+`P6-COUNT`/`TAP` 0→1）→ `03-detail` → `04-home-back` → `05-settings` →
+`06-settings-toggle` → `07-settings-scrolled`，与七个 P6 canonical 目录
+1:1 对应。
 
 驱动 `arkts/p8/driver-chain.js` 仍是 facade 的薄壳（与生产 preload 同一份
 `arkts/facade/facade.js`）：定义 `globalThis.__hapsimP8Step`，原生循环调用
 它。驱动返回 `ok` / `nav:push:<ohm>` / `error:<token>` / `done`；原生只
 为 `nav:push` 执行 sibling record（同一个 abc 缓冲、同一个 VM），并校验
-ohm 前缀、长度（≤512）和 sibling 数（≤8）。步骤、P6 canonical 映射与
-文档化差异见 `docs/P8-FACADE-GAP.md` §12。
+ohm 前缀、长度（≤512）和 sibling 数（≤8）。门禁断言三次点击引起的变化：
+`CLICK-CHANGE proof=home-tap`（`P6-COUNT` 0→1、`TAP` 0→1）、
+`proof=nav-item`、`proof=toggle`。步骤、P6 canonical 映射与文档化差异见
+`docs/P8-FACADE-GAP.md` §12。
 
 List 滚动是**诚实的“全量构建 + offset”**：所有 25 个 ListItem 始终在树
 里，只有 List 节点的 `scrollOffset` 改变；不是虚拟化，SCROLL 行显式写
@@ -4709,4 +4716,9 @@ List 滚动是**诚实的“全量构建 + offset”**：所有 25 个 ListItem 
 - `HAPSIM-P8-CHAIN-EVENT-MISSING`（tap 到无 handler 的 elmtId）与
   `HAPSIM-P8-CHAIN-EVENT-IMPORT-MISSING`（handler 调用时 kit 未注册）。
 - 门禁：`tests/integration/p8-facade-chain.sh` → `tools/p8/p8_chain.py`，
-  strict + 基线 + 两个负例 + 两个突变，全部接进 `run-all.sh`。
+  strict + 基线 + 三个负例（`event-missing`、`event-import-missing`、产品
+  形态的 gutted-mock abc：删注册标记并清空导出体，`--no-verify` 构建，
+  要求 `EVENT-IMPORT-MISSING`/step-threw 且零 HILOG/ROUTER 回显）+ 两个
+  突变，全部接进 `run-all.sh`；gutted 演练后 mock 源码从 `/tmp` 还原并用
+  规范构建重新校验 sha。`--entry-chain requires --entry-mocks-abc` 的
+  CLI/plan 守卫不放宽。

@@ -8,9 +8,10 @@
 # (tests/integration/p8-facade-chain.sh -> tools/p8/p8_chain.py) on the image
 # 1.1 runtime.  It is intentionally *not* the P6 canonical UITree: the gate
 # compares the same snapshots against the canonical files separately and
-# prints every difference with its documented reason (resource strings,
-# async timer, P6's earlier TAP, full-build list rows).  Do not hand-edit;
-# rerun `python3 tools/p8/p8_chain.py --emit-expected` and review the diff.
+# prints every difference with its documented reason (resource strings, async
+# timer, full-build list rows).  All seven steps map 1:1 onto the seven P6
+# canonical dirs, including 02-home-tap.  Do not hand-edit; rerun
+# `python3 tools/p8/p8_chain.py --emit-expected` and review the diff.
 01-home-initial	0	p6_home_title	Text	P6 COMPLEX HOME
 01-home-initial	1	p6_home_locale_label	Text	P6-LOCALE:
 01-home-initial	2	p6_home_locale	Text	-
@@ -25,118 +26,132 @@
 01-home-initial	11	p6_item_3	Button	OPEN delta
 01-home-initial	12	p6_item_4	Button	OPEN echo
 01-home-initial	13	p6_home_settings	Button	SETTINGS
-02-detail	0	p6_detail_title	Text	P6 DETAIL
-02-detail	1	p6_detail_item	Text	P6-DETAIL-ITEM: alpha
-02-detail	2	p6_detail_field	Text	P6-DETAIL-FIELD: region=east
-02-detail	3	p6_detail_field2	Text	P6-DETAIL-FIELD: status=ready
-02-detail	4	p6_detail_back	Button	BACK
-03-home-back	0	p6_home_title	Text	P6 COMPLEX HOME
-03-home-back	1	p6_home_locale_label	Text	P6-LOCALE:
-03-home-back	2	p6_home_locale	Text	-
-03-home-back	3	p6_home_async	Text	P6-ASYNC: pending
-03-home-back	4	p6_home_image	Image	-
-03-home-back	5	p6_home_count	Text	P6-COUNT: 0
-03-home-back	6	p6_home_tap	Button	TAP (0)
-03-home-back	7	p6_home_list	List	-
-03-home-back	8	p6_item_0	Button	OPEN alpha
-03-home-back	9	p6_item_1	Button	OPEN bravo
-03-home-back	10	p6_item_2	Button	OPEN charlie
-03-home-back	11	p6_item_3	Button	OPEN delta
-03-home-back	12	p6_item_4	Button	OPEN echo
-03-home-back	13	p6_home_settings	Button	SETTINGS
-04-settings	0	p6_settings_title	Text	P6 SETTINGS
-04-settings	1	p6_settings_toggle_label	Text	P6-SETTINGS-TOGGLE:
-04-settings	2	p6_settings_toggle	Toggle	-
-04-settings	3	p6_settings_state	Text	P6-SETTINGS-STATE: off
-04-settings	4	p6_settings_locale	Text	-
-04-settings	5	p6_settings_rows	List	-
-04-settings	6	p6_settings_row_0	Text	P6-SETTING-ROW-0
-04-settings	7	p6_settings_row_1	Text	P6-SETTING-ROW-1
-04-settings	8	p6_settings_row_2	Text	P6-SETTING-ROW-2
-04-settings	9	p6_settings_row_3	Text	P6-SETTING-ROW-3
-04-settings	10	p6_settings_row_4	Text	P6-SETTING-ROW-4
-04-settings	11	p6_settings_row_5	Text	P6-SETTING-ROW-5
-04-settings	12	p6_settings_row_6	Text	P6-SETTING-ROW-6
-04-settings	13	p6_settings_row_7	Text	P6-SETTING-ROW-7
-04-settings	14	p6_settings_row_8	Text	P6-SETTING-ROW-8
-04-settings	15	p6_settings_row_9	Text	P6-SETTING-ROW-9
-04-settings	16	p6_settings_row_10	Text	P6-SETTING-ROW-10
-04-settings	17	p6_settings_row_11	Text	P6-SETTING-ROW-11
-04-settings	18	p6_settings_row_12	Text	P6-SETTING-ROW-12
-04-settings	19	p6_settings_row_13	Text	P6-SETTING-ROW-13
-04-settings	20	p6_settings_row_14	Text	P6-SETTING-ROW-14
-04-settings	21	p6_settings_row_15	Text	P6-SETTING-ROW-15
-04-settings	22	p6_settings_row_16	Text	P6-SETTING-ROW-16
-04-settings	23	p6_settings_row_17	Text	P6-SETTING-ROW-17
-04-settings	24	p6_settings_row_18	Text	P6-SETTING-ROW-18
-04-settings	25	p6_settings_row_19	Text	P6-SETTING-ROW-19
-04-settings	26	p6_settings_row_20	Text	P6-SETTING-ROW-20
-04-settings	27	p6_settings_row_21	Text	P6-SETTING-ROW-21
-04-settings	28	p6_settings_row_22	Text	P6-SETTING-ROW-22
-04-settings	29	p6_settings_row_23	Text	P6-SETTING-ROW-23
-04-settings	30	p6_settings_tail	Text	P6-SETTINGS-TAIL
-04-settings	31	p6_settings_back	Button	BACK
-05-settings-toggle	0	p6_settings_title	Text	P6 SETTINGS
-05-settings-toggle	1	p6_settings_toggle_label	Text	P6-SETTINGS-TOGGLE:
-05-settings-toggle	2	p6_settings_toggle	Toggle	-
-05-settings-toggle	3	p6_settings_state	Text	P6-SETTINGS-STATE: on
-05-settings-toggle	4	p6_settings_locale	Text	-
-05-settings-toggle	5	p6_settings_rows	List	-
-05-settings-toggle	6	p6_settings_row_0	Text	P6-SETTING-ROW-0
-05-settings-toggle	7	p6_settings_row_1	Text	P6-SETTING-ROW-1
-05-settings-toggle	8	p6_settings_row_2	Text	P6-SETTING-ROW-2
-05-settings-toggle	9	p6_settings_row_3	Text	P6-SETTING-ROW-3
-05-settings-toggle	10	p6_settings_row_4	Text	P6-SETTING-ROW-4
-05-settings-toggle	11	p6_settings_row_5	Text	P6-SETTING-ROW-5
-05-settings-toggle	12	p6_settings_row_6	Text	P6-SETTING-ROW-6
-05-settings-toggle	13	p6_settings_row_7	Text	P6-SETTING-ROW-7
-05-settings-toggle	14	p6_settings_row_8	Text	P6-SETTING-ROW-8
-05-settings-toggle	15	p6_settings_row_9	Text	P6-SETTING-ROW-9
-05-settings-toggle	16	p6_settings_row_10	Text	P6-SETTING-ROW-10
-05-settings-toggle	17	p6_settings_row_11	Text	P6-SETTING-ROW-11
-05-settings-toggle	18	p6_settings_row_12	Text	P6-SETTING-ROW-12
-05-settings-toggle	19	p6_settings_row_13	Text	P6-SETTING-ROW-13
-05-settings-toggle	20	p6_settings_row_14	Text	P6-SETTING-ROW-14
-05-settings-toggle	21	p6_settings_row_15	Text	P6-SETTING-ROW-15
-05-settings-toggle	22	p6_settings_row_16	Text	P6-SETTING-ROW-16
-05-settings-toggle	23	p6_settings_row_17	Text	P6-SETTING-ROW-17
-05-settings-toggle	24	p6_settings_row_18	Text	P6-SETTING-ROW-18
-05-settings-toggle	25	p6_settings_row_19	Text	P6-SETTING-ROW-19
-05-settings-toggle	26	p6_settings_row_20	Text	P6-SETTING-ROW-20
-05-settings-toggle	27	p6_settings_row_21	Text	P6-SETTING-ROW-21
-05-settings-toggle	28	p6_settings_row_22	Text	P6-SETTING-ROW-22
-05-settings-toggle	29	p6_settings_row_23	Text	P6-SETTING-ROW-23
-05-settings-toggle	30	p6_settings_tail	Text	P6-SETTINGS-TAIL
-05-settings-toggle	31	p6_settings_back	Button	BACK
-06-settings-scrolled	0	p6_settings_title	Text	P6 SETTINGS
-06-settings-scrolled	1	p6_settings_toggle_label	Text	P6-SETTINGS-TOGGLE:
-06-settings-scrolled	2	p6_settings_toggle	Toggle	-
-06-settings-scrolled	3	p6_settings_state	Text	P6-SETTINGS-STATE: on
-06-settings-scrolled	4	p6_settings_locale	Text	-
-06-settings-scrolled	5	p6_settings_rows	List	-
-06-settings-scrolled	6	p6_settings_row_0	Text	P6-SETTING-ROW-0
-06-settings-scrolled	7	p6_settings_row_1	Text	P6-SETTING-ROW-1
-06-settings-scrolled	8	p6_settings_row_2	Text	P6-SETTING-ROW-2
-06-settings-scrolled	9	p6_settings_row_3	Text	P6-SETTING-ROW-3
-06-settings-scrolled	10	p6_settings_row_4	Text	P6-SETTING-ROW-4
-06-settings-scrolled	11	p6_settings_row_5	Text	P6-SETTING-ROW-5
-06-settings-scrolled	12	p6_settings_row_6	Text	P6-SETTING-ROW-6
-06-settings-scrolled	13	p6_settings_row_7	Text	P6-SETTING-ROW-7
-06-settings-scrolled	14	p6_settings_row_8	Text	P6-SETTING-ROW-8
-06-settings-scrolled	15	p6_settings_row_9	Text	P6-SETTING-ROW-9
-06-settings-scrolled	16	p6_settings_row_10	Text	P6-SETTING-ROW-10
-06-settings-scrolled	17	p6_settings_row_11	Text	P6-SETTING-ROW-11
-06-settings-scrolled	18	p6_settings_row_12	Text	P6-SETTING-ROW-12
-06-settings-scrolled	19	p6_settings_row_13	Text	P6-SETTING-ROW-13
-06-settings-scrolled	20	p6_settings_row_14	Text	P6-SETTING-ROW-14
-06-settings-scrolled	21	p6_settings_row_15	Text	P6-SETTING-ROW-15
-06-settings-scrolled	22	p6_settings_row_16	Text	P6-SETTING-ROW-16
-06-settings-scrolled	23	p6_settings_row_17	Text	P6-SETTING-ROW-17
-06-settings-scrolled	24	p6_settings_row_18	Text	P6-SETTING-ROW-18
-06-settings-scrolled	25	p6_settings_row_19	Text	P6-SETTING-ROW-19
-06-settings-scrolled	26	p6_settings_row_20	Text	P6-SETTING-ROW-20
-06-settings-scrolled	27	p6_settings_row_21	Text	P6-SETTING-ROW-21
-06-settings-scrolled	28	p6_settings_row_22	Text	P6-SETTING-ROW-22
-06-settings-scrolled	29	p6_settings_row_23	Text	P6-SETTING-ROW-23
-06-settings-scrolled	30	p6_settings_tail	Text	P6-SETTINGS-TAIL
-06-settings-scrolled	31	p6_settings_back	Button	BACK
+02-home-tap	0	p6_home_title	Text	P6 COMPLEX HOME
+02-home-tap	1	p6_home_locale_label	Text	P6-LOCALE:
+02-home-tap	2	p6_home_locale	Text	-
+02-home-tap	3	p6_home_async	Text	P6-ASYNC: pending
+02-home-tap	4	p6_home_image	Image	-
+02-home-tap	5	p6_home_count	Text	P6-COUNT: 1
+02-home-tap	6	p6_home_tap	Button	TAP (1)
+02-home-tap	7	p6_home_list	List	-
+02-home-tap	8	p6_item_0	Button	OPEN alpha
+02-home-tap	9	p6_item_1	Button	OPEN bravo
+02-home-tap	10	p6_item_2	Button	OPEN charlie
+02-home-tap	11	p6_item_3	Button	OPEN delta
+02-home-tap	12	p6_item_4	Button	OPEN echo
+02-home-tap	13	p6_home_settings	Button	SETTINGS
+03-detail	0	p6_detail_title	Text	P6 DETAIL
+03-detail	1	p6_detail_item	Text	P6-DETAIL-ITEM: alpha
+03-detail	2	p6_detail_field	Text	P6-DETAIL-FIELD: region=east
+03-detail	3	p6_detail_field2	Text	P6-DETAIL-FIELD: status=ready
+03-detail	4	p6_detail_back	Button	BACK
+04-home-back	0	p6_home_title	Text	P6 COMPLEX HOME
+04-home-back	1	p6_home_locale_label	Text	P6-LOCALE:
+04-home-back	2	p6_home_locale	Text	-
+04-home-back	3	p6_home_async	Text	P6-ASYNC: pending
+04-home-back	4	p6_home_image	Image	-
+04-home-back	5	p6_home_count	Text	P6-COUNT: 1
+04-home-back	6	p6_home_tap	Button	TAP (1)
+04-home-back	7	p6_home_list	List	-
+04-home-back	8	p6_item_0	Button	OPEN alpha
+04-home-back	9	p6_item_1	Button	OPEN bravo
+04-home-back	10	p6_item_2	Button	OPEN charlie
+04-home-back	11	p6_item_3	Button	OPEN delta
+04-home-back	12	p6_item_4	Button	OPEN echo
+04-home-back	13	p6_home_settings	Button	SETTINGS
+05-settings	0	p6_settings_title	Text	P6 SETTINGS
+05-settings	1	p6_settings_toggle_label	Text	P6-SETTINGS-TOGGLE:
+05-settings	2	p6_settings_toggle	Toggle	-
+05-settings	3	p6_settings_state	Text	P6-SETTINGS-STATE: off
+05-settings	4	p6_settings_locale	Text	-
+05-settings	5	p6_settings_rows	List	-
+05-settings	6	p6_settings_row_0	Text	P6-SETTING-ROW-0
+05-settings	7	p6_settings_row_1	Text	P6-SETTING-ROW-1
+05-settings	8	p6_settings_row_2	Text	P6-SETTING-ROW-2
+05-settings	9	p6_settings_row_3	Text	P6-SETTING-ROW-3
+05-settings	10	p6_settings_row_4	Text	P6-SETTING-ROW-4
+05-settings	11	p6_settings_row_5	Text	P6-SETTING-ROW-5
+05-settings	12	p6_settings_row_6	Text	P6-SETTING-ROW-6
+05-settings	13	p6_settings_row_7	Text	P6-SETTING-ROW-7
+05-settings	14	p6_settings_row_8	Text	P6-SETTING-ROW-8
+05-settings	15	p6_settings_row_9	Text	P6-SETTING-ROW-9
+05-settings	16	p6_settings_row_10	Text	P6-SETTING-ROW-10
+05-settings	17	p6_settings_row_11	Text	P6-SETTING-ROW-11
+05-settings	18	p6_settings_row_12	Text	P6-SETTING-ROW-12
+05-settings	19	p6_settings_row_13	Text	P6-SETTING-ROW-13
+05-settings	20	p6_settings_row_14	Text	P6-SETTING-ROW-14
+05-settings	21	p6_settings_row_15	Text	P6-SETTING-ROW-15
+05-settings	22	p6_settings_row_16	Text	P6-SETTING-ROW-16
+05-settings	23	p6_settings_row_17	Text	P6-SETTING-ROW-17
+05-settings	24	p6_settings_row_18	Text	P6-SETTING-ROW-18
+05-settings	25	p6_settings_row_19	Text	P6-SETTING-ROW-19
+05-settings	26	p6_settings_row_20	Text	P6-SETTING-ROW-20
+05-settings	27	p6_settings_row_21	Text	P6-SETTING-ROW-21
+05-settings	28	p6_settings_row_22	Text	P6-SETTING-ROW-22
+05-settings	29	p6_settings_row_23	Text	P6-SETTING-ROW-23
+05-settings	30	p6_settings_tail	Text	P6-SETTINGS-TAIL
+05-settings	31	p6_settings_back	Button	BACK
+06-settings-toggle	0	p6_settings_title	Text	P6 SETTINGS
+06-settings-toggle	1	p6_settings_toggle_label	Text	P6-SETTINGS-TOGGLE:
+06-settings-toggle	2	p6_settings_toggle	Toggle	-
+06-settings-toggle	3	p6_settings_state	Text	P6-SETTINGS-STATE: on
+06-settings-toggle	4	p6_settings_locale	Text	-
+06-settings-toggle	5	p6_settings_rows	List	-
+06-settings-toggle	6	p6_settings_row_0	Text	P6-SETTING-ROW-0
+06-settings-toggle	7	p6_settings_row_1	Text	P6-SETTING-ROW-1
+06-settings-toggle	8	p6_settings_row_2	Text	P6-SETTING-ROW-2
+06-settings-toggle	9	p6_settings_row_3	Text	P6-SETTING-ROW-3
+06-settings-toggle	10	p6_settings_row_4	Text	P6-SETTING-ROW-4
+06-settings-toggle	11	p6_settings_row_5	Text	P6-SETTING-ROW-5
+06-settings-toggle	12	p6_settings_row_6	Text	P6-SETTING-ROW-6
+06-settings-toggle	13	p6_settings_row_7	Text	P6-SETTING-ROW-7
+06-settings-toggle	14	p6_settings_row_8	Text	P6-SETTING-ROW-8
+06-settings-toggle	15	p6_settings_row_9	Text	P6-SETTING-ROW-9
+06-settings-toggle	16	p6_settings_row_10	Text	P6-SETTING-ROW-10
+06-settings-toggle	17	p6_settings_row_11	Text	P6-SETTING-ROW-11
+06-settings-toggle	18	p6_settings_row_12	Text	P6-SETTING-ROW-12
+06-settings-toggle	19	p6_settings_row_13	Text	P6-SETTING-ROW-13
+06-settings-toggle	20	p6_settings_row_14	Text	P6-SETTING-ROW-14
+06-settings-toggle	21	p6_settings_row_15	Text	P6-SETTING-ROW-15
+06-settings-toggle	22	p6_settings_row_16	Text	P6-SETTING-ROW-16
+06-settings-toggle	23	p6_settings_row_17	Text	P6-SETTING-ROW-17
+06-settings-toggle	24	p6_settings_row_18	Text	P6-SETTING-ROW-18
+06-settings-toggle	25	p6_settings_row_19	Text	P6-SETTING-ROW-19
+06-settings-toggle	26	p6_settings_row_20	Text	P6-SETTING-ROW-20
+06-settings-toggle	27	p6_settings_row_21	Text	P6-SETTING-ROW-21
+06-settings-toggle	28	p6_settings_row_22	Text	P6-SETTING-ROW-22
+06-settings-toggle	29	p6_settings_row_23	Text	P6-SETTING-ROW-23
+06-settings-toggle	30	p6_settings_tail	Text	P6-SETTINGS-TAIL
+06-settings-toggle	31	p6_settings_back	Button	BACK
+07-settings-scrolled	0	p6_settings_title	Text	P6 SETTINGS
+07-settings-scrolled	1	p6_settings_toggle_label	Text	P6-SETTINGS-TOGGLE:
+07-settings-scrolled	2	p6_settings_toggle	Toggle	-
+07-settings-scrolled	3	p6_settings_state	Text	P6-SETTINGS-STATE: on
+07-settings-scrolled	4	p6_settings_locale	Text	-
+07-settings-scrolled	5	p6_settings_rows	List	-
+07-settings-scrolled	6	p6_settings_row_0	Text	P6-SETTING-ROW-0
+07-settings-scrolled	7	p6_settings_row_1	Text	P6-SETTING-ROW-1
+07-settings-scrolled	8	p6_settings_row_2	Text	P6-SETTING-ROW-2
+07-settings-scrolled	9	p6_settings_row_3	Text	P6-SETTING-ROW-3
+07-settings-scrolled	10	p6_settings_row_4	Text	P6-SETTING-ROW-4
+07-settings-scrolled	11	p6_settings_row_5	Text	P6-SETTING-ROW-5
+07-settings-scrolled	12	p6_settings_row_6	Text	P6-SETTING-ROW-6
+07-settings-scrolled	13	p6_settings_row_7	Text	P6-SETTING-ROW-7
+07-settings-scrolled	14	p6_settings_row_8	Text	P6-SETTING-ROW-8
+07-settings-scrolled	15	p6_settings_row_9	Text	P6-SETTING-ROW-9
+07-settings-scrolled	16	p6_settings_row_10	Text	P6-SETTING-ROW-10
+07-settings-scrolled	17	p6_settings_row_11	Text	P6-SETTING-ROW-11
+07-settings-scrolled	18	p6_settings_row_12	Text	P6-SETTING-ROW-12
+07-settings-scrolled	19	p6_settings_row_13	Text	P6-SETTING-ROW-13
+07-settings-scrolled	20	p6_settings_row_14	Text	P6-SETTING-ROW-14
+07-settings-scrolled	21	p6_settings_row_15	Text	P6-SETTING-ROW-15
+07-settings-scrolled	22	p6_settings_row_16	Text	P6-SETTING-ROW-16
+07-settings-scrolled	23	p6_settings_row_17	Text	P6-SETTING-ROW-17
+07-settings-scrolled	24	p6_settings_row_18	Text	P6-SETTING-ROW-18
+07-settings-scrolled	25	p6_settings_row_19	Text	P6-SETTING-ROW-19
+07-settings-scrolled	26	p6_settings_row_20	Text	P6-SETTING-ROW-20
+07-settings-scrolled	27	p6_settings_row_21	Text	P6-SETTING-ROW-21
+07-settings-scrolled	28	p6_settings_row_22	Text	P6-SETTING-ROW-22
+07-settings-scrolled	29	p6_settings_row_23	Text	P6-SETTING-ROW-23
+07-settings-scrolled	30	p6_settings_tail	Text	P6-SETTINGS-TAIL
+07-settings-scrolled	31	p6_settings_back	Button	BACK

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """P8-E interaction-chain gate.
 
-Drives the *product* CLI through the committed complex HAP's six-step chain
-(docs/P7-B-NOTES.md §1.1) on the image 1.1 runtime:
+Drives the *product* CLI through the committed complex HAP's seven-step chain
+(the P7-B six steps from docs/P7-B-NOTES.md §1.1 with P6's 02-home-tap inserted
+after 01-home-initial) on the image 1.1 runtime:
 
     hapsim run com.hapsim.p6complex --hap <committed HAP>
         --entry-ohm '@bundle:&entry/src/main/ets/pages/Index&'
@@ -17,19 +18,23 @@ records are executed by the engine on the same VM/abc when the step reply is
 `nav:push:<ohm>`.
 
 Modes:
-  strict (default)     parse the six snapshots, assert the chain facts, compare
-                       each snapshot's id|type|text projection against the P6
-                       canonical UITrees with the documented mapping and diffs.
-                       Red is HAPSIM-P8-CHAIN-STRICT-RED.
+  strict (default)     parse the seven snapshots, assert the chain facts,
+                       compare each snapshot's id|type|text projection against
+                       the P6 canonical UITrees with the documented 1:1 mapping
+                       and diffs.  Red is HAPSIM-P8-CHAIN-STRICT-RED.
   --baseline FILE      compare the committed ratchet (observed facts).
   --emit-baseline      print the observed facts as key<TAB>value for review.
   --negative KIND      rebuild the driver with NEGATIVE=KIND and expect the
                        typed event red (event-missing | event-import-missing).
   --expect-red TOKEN   run and require that TOKEN's typed line is present and
                        the run failed (mutation drills).
+  --expect-no-echo     with --expect-red: also require zero CHAIN-HILOG and
+                       zero CHAIN-ROUTER lines (the product-form gutted-mock
+                       drill must fail without any fake success output).
 
 Fixed tokens include HAPSIM-P8-CHAIN-OK/FAIL, -STEP-OK, -NODE, -CANON-DIFF,
--CLICK-CHANGE, -SCROLL-OK, -MUTATION-OK and the two EVENT-* reds.
+-CLICK-CHANGE, -SCROLL-OK, -MUTATION-OK/-MUTATION-FAIL and the two EVENT-*
+reds.
 """
 
 from __future__ import annotations
@@ -64,31 +69,34 @@ TOTAL_BUDGET = 120.0
 
 STEPS = [
     "01-home-initial",
-    "02-detail",
-    "03-home-back",
-    "04-settings",
-    "05-settings-toggle",
-    "06-settings-scrolled",
+    "02-home-tap",
+    "03-detail",
+    "04-home-back",
+    "05-settings",
+    "06-settings-toggle",
+    "07-settings-scrolled",
 ]
 APP_OF = {
     "01-home-initial": "Index",
-    "02-detail": "Detail",
-    "03-home-back": "Index",
-    "04-settings": "Settings",
-    "05-settings-toggle": "Settings",
-    "06-settings-scrolled": "Settings",
+    "02-home-tap": "Index",
+    "03-detail": "Detail",
+    "04-home-back": "Index",
+    "05-settings": "Settings",
+    "06-settings-toggle": "Settings",
+    "07-settings-scrolled": "Settings",
 }
-# Chain step -> P6 canonical directory.  02-home-tap is deliberately absent:
-# the P6 short script tapped TAP, the chain does not.
+# Chain step -> P6 canonical directory: 1:1 for all seven P6 dirs.  The chain
+# now taps p6_home_tap before opening Detail (like the P6 short script), so the
+# canonical 02-home-tap and 04-home-return trees both match.
 CANON_OF = {
     "01-home-initial": "01-home-initial",
-    "02-detail": "03-detail",
-    "03-home-back": "04-home-return",
-    "04-settings": "05-settings",
-    "05-settings-toggle": "06-settings-toggle",
-    "06-settings-scrolled": "07-settings-scrolled",
+    "02-home-tap": "02-home-tap",
+    "03-detail": "03-detail",
+    "04-home-back": "04-home-return",
+    "05-settings": "05-settings",
+    "06-settings-toggle": "06-settings-toggle",
+    "07-settings-scrolled": "07-settings-scrolled",
 }
-UNMAPPED_CANON = [("02-home-tap", "p6-short-script-tapped-TAP")]
 
 # Documented structural differences from the P6 canonical UITrees.
 RESOURCE_IDS = {"p6_home_locale", "p6_settings_locale"}
@@ -111,6 +119,7 @@ EVENT_MISSING = "HAPSIM-P8-CHAIN-EVENT-MISSING"
 EVENT_IMPORT_MISSING = "HAPSIM-P8-CHAIN-EVENT-IMPORT-MISSING"
 
 REQUIRED_HILOG = [
+    ("info", "HAPSIM_P6", "HAPSIM_P6_TAP count=1"),
     ("info", "HAPSIM_P6", "HAPSIM_P6_NAV_DETAIL item=alpha"),
     ("info", "HAPSIM_P6", "HAPSIM_P6_DETAIL_APPEAR item=alpha"),
     ("info", "HAPSIM_P6", "HAPSIM_P6_BACK_DETAIL"),
@@ -386,9 +395,6 @@ def canonical_compare(step_label: str, observed: list[tuple[str, str, str]],
             reason = "async-timer-not-modeled"
         elif nid in RESOURCE_IDS and row[2] == "":
             reason = "resource-string-not-resolved"
-        elif step_label == "03-home-back" and nid in (
-                "p6_home_count", "p6_home_tap"):
-            reason = "p6-tapped-tap-first"
         if reason is None:
             print("HAPSIM-P8-CHAIN-CANON-FAIL step=%s canonical=%s id=%s "
                   "reason=text observed=%s canonical=%s"
@@ -405,7 +411,7 @@ def canonical_compare(step_label: str, observed: list[tuple[str, str, str]],
             continue
         if nid in allowed_extra:
             diffs += 1
-            kind = "offscreen-below" if step_label != "06-settings-scrolled" \
+            kind = "offscreen-below" if step_label != "07-settings-scrolled" \
                 else "offscreen-above"
             print('HAPSIM-P8-CHAIN-CANON-DIFF step=%s canonical=%s id=%s '
                   'observed="%s" canonical=- reason=list-full-build-%s'
@@ -479,7 +485,7 @@ def strict_check(chain: dict, rc: int, log: str,
     if chain["chain_ok"] is None:
         red("chain-ok-missing")
     else:
-        # native `steps` counts __hapsimP8Step calls (the six snapshots plus
+        # native `steps` counts __hapsimP8Step calls (the seven snapshots plus
         # the two nav continuations); `nav` counts executed sibling records.
         if chain["chain_ok"][0] < len(STEPS) or chain["chain_ok"][1] != 2:
             red("step-count")
@@ -521,22 +527,41 @@ def strict_check(chain: dict, rc: int, log: str,
     if chain["router"] != REQUIRED_ROUTER:
         red("router-events")
     # Detail shows the real router param, not a placeholder.
-    detail = chain["steps"].get("02-detail")
+    detail = chain["steps"].get("03-detail")
     if detail is not None:
         item = next((t for i, _n, _y, t in detail["nodes"]
                      if _n == "p6_detail_item"), None)
         if item != "P6-DETAIL-ITEM: alpha":
             red("detail-param")
-    # Click-induced change proofs (at least two).
+    # Click-induced change proofs (all three are required).
     home = chain["steps"].get("01-home-initial")
+    home_tap = chain["steps"].get("02-home-tap")
+    if home is not None and home_tap is not None:
+        a = projection(home)
+        b = projection(home_tap)
+        by_a = {row[0]: row[2] for row in a}
+        by_b = {row[0]: row[2] for row in b}
+        differing = sorted(nid for nid in by_a
+                           if nid in by_b and by_a[nid] != by_b[nid])
+        if (len(a) != len(b) or differing != ["p6_home_count",
+                                              "p6_home_tap"] or
+                by_a.get("p6_home_count") != "P6-COUNT: 0" or
+                by_b.get("p6_home_count") != "P6-COUNT: 1" or
+                by_a.get("p6_home_tap") != "TAP (0)" or
+                by_b.get("p6_home_tap") != "TAP (1)"):
+            red("click-nochange-home-tap")
+        else:
+            print("HAPSIM-P8-CHAIN-CLICK-CHANGE proof=home-tap "
+                  "from=01-home-initial to=02-home-tap "
+                  "id=p6_home_count,p6_home_tap")
     if home is not None and detail is not None:
         if projection(home) == projection(detail):
             red("click-nochange-nav")
         else:
             print("HAPSIM-P8-CHAIN-CLICK-CHANGE proof=nav-item "
-                  "from=01-home-initial to=02-detail")
-    before = chain["steps"].get("04-settings")
-    after = chain["steps"].get("05-settings-toggle")
+                  "from=02-home-tap to=03-detail")
+    before = chain["steps"].get("05-settings")
+    after = chain["steps"].get("06-settings-toggle")
     if before is not None and after is not None:
         a = projection(before)
         b = projection(after)
@@ -546,7 +571,7 @@ def strict_check(chain: dict, rc: int, log: str,
             red("click-nochange-toggle")
         else:
             print("HAPSIM-P8-CHAIN-CLICK-CHANGE proof=toggle "
-                  "from=04-settings to=05-settings-toggle "
+                  "from=05-settings to=06-settings-toggle "
                   "id=p6_settings_state")
     # Honest scroll: full build + offset, nothing virtualized or rebuilt.
     if len(chain["scroll"]) != 1:
@@ -558,8 +583,8 @@ def strict_check(chain: dict, rc: int, log: str,
         if scroll["built"] != 25:
             red("scroll-built:%d" % scroll["built"])
         if before is not None and after is not None and \
-                chain["steps"].get("06-settings-scrolled") is not None:
-            last = chain["steps"]["06-settings-scrolled"]
+                chain["steps"].get("07-settings-scrolled") is not None:
+            last = chain["steps"]["07-settings-scrolled"]
             if len(last["nodes"]) != len(after["nodes"]):
                 red("scroll-rebuild")
             if projection(last) != projection(after):
@@ -582,9 +607,6 @@ def strict_check(chain: dict, rc: int, log: str,
             red("canon:%s" % label)
         else:
             canon_ok += 1
-    for canon_step, reason in UNMAPPED_CANON:
-        print("HAPSIM-P8-CHAIN-CANON-UNMAPPED canonical=%s reason=%s"
-              % (canon_step, reason))
 
     if reds:
         raise GateRed("HAPSIM-P8-CHAIN-STRICT-RED reasons=%d first=%s"
@@ -620,6 +642,7 @@ def main(argv: list[str]) -> int:
                         choices=["none", "event-missing",
                                  "event-import-missing"])
     parser.add_argument("--expect-red", default=None)
+    parser.add_argument("--expect-no-echo", action="store_true")
     # Mutation drills rebuild a deliberately altered mock abc; the normal gate
     # never passes this and always builds from the committed sources with the
     # sha256 sidecar check.
@@ -669,6 +692,23 @@ def main(argv: list[str]) -> int:
             if rc == 0:
                 print("HAPSIM-P8-CHAIN-MUTATION-MISSING token=%s rc=0" % token)
                 return 1
+            if args.expect_no_echo:
+                # The product-form "no usable mocks" drill must be a typed red
+                # with no echoed handler work: a CHAIN-HILOG or CHAIN-ROUTER
+                # line would mean the gutted mock still served a call (fake
+                # success), so reject it.
+                hilog_echo = sum(1 for line in log.splitlines()
+                                 if line.startswith("HAPSIM-P8-CHAIN-HILOG"))
+                router_echo = sum(1 for line in log.splitlines()
+                                  if line.startswith("HAPSIM-P8-CHAIN-ROUTER"))
+                if hilog_echo or router_echo:
+                    print("HAPSIM-P8-CHAIN-MUTATION-FAIL token=%s reason=echo "
+                          "hilog=%d router=%d"
+                          % (token, hilog_echo, router_echo))
+                    return 1
+                print("HAPSIM-P8-CHAIN-MUTATION-OK token=%s rc=%d echo=0"
+                      % (token, rc))
+                return 0
             print("HAPSIM-P8-CHAIN-MUTATION-OK token=%s rc=%d" % (token, rc))
             return 0
         expected = read_expected(args.expected)
