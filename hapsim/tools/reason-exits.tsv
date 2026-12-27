@@ -28,10 +28,10 @@ entry-preload-invalid	engine	2	DESIGN 7.13 P8-C: entry preload abc is not panda;
 entry-preload-failed	engine	1	DESIGN 7.13 P8-C: entry preload Execute failed or threw; classifier-only (no test reference)
 entry-record-missing	engine	2	DESIGN 7.13 P8-C: entry ohm URL does not resolve a record; classifier-only (no test reference)
 entry-module-failed	engine	1	DESIGN 7.13 P8-C: record eval failed or success unprovable; classifier-only (no test reference)
-entry-mocks-missing	engine	2	DESIGN 7.13 P8-E: entry mocks abc missing/unreadable (also --entry-chain without --entry-mocks-abc); launcher preflight, CLI/plan validation
+entry-mocks-missing	engine	2	DESIGN 7.13 P8-E: entry mocks abc missing/unreadable; producers are launcher.c preflight (entry_mocks_abc unreadable) and runtime_shim.c run_entry_mocks (read_file failure) only. --entry-chain without --entry-mocks-abc is a CLI usage error (exit 2) and, if it reaches the engine, a config-error; neither emits this token
 entry-mocks-invalid	engine	2	DESIGN 7.13 P8-E: entry mocks abc is not a panda file
 entry-mocks-failed	engine	1	DESIGN 7.13 P8-E: runtime kit registration or mock pre-execution failed (HAPSIM-P8-MOCKS-FAIL)
-entry-chain-failed	engine	1	DESIGN 7.13 P8-E: six-step chain red — HAPSIM-P8-CHAIN-FAIL / -EVENT-MISSING / -EVENT-IMPORT-MISSING
+entry-chain-failed	engine	1	DESIGN 7.13 P8-E: seven-step interaction chain red — HAPSIM-P8-CHAIN-FAIL / -EVENT-MISSING / -EVENT-IMPORT-MISSING
 etsstdlib-unloadable	engine	2	DESIGN 7.13 P5-D: etsstdlib abc is static 1.2, rejected by 1.1
 frame-sink-open-failed	engine	2	DESIGN 7.13 P5-D1: frame file open/write failure
 frame-size-invalid	engine/o5-replay	2	DESIGN 7.13 P5-D1 and P7-A: frame size out of range on both paths

@@ -1016,7 +1016,10 @@ HAPSIM-P8-CHAIN-SCROLL app=p6_settings_rows offset=13 built=25     mode=full-bui
 
 门禁断言 `built=25`、第 06/07 步 raw node 数相同、两步投影相同（offset 不
 进入投影），并且第 07 步按可见窗口（行 13..23 + tail）对 canonical 07 比较。
-**没有**虚拟化、行回收或真实滚动布局；这是已知边界，不是假装。
+**没有**虚拟化、行回收或真实滚动布局；这是已知边界，不是假装。`offset=13`
+只是本 facade 自己记录的滚动偏移，**没有外部 oracle**：P6 canonical UITree
+没有 offset 字段，门禁只断言 `built=25` 以及树/投影不变，因此一个错误但
+自洽的 offset 不会被 canonical 比较抓到。
 
 ### 12.7 门禁、负例与突变
 

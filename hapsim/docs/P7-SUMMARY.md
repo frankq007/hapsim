@@ -9,8 +9,8 @@
 > [docs/README.md](README.md) 索引互达。P7 的验收条款逐条分类与差距见
 > [P7-O5-GAPS.md](P7-O5-GAPS.md)。
 >
-> 计数以 [README.md](../README.md):133 为**单一来源**：workspace `cargo test`
-> **336 = 311 单元 + 25 CLI 黑盒契约**。本文不重复张贴复跑过程，数字都标了
+> 计数以 [README.md](../README.md) 的 `cargo test` 声明为**单一来源**
+> （workspace 总数 = 单元 + 25 CLI 黑盒契约）。本文不重复张贴复跑过程，数字都标了
 > 各自的实跑/门禁出处。
 
 P7 分两段：**P7-A** 建立 `record --via-emulator` 与主机 `replay` 的契约和竖切
@@ -214,7 +214,7 @@ facade 只实现 `ViewPU` + `Column` + `Text` 三个全局；complex 的 app abc
 
 ## 7. 计数与门禁
 
-- **测试计数**：README 单一来源 **336 = 311 单元 + 25 CLI 黑盒**（[README.md](../README.md):133）。`run-all.sh` 里另有 test-count 闸门，会解析 cargo 输出并要求与 README 的这条唯一声明一致（[run-all.sh](../tests/integration/run-all.sh):380-418）。
+- **测试计数**：计数以 [README.md](../README.md) 的 `cargo test` 声明为单一来源（workspace 总数 = 单元 + 25 CLI 黑盒）。`run-all.sh` 里另有 test-count 闸门，会解析 cargo 输出并要求与 README 的这条唯一声明一致（[run-all.sh](../tests/integration/run-all.sh):380-418）。
 - **硬门禁（在 `run-all.sh`）**：`p7a-replay.sh`（O5 回放 + 22 例敌意矩阵，≤5 s）、`p7b-unattended.sh`（skip 的 2/0 与 stdout 文档）、`p7b-stop-identity.sh`（pidfile + argv 身份校验）分别在 P6-H 之后、P7-A 之后、`p1.sh` 之前运行（[run-all.sh](../tests/integration/run-all.sh):466-487）。
 - **人工门**：`python3 tools/docs-token-check.py` 不进 `run-all`（P6-I 约定）；本次运行 **OK**，0 个 reason/exit/事件映射不一致（[docs/README.md](README.md):31-44）。
 - **软验证**：record 的证据脚本 `repro.sh`（两遍录制 + 两遍回放 + `cmp`）、保真度 `repro.sh --fidelity`、对比工具自检 `tools/o5/self-test.sh` 都不进门禁；缺前置时 exit 2 且不打印成功（[P7-A-O5-DESIGN.md](P7-A-O5-DESIGN.md):516-526、[README.md](../README.md):1398-1415）。

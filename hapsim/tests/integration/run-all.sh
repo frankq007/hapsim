@@ -558,6 +558,19 @@ rm -f "$entry_log"
 echo "== P8-C entry-abc-missing classifier (no ets/modules.abc)"
 timeout 120 "$root/tests/integration/p8-facade-entry-abc-missing.sh" | tail -1
 
+# P8-E entry guard cells.  (1) The CLI guard: --entry-chain without
+# --entry-mocks-abc is a usage error (exit 2) and writes no launcher.conf.
+# (2) The launcher guard: a conf written by the product CLI has its
+# entry_mocks_abc line deleted; the product engine must reject the resulting
+# entry_chain-without-mocks conf as config-error (exit 2), not reach the
+# runtime and not print MOCKS-OK.  The tamper cell is red-able: removing the
+# launcher guard and rebuilding the engine makes it fail.  A 120 s wrapper
+# timeout is a nonzero exit, never a pass.
+echo "== P8-E entry chain guard (CLI usage: --entry-chain needs mocks)"
+timeout 120 "$root/tests/integration/p8-facade-entry-chain-guard.sh" | tail -1
+echo "== P8-E entry conf tamper guard (engine: entry_chain needs mocks)"
+timeout 120 "$root/tests/integration/p8-facade-entry-conf-tamper.sh" | tail -1
+
 # P8-D ViewPU semantics hard gate: on the same product CLI/engine path, drive
 # the committed complex Index's real @State/ForEach setters and the committed
 # ViewPU fixture's if/else, @Prop, @Link, ForEach and lifecycle, asserting

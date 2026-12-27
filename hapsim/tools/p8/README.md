@@ -76,6 +76,12 @@ python3 tools/p8/p8_chain.py --mocks-abc <gutted.abc> \
     --expect-red HAPSIM-P8-CHAIN-EVENT-IMPORT-MISSING --expect-no-echo
 ```
 
+Reproduction prerequisite for a snapshot/frozen checkout: `arkts/mocks/build.sh`
+defaults `OUT` to `<repo>/.work/sysroot/system/framework/hapsim-p8-mocks.abc`,
+so pass it an explicit `OUT` under a scratch directory (or copy the sysroot to
+scratch first). Do not symlink the workspace `.work/sysroot` from a snapshot —
+the default `OUT` would write through the link into the real workspace.
+
 Environment overrides: `HAPSIM_IMAGE_SYSROOT`, `HAPSIM_ENGINE`,
 `HAPSIM_CLI`, `ES2ABC`, `ARK_DISASM`, `CARGO`.
 
@@ -267,7 +273,10 @@ Mock semantics are deliberately narrow, and the GAP is the contract:
 `arkts/mocks/build.sh` builds the abc from the committed TypeScript via
 filesInfo + `es2abc --merge-abc`; the result is path-independent, and every
 build (unless `--no-verify`, used only by the pushUrl mutation drill) checks
-it against `arkts/mocks/mockkits.sha256`. The abc is not committed.
+it against `arkts/mocks/mockkits.sha256`. The abc is not committed. In a
+snapshot/frozen checkout, pass an explicit `OUT` under a scratch directory (or
+copy the sysroot to scratch first); do not symlink the workspace
+`.work/sysroot`, because the default `OUT` writes the abc into it.
 
 The chain runs the P7-B six steps plus P6's home tap through the real CLI on
 the image runtime: snapshot, tap `p6_home_tap` (`P6-COUNT`/`TAP` 0→1), tap
