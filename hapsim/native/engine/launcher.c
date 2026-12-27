@@ -963,6 +963,24 @@ static int parse_frame_size(const char *text, int *w, int *h)
     return 0;
 }
 
+/* P8-E: the bundle and module names are spliced into the mock ohm URLs
+ * (@bundle:<bundle>/<module>/ets/mocks/...), so only the characters the
+ * runtime's own record names use are accepted.  An empty/invalid name is a
+ * config error, never a silently mangled URL. */
+static int entry_name_ok(const char *name)
+{
+    if (name == NULL || name[0] == '\0' || strlen(name) > 200)
+        return 0;
+    for (const char *p = name; *p != '\0'; p++) {
+        char c = *p;
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                 (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ok)
+            return 0;
+    }
+    return 1;
+}
+
 #ifndef HAPSIM_NO_RUNTIME
 /* Build the argv handed to com.hapsim.Bootstrap.main(args) (DESIGN Step 6).
  *
@@ -1234,6 +1252,22 @@ static void runtime_result_fields(HapsimRuntimeResult result, const char **reaso
         break;
     case HAPSIM_RUNTIME_ENTRY_MODULE_FAILED:
         *reason = "entry-module-failed";
+        *code = 1;
+        break;
+    case HAPSIM_RUNTIME_ENTRY_MOCKS_MISSING:
+        *reason = "entry-mocks-missing";
+        *code = 2;
+        break;
+    case HAPSIM_RUNTIME_ENTRY_MOCKS_INVALID:
+        *reason = "entry-mocks-invalid";
+        *code = 2;
+        break;
+    case HAPSIM_RUNTIME_ENTRY_MOCKS_FAILED:
+        *reason = "entry-mocks-failed";
+        *code = 1;
+        break;
+    case HAPSIM_RUNTIME_ENTRY_CHAIN_FAILED:
+        *reason = "entry-chain-failed";
         *code = 1;
         break;
     default:
@@ -1667,6 +1701,14 @@ int main(int argc, char **argv)
     if (v[0] != '\0')
         note("engine: entry_preload_abc %s\n", v);
     free(v);
+    v = conf_join(&conf, "entry_mocks_abc", "");
+    if (v[0] != '\0')
+        note("engine: entry_mocks_abc %s\n", v);
+    free(v);
+    v = conf_join(&conf, "entry_chain", "");
+    if (v[0] != '\0')
+        note("engine: entry_chain %s\n", v);
+    free(v);
     v = conf_join(&conf, "instance_root", "");
     note("engine: instance_root %s\n", v);
     free(v);
@@ -1731,6 +1773,13 @@ int main(int argc, char **argv)
      * writes these keys. */
     char *entry_ohm = conf_join(&conf, "entry_ohm", "");
     char *entry_preload_abc = conf_join(&conf, "entry_preload_abc", "");
+    /* P8-E kit mocks / chain.  Absent by default; only the matching CLI flags
+     * write these keys, so the P8-C conf stays byte-identical. */
+    char *entry_mocks_abc = conf_join(&conf, "entry_mocks_abc", "");
+    char *entry_bundle = conf_join(&conf, "entry_bundle", "");
+    char *entry_module = conf_join(&conf, "entry_module", "");
+    char *entry_chain_text = conf_join(&conf, "entry_chain", "");
+    int entry_chain = 0;
     int entry_on = entry_ohm[0] != '\0';
     /* P5-D1 software frame sink.  Absent by default; only --frame-out writes
      * these keys, and only together with --with-arkui. */
@@ -1818,6 +1867,38 @@ int main(int argc, char **argv)
             note("engine: entry_preload_abc is not a panda abc: %s\n",
                  entry_preload_abc);
             status_fail("entry-preload-invalid", 2);
+        }
+#endif
+    }
+    /* P8-E kit mocks / chain.  Every combination is checked here so a
+     * tampered conf cannot reach the runtime with half a registration. */
+    if (entry_chain_text[0] != '\0') {
+        if (strcmp(entry_chain_text, "1") == 0) {
+            entry_chain = 1;
+        } else if (strcmp(entry_chain_text, "0") != 0) {
+            hapsim_die_reason("config-error", "entry_chain must be 0 or 1");
+        }
+    }
+    if (entry_mocks_abc[0] != '\0' && !entry_on)
+        hapsim_die_reason("config-error",
+                          "entry_mocks_abc requires entry_ohm");
+    if (entry_chain && entry_mocks_abc[0] == '\0')
+        hapsim_die_reason("config-error",
+                          "entry_chain requires entry_mocks_abc");
+    if (entry_mocks_abc[0] != '\0') {
+        if (!entry_name_ok(entry_bundle) || !entry_name_ok(entry_module))
+            hapsim_die_reason("config-error",
+                              "entry_mocks_abc requires valid entry_bundle "
+                              "and entry_module");
+        if (access(entry_mocks_abc, R_OK) != 0) {
+            note("engine: entry_mocks_abc not found: %s\n", entry_mocks_abc);
+            status_fail("entry-mocks-missing", 2);
+        }
+#ifndef HAPSIM_NO_RUNTIME
+        if (!has_panda_magic(entry_mocks_abc)) {
+            note("engine: entry_mocks_abc is not a panda abc: %s\n",
+                 entry_mocks_abc);
+            status_fail("entry-mocks-invalid", 2);
         }
 #endif
     }
@@ -1920,6 +2001,14 @@ int main(int argc, char **argv)
         .instance_name = instance,
         .entry_ohm = entry_on ? entry_ohm : NULL,
         .entry_preload_abc = entry_on ? entry_preload_abc : NULL,
+        .entry_mocks_abc = entry_on && entry_mocks_abc[0] != '\0'
+                               ? entry_mocks_abc
+                               : NULL,
+        .entry_bundle = entry_on && entry_mocks_abc[0] != '\0' ? entry_bundle
+                                                               : NULL,
+        .entry_module = entry_on && entry_mocks_abc[0] != '\0' ? entry_module
+                                                               : NULL,
+        .entry_chain = entry_on ? entry_chain : 0,
     };
     HapsimRuntimeResult result = hapsim_runtime_start(&config);
     free(bootstrap_argv);
@@ -1988,6 +2077,10 @@ int main(int argc, char **argv)
     free(wm_on_text);
     free(entry_ohm);
     free(entry_preload_abc);
+    free(entry_mocks_abc);
+    free(entry_bundle);
+    free(entry_module);
+    free(entry_chain_text);
     param_free(&params);
     conf_free(&conf);
     return 0;

@@ -28,6 +28,12 @@ committed `tools/apps/viewpu` fixture through the product CLI.
 | `entry-expected.tsv` | P8-C ratchet: real observed `state=ok` entry result (`record`, `ohm`, `tree_n`, `tree_text`, sha256 of the text field); `state=missing` + `missing`/`stage` when entry is still red |
 | `p8_viewpu.py` | P8-D gate driver: builds the product CLI/engine and two driver preloads from the shared facade, runs the complex Index and the ViewPU fixture, asserts every before/after UITree snapshot, strict/baseline/emit-baseline |
 | `viewpu-expected.tsv` | P8-D ratchet: per-frame `n` and `text_sha256` for complex (4 frames) and fixture (6 frames) plus lifecycle; written from a real run, duplicate keys rejected |
+| `p8_chain.py` | P8-E chain gate driver: reproduces the P6 six-step path (tap → push → back → push → toggle → scroll) on the product CLI with runtime kit-mock registration; strict (expected TSV + P6 canonical, documented diffs only), baseline, negatives, emit modes |
+| `chain-expected.tsv` | P8-E ratchet: every id-bearing snapshot node (`step`, `ord`, `id`, `type`, `text`), 129 rows; duplicate `(step, ord)` keys rejected |
+| `chain-baseline.tsv` | P8-E ratchet: per-step raw/projection counts and shas, hilog/router/scroll facts, `CHAIN-OK steps/nav`; written from a real run |
+| `p8-facade-chain.sh` | P8-E gate wrapper (in run-all): strict + baseline + 2 negative drills + 2 mutation drills, `/tmp` cp restores |
+| `../arkts/p8/driver-chain.js` | P8-E gate-only driver preload (six `__hapsimP8Step` steps + scroll snapshot) |
+| `../arkts/mocks/` | `mockhilog.ts`/`mockrouter.ts` + `build.sh` (merged-abc es2abc build) + `mockkits.sha256` sidecar; the gate rebuilds and verifies the sha on every run |
 
 ## Commands
 
@@ -55,6 +61,15 @@ tests/integration/p8-facade-viewpu.sh
 tests/integration/p8-facade-viewpu.sh --baseline tools/p8/viewpu-expected.tsv
 tests/integration/p8-facade-viewpu-mutation.sh
 tests/integration/p8-facade-viewpu-baseline-negative.sh
+
+# P8-E six-step interaction chain (kit mocks rebuilt + sha-verified each run)
+tests/integration/p8-facade-chain.sh
+tests/integration/p8-facade-chain.sh --baseline tools/p8/chain-baseline.tsv
+python3 tools/p8/p8_chain.py --emit-baseline   # reviewed refresh, not automatic
+python3 tools/p8/p8_chain.py --negative event-missing \
+    --expect-red HAPSIM-P8-CHAIN-EVENT-MISSING
+python3 tools/p8/p8_chain.py --negative event-import-missing \
+    --expect-red HAPSIM-P8-CHAIN-EVENT-IMPORT-MISSING
 ```
 
 Environment overrides: `HAPSIM_IMAGE_SYSROOT`, `HAPSIM_ENGINE`,
@@ -136,9 +151,10 @@ and the five `OPEN *` rows in array order. Typed failures are
 `entry-preload-missing`/`entry-preload-invalid`/`entry-preload-failed`,
 `entry-record-missing` (runtime `Cannot find module ...`), and
 `entry-module-failed` (`ReferenceError` or unprovable success); all are
-`appStarted=false bootstrapOnly=false`. Scope is only this static first frame;
-Detail/Settings, dynamic ForEach, List scroll, `setTimeout`, and
-`aboutToAppear` are not implemented or executed.
+`appStarted=false bootstrapOnly=false`. This gate's scope is the static first
+frame. P8-E (§ below) extends the same record to the Detail/Settings sibling
+pages, click dispatch and List scroll; `setTimeout`/timers remain out of
+scope, so Index's own `aboutToAppear` still does not run.
 
 ```bash
 # Strict: green only when the real record executes and the tree asserts pass
@@ -219,3 +235,52 @@ is bidirectional: under-mark (comment out the single
 be `STRICT-RED` + exit 1, with a `/tmp` `cp` restore and a green re-run after
 each direction. A 120 s wrapper timeout is an explicit red
 (`reason=timeout`), never a pass.
+
+## P8-E kit registration and six-step interaction chain
+
+The committed complex HAP imports `@kit.ArkUI` (compiled to `@ohos:hilog` and
+`@ohos:router`). The product does **not** intercept `open`/`fopen`/`access`/
+`stat` and does **not** map any `/data` path: the engine calls the runtime's
+own `JSNApi::SetBundleName(bundle)` + `SetMockModuleList({@ohos:hilog →
+@bundle:<bundle>/<module>/ets/mocks/mockhilog, @ohos:router → …
+mockrouter})`, then pre-executes the two mock records from one merged abc on
+the same VM with `ExecuteModuleBuffer`. The bundle root is the runtime's
+module-registry key, not a filesystem location. The investigation and rejected
+alternatives are in DESIGN.md §20.1 and docs/P8-FACADE-GAP.md §12.1.
+
+Mock semantics are deliberately narrow, and the GAP is the contract:
+
+* `router`: only `pushUrl` / `back` / `getParams`. `back` on an empty stack is
+  a documented no-op that still reports the nav event; every other API is
+  absent, so calling it is the runtime's own `TypeError` (typed red), never a
+  silent `{}`.
+* `hilog`: an observable sink only — one `HAPSIM-P8-CHAIN-HILOG <level> <tag>
+  <message>` line per call. No file, socket or real logging service.
+* Both re-check a registration marker on every call; a kit import that was not
+  resolved at call time throws, which the facade classifies as
+  `HAPSIM-P8-CHAIN-EVENT-IMPORT-MISSING`.
+
+`arkts/mocks/build.sh` builds the abc from the committed TypeScript via
+filesInfo + `es2abc --merge-abc`; the result is path-independent, and every
+build (unless `--no-verify`, used only by the pushUrl mutation drill) checks
+it against `arkts/mocks/mockkits.sha256`. The abc is not committed.
+
+The chain runs the six P7-B steps through the real CLI on the image runtime:
+snapshot, tap `p6_item_0` → push/execute `pages/Detail` → back → tap
+`pages/Settings` → toggle → `scrollList` offset 13. `p8_chain.py` asserts the
+six expected snapshots (`chain-expected.tsv`), maps them onto the P6 canonical
+UITrees with only the documented diffs (unresolved `$r` strings, unmodelled
+`setTimeout`, the P6 short script's extra TAP tap, full-build list rows outside
+the viewport), plus the real handler hilog lines, the three router events, two
+click-induced changes, and `SCROLL … built=25 mode=full-build-offset
+virtualization=none`. List scrolling is honest: every row stays in the tree and
+only `scrollOffset` changes.
+
+Negative drills: tapping a node with no handler is `EVENT-MISSING`; deleting
+the kit registration marker so the mock throws is `EVENT-IMPORT-MISSING`. The
+mutation drills break `onClick` dispatch and `pushUrl`; both must be red with
+`FAIL reason=nav-missing`, then restored from `/tmp` via `cp` and re-run green
+(the mock drill also rebuilds and sha-verifies the canonical abc). Exit codes:
+0 green; 1 strict/baseline/negative/mutation red; 2 prerequisite missing
+(sysroot, HAP, cargo, es2abc, baseline). The 120 s wrapper timeout is an
+explicit red.

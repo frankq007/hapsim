@@ -66,6 +66,25 @@ typedef struct {
      * the default path never reads them. */
     const char *entry_ohm;
     const char *entry_preload_abc;
+    /* P8-E kit mocks, default NULL/false.  When entry_mocks_abc is set (only
+     * `hapsim run --entry-mocks-abc ...` writes it) the shim registers
+     * SetBundleName(entry_bundle) + SetMockModuleList(@ohos:hilog/@ohos:router
+     * -> @bundle:<bundle>/<module>/ets/mocks/mockhilog|mockrouter), then
+     * executes the two mock
+     * records from this abc on the same VM before the preload/entry record.
+     * entry_bundle/entry_module come from the plan (bundle argument and
+     * module.json's module name) and are required together with the abc.
+     * No symbol interposition and no file mapping is involved. */
+    const char *entry_mocks_abc;
+    const char *entry_bundle;
+    const char *entry_module;
+    /* P8-E interaction chain, default 0.  When set, after the entry record
+     * the shim repeatedly calls globalThis.__hapsimP8Step (defined by the
+     * gate-only chain preload) and executes sibling records on the same VM
+     * for `nav:push:<ohm>` replies.  Only chain mode prints the CHAIN events.
+     * Requires entry_mocks_abc: the chain's taps run real handlers whose kit
+     * imports must resolve. */
+    int entry_chain;
 } HapsimRuntimeConfig;
 
 typedef enum {
@@ -137,7 +156,20 @@ typedef enum {
     HAPSIM_RUNTIME_ENTRY_PRELOAD_INVALID,
     HAPSIM_RUNTIME_ENTRY_PRELOAD_FAILED,
     HAPSIM_RUNTIME_ENTRY_RECORD_MISSING,
-    HAPSIM_RUNTIME_ENTRY_MODULE_FAILED
+    HAPSIM_RUNTIME_ENTRY_MODULE_FAILED,
+    /* P8-E kit mocks.  MOCKS_MISSING/INVALID mean the mocks abc itself is
+     * unusable; MOCKS_FAILED means registration or pre-execution of the two
+     * mock records failed (missing JSNApi symbol, helper absent, wrong
+     * bundle/module, or a thrown mock record).  All happen before the entry
+     * record, so bootstrapOnly stays false. */
+    HAPSIM_RUNTIME_ENTRY_MOCKS_MISSING,
+    HAPSIM_RUNTIME_ENTRY_MOCKS_INVALID,
+    HAPSIM_RUNTIME_ENTRY_MOCKS_FAILED,
+    /* P8-E chain.  The entry record ran, but the driver's step protocol
+     * failed: missing step function, invalid reply, sibling record execution
+     * failure, typed event/nav red, or a cap.  bootstrapOnly stays false:
+     * entry mode is not a bootstrap. */
+    HAPSIM_RUNTIME_ENTRY_CHAIN_FAILED
 } HapsimRuntimeResult;
 
 /* Returns a HapsimRuntimeResult.  Diagnostics go to stderr; stdout is the

@@ -500,7 +500,7 @@ def main() -> int:
         host = p8e.host_pack(prereq["sysroot"], scratch)
         print("HAPSIM-P8-VIEWPU-START complex=%s fixture=%s"
               % (COMPLEX_RECORD, FIXTURE_RECORD))
-        cli, engine, _ = p8e.build_artifacts(prereq, scratch)
+        cli, engine, _preload, _mocks = p8e.build_artifacts(prereq, scratch)
 
         # ON == options.updates true; OFF == the same shell/operations with
         # the literal false, i.e. the production-shaped default option.

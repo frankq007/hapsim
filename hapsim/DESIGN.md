@@ -2502,6 +2502,10 @@ P1–P3 已实现）：
 | `entry-preload-failed` | 1 | **P8-C**：预载脚本 `JSNApi::Execute` 返回失败或有未捕获异常（例如 facade 的 REQUIRED 自检抛错）。绝不继续执行记录 abc |
 | `entry-record-missing` | 2 | **P8-C**：`@bundle:` ohm URL 在记录 abc 中解析不到（运行时 `Cannot find module ... which is application Entry Point`） |
 | `entry-module-failed` | 1 | **P8-C**：记录 abc 求值失败（页面的 `ReferenceError` 等）或 `HasPendingException` 缺失而无法证明成功。`appStarted=false bootstrapOnly=false` |
+| `entry-mocks-missing` | 2 | **P8-E**：`entry_mocks_abc` 缺失/不可读（launcher 预检或 shim 读取失败）；不执行 entry 记录 |
+| `entry-mocks-invalid` | 2 | **P8-E**：`entry_mocks_abc` 不是 panda abc（5 字节 magic 预检） |
+| `entry-mocks-failed` | 1 | **P8-E**：kit 注册或 mock 记录预执行失败（缺 JSNApi/helper 符号、bundle/module 非法、记录求值抛错）；entry 记录不执行 |
+| `entry-chain-failed` | 1 | **P8-E**：entry 记录已执行，但 `__hapsimP8Step` 协议失败（缺步骤函数、非法回复、sibling 记录执行失败、类型化 event/nav 红、步数/导航上限）。`bootstrapOnly=false` |
 
 **P8-C entry 模式**（`hapsim run --entry-ohm OHM --entry-preload-abc ABC --hap HAP`，
 默认关闭）。这是 P8-B 真实 HAP 入口的产品化：不执行 bootstrap.js，而是
@@ -2523,6 +2527,12 @@ entry_ohm)`。**不要求也不调用 main 导出**：成功即“模块执行�
 | `HAPSIM-ARKUI-FAIL reason=<page-missing/page-invalid/page-entry-missing/page-unverified/page-failed/facade-init/unbalanced-pop/pop-mismatch/open-tree/empty-tree/sink-call> [detail=<d>] [path=…] [module=…] [entry=…] appStarted=false` | `native/engine/launcher.c`（入口预检）与 `native/runtime-shim`（页面执行）；`arkts/bootstrap/bootstrap.js`（bootstrap 内 facade/tree/sink） | `--with-arkui` 页面 abc 缺失/非法、entry 不在构建期 manifest、页面执行失败、facade 初始化或 sink 调用失败 | `page-*`（入口/页面执行）exit 2、fd 3 `reason=arkui-page-*`；`facade-init`/tree/`sink-call`（bootstrap 内）归 `bootstrap-failed` exit 1。均 `appStarted=false`，不发 `HAPSIM-ARKUI-PAGE-OK` |
 | `HAPSIM-ENTRY-OK instance=… ohm=… abc=…` | `native/engine/launcher.c` | **P8-C** entry 模式记录 abc 执行成功且无 pending | exit 0，fd 3 `reason=ok appStarted=false bootstrapOnly=false`；不发 `HAPSIM-BOOTSTRAP-OK`（bootstrap 未运行）。`ohm` 字段按事件消毒规则显示（`&` 显示为 `_`），权威值在 conf |
 | `HAPSIM-ENTRY-EXCEPTION name=<n> message="<m>"` | `native/runtime-shim`（engine，stderr） | **P8-C** entry 模式记录 abc 有未捕获异常；`message` 已消毒（控制字符替换、`"`→`'`） | 仅诊断；类型化裁决由返回码决定（`entry-record-missing` / `entry-module-failed`），gate 从 `message` 的 `X is not defined` 识别缺失全局 |
+| `HAPSIM-P8-MOCKS-OK bundle=… module=… hilog=… router=… preexec=2 appStarted=false` | `native/runtime-shim`（engine，stdout） | **P8-E**：`SetBundleName` + `SetMockModuleList` 成功，两个 mock 记录已在同一 VM 预执行 | 继续 preload/entry；无文件映射、无符号拦截 |
+| `HAPSIM-P8-MOCKS-FAIL reason=<symbols/register/preexec> [record=…] appStarted=false` | `native/runtime-shim`（engine，stdout） | **P8-E**：注册或预执行失败 | exit 2（missing/invalid）或 1（failed），不发 `HAPSIM-ENTRY-OK` |
+| `HAPSIM-P8-CHAIN-OK steps=<calls> nav=<executed> appStarted=false` | `native/runtime-shim`（engine，stdout） | **P8-E**：`__hapsimP8Step` 返回 `done`，全部 sibling 记录执行成功 | 随后 launcher 发 `HAPSIM-ENTRY-OK`，exit 0 |
+| `HAPSIM-P8-CHAIN-FAIL reason=<token> [step=<n>] [ohm=…] appStarted=false` | `native/runtime-shim`（engine，stdout） | **P8-E**：链协议失败（`step-missing`/`step-threw`/`step-reply`/`step-reply-invalid`/`nav-ohm`/`nav-limit`/`nav-record-failed`/`nav-missing`/`scroll-target-missing`/`event-failed`） | exit 1、fd 3 `reason=entry-chain-failed` |
+| `HAPSIM-P8-CHAIN-EVENT-MISSING step=<n> appStarted=false` | `native/runtime-shim`（engine，stdout） | **P8-E**：注入的 tap 目标 elmtId 没有编译 handler | 类型化红，exit 1 |
+| `HAPSIM-P8-CHAIN-EVENT-IMPORT-MISSING step=<n> appStarted=false` | `native/runtime-shim`（engine，stdout） | **P8-E**：handler 调用时 kit mock 未注册（模块求值标记缺失） | 类型化红，exit 1 |
 
 **P5-D1 软件帧 sink 契约**（`--frame-out`，默认关闭；完整说明见
 §18.1 第 24 项）：绘制数据由页面 `arkuiRender()` 在 flush 结果里以
@@ -4570,3 +4580,133 @@ hdc/emulator/uitest 等，设备采集失败归 1）。**record/replay 不使用
 124**：record 的 `--timeout` 是逐条设备命令的超时，按现有分类归 1/2。
 **exit 3 不复用**：3 在 §7.13 专指 ArkTS 运行时初始化失败（panda::JSNApi），
 record/replay 一律不以 3 退出。
+
+## 20. P8-E：kit mock 注册、bundle/模块根与六步交互链
+
+本节是 P8-E 的产品实现契约。它替换 P8-E 尖刺里 `-rdynamic` + 重定向
+`open/fopen/access/stat` 的探针手法：**产品路径不允许任何符号拦截，也不
+映射宿主机文件系统**。
+
+### 20.1 先做的调查：运行时自己有没有可配置的 bundle 根？
+
+结论：**有，而且不需要文件系统映射。** 运行时对 entry 记录的 kit 解析有
+一个纯 JSNApi 的注册面，产品只用它就够了：
+
+1. `JSNApi::SetBundleName(vm, bundle)`（`std::string`）——把当前 VM 的
+   bundle 名设为 `entry_bundle`。
+2. `JSNApi::SetMockModuleList(vm, map)`（`std::map<std::string,std::string>`）
+   ——把模块请求 `@ohos:hilog` / `@ohos:router` 分别映射到
+   `@bundle:<bundle>/<module>/ets/mocks/mockhilog|mockrouter`。
+3. 用 `JSNApi::ExecuteModuleBuffer` 在**同一个 VM** 上先把这两个 mock
+   记录执行一遍。此后 app 的 `@ohos:*` import 在模块缓存里直接命中，
+   运行时不会去查 `/data`、不会走 `ValidateAbcPath`、不会打开任何文件。
+
+映射规则（唯一、可预测）：
+
+| app 的模块请求 | 注册的值 | 记录实际所在 |
+|---|---|---|
+| `@ohos:hilog` | `@bundle:<bundle>/<module>/ets/mocks/mockhilog` | `entry_mocks_abc` 内的同名记录（编译后是点分名） |
+| `@ohos:router` | `@bundle:<bundle>/<module>/ets/mocks/mockrouter` | 同上 |
+
+`<bundle>` = plan 的 bundle（`hapsim run` 的第一个参数），`<module>` =
+`module.json` 的 module 名（P6 complex 为 `entry`）。两者只允许
+`[A-Za-z0-9._-]`，由 launcher 校验后写进 ohm URL；mock 记录按这两个值在
+构建期命名（`arkts/mocks/build.sh`），因此“bundle 根”是**注册表里的
+ohm 键**，不是磁盘路径。运行时从不把该键当路径打开——strace 验证没有
+`/data` open，且在 `/data` 不存在的宿主上成功。
+
+被否掉的其它面（都写进了实现注释，防止以后误用）：
+
+- `SetAssetPath`：要求 `/data/storage/el1/bundle/` 前缀和 `.abc` 后缀，
+  无效值会让运行时 abort；它解决的是文件加载，不是 mock 解析。
+- `SetHostResolveBufferTracker`：本镜像的这条 entry 路径从不调用它
+  （探针安装后零回调）。
+- `JSPandaFileManager::OpenJSPandaFileFromBuffer` + `AddJSPandaFile`：
+  缓存能命中，但 2 参数 `NewJSPandaFile` 跳过
+  `PandaFileTranslator::TranslateClasses`，实际执行在
+  `GetSpanFromId` 处 abort。
+- 符号拦截：尖刺可行，**产品禁止**；`/tmp` 探针留档，不进仓。
+
+ABI 说明：`SetMockModuleList` 需要真正的 `std::map`，所以
+`native/runtime-shim/kit_mocks.cpp` 是引擎里唯一的 C++ TU。镜像 libc++ 的
+ABI namespace 是 `std::__h`，SDK 头默认 `std::__n1`；`build-ohos.sh` 复制
+一份 SDK libc++ 头、只把 `__config_site` 的 `_LIBCPP_ABI_NAMESPACE` 改成
+`__h`，用 OHOS clang++ 编译该 TU，再以 `-l:libc++.so`（镜像 sysroot）链接
+引擎。C 侧通过弱符号 `hapsim_kit_register` 调用它；host selftest 不链接
+该 TU，mocks 路径在缺符号时以类型化红失败。
+
+### 20.2 配置键与结果码
+
+只有 `hapsim run --entry-mocks-abc ABC --entry-chain` 会写这些键；P8-C 的
+conf 字节不变：
+
+```
+entry_mocks_abc = <abs path>
+entry_bundle    = <plan bundle>
+entry_module    = <plan module>
+entry_chain     = 1
+```
+
+约束：`entry_mocks_abc` 需要 `entry_ohm`；`entry_chain` 需要
+`entry_mocks_abc`；`entry_chain` 只接受 `0/1`。结果码新增
+`entry-mocks-missing`(2)/`entry-mocks-invalid`(2)/`entry-mocks-failed`(1)/
+`entry-chain-failed`(1)。
+
+### 20.3 mock 语义边界（逐 API 声明）
+
+`@ohos:router` **只实现** `pushUrl` / `back` / `getParams`：
+
+- `pushUrl({url, params})`：入栈并记录 `nav`，返回已 resolve 的
+  `Promise<void>`；页面记录由引擎在同一个 VM/abc 上执行，参数经
+  `getParams()` 交给 Detail 的 `aboutToAppear`。
+- `back()`：栈非空则弹栈；空栈是**显式 no-op**（不抛错、不改变状态），
+  仍记录 `nav=back`。
+- `getParams()`：栈顶 params，空栈返回 `{}`。
+- `replaceUrl`、`clear`、`push`、`pop`、`getLength`、`getState` 等**故意
+  不存在**：调用得到运行时自己的 `TypeError`（类型化红），绝不静默假装
+  成功。这与原 P8-E C 条目中“replaceUrl”不同，原因是最新 owner 约束把
+  router 面收窄为三个 API；该偏差记录在此。
+
+`@ohos:hilog` **只是可观测 sink**，不是日志系统：每个调用打印一行
+`HAPSIM-P8-CHAIN-HILOG <level> <tag> <message>`，支持
+`%{public}s/d/i/f/j` 与裸 `%s/%d`；不碰文件、socket、hilog 服务。
+`isLoggable/setMinLogLevel/...` 是显式 no-op。
+
+两个 mock 在**每次调用**都复查模块求值时设置的注册标记；标记缺失就抛
+“hapsim kit shim not registered”，由 facade 归类为
+`HAPSIM-P8-CHAIN-EVENT-IMPORT-MISSING`。
+
+### 20.4 可复现构建
+
+`arkts/mocks/{mockhilog,mockrouter}.ts` + `arkts/mocks/build.sh` 是唯一
+来源。build.sh 用 filesInfo（`path;record;esm;sourcePath;package`）和
+`es2abc --merge-abc @filesInfo` 生成一个含两个记录的 abc；输出与仓库
+checkout 路径无关（记录的是相对 sourcePath）。`arkts/mocks/mockkits.sha256`
+是规范构建（默认 bundle/module）的 sha256，**每次构建都重算并比对**，
+不一致即 `mock-abc-drift` 红。abc 是构建产物，不入库；`--no-verify` 只供
+突变演练（演练后必须用规范构建重新验证 sha）。
+
+### 20.5 六步链
+
+驱动 `arkts/p8/driver-chain.js` 仍是 facade 的薄壳（与生产 preload 同一份
+`arkts/facade/facade.js`）：定义 `globalThis.__hapsimP8Step`，原生循环调用
+它。驱动返回 `ok` / `nav:push:<ohm>` / `error:<token>` / `done`；原生只
+为 `nav:push` 执行 sibling record（同一个 abc 缓冲、同一个 VM），并校验
+ohm 前缀、长度（≤512）和 sibling 数（≤8）。步骤、P6 canonical 映射与
+文档化差异见 `docs/P8-FACADE-GAP.md` §12。
+
+List 滚动是**诚实的“全量构建 + offset”**：所有 25 个 ListItem 始终在树
+里，只有 List 节点的 `scrollOffset` 改变；不是虚拟化，SCROLL 行显式写
+`mode=full-build-offset virtualization=none`。
+
+### 20.6 事件与门禁令牌
+
+- `HAPSIM-P8-MOCKS-OK bundle=… module=… hilog=… router=… preexec=2`；
+  失败 `HAPSIM-P8-MOCKS-FAIL reason=<symbols|register|preexec>`。
+- `HAPSIM-P8-CHAIN-OK steps=<calls> nav=<executed>`；失败
+  `HAPSIM-P8-CHAIN-FAIL reason=<step-missing|step-threw|step-reply|
+  step-reply-invalid|nav-ohm|nav-limit|nav-record-failed|nav-missing|…>`。
+- `HAPSIM-P8-CHAIN-EVENT-MISSING`（tap 到无 handler 的 elmtId）与
+  `HAPSIM-P8-CHAIN-EVENT-IMPORT-MISSING`（handler 调用时 kit 未注册）。
+- 门禁：`tests/integration/p8-facade-chain.sh` → `tools/p8/p8_chain.py`，
+  strict + 基线 + 两个负例 + 两个突变，全部接进 `run-all.sh`。

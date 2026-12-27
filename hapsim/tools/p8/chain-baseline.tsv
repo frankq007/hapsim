@@ -1,0 +1,48 @@
+# P8-E chain ratchet baseline (real observation, 2026-12-27).
+#
+# Produced by tests/integration/p8-facade-chain.sh through the product CLI
+# (hapsim run --entry-ohm ... --entry-preload-abc ... --entry-mocks-abc ...
+# --entry-chain) against the committed complex HAP (sha256 verified by the
+# gate) on the image 1.1 runtime.  The kit mocks are the committed
+# arkts/mocks sources built by arkts/mocks/build.sh, whose sha256 sidecar the
+# gate verifies; the driver is arkts/p8/driver-chain.js.
+#
+# Every line is key<TAB>value; '#' lines and blanks are ignored.  A duplicate
+# key is rejected.  `chain_ok` is the native call count (snapshots + nav
+# continuations + the final done call) and the executed sibling-record count.
+# projection_sha256 hashes the id|type|text lines of that step's id-bearing
+# projection.  Do not hand-edit values: rerun
+#   python3 tools/p8/p8_chain.py --emit-baseline
+# and review the diff.
+state	ok
+steps	6
+chain_ok	steps=9 nav=2
+step.01-home-initial.app	Index
+step.01-home-initial.n	14
+step.01-home-initial.raw_n	22
+step.01-home-initial.projection_sha256	3e5955b03bfc85d15efad985b026abab24a5ddf6e44082892ae018734f4a3cbe
+step.02-detail.app	Detail
+step.02-detail.n	5
+step.02-detail.raw_n	6
+step.02-detail.projection_sha256	f48dcbdbfa6853ab612b5d45ce92ffcb8a1efa385663e7423d4cd406182813a1
+step.03-home-back.app	Index
+step.03-home-back.n	14
+step.03-home-back.raw_n	22
+step.03-home-back.projection_sha256	3e5955b03bfc85d15efad985b026abab24a5ddf6e44082892ae018734f4a3cbe
+step.04-settings.app	Settings
+step.04-settings.n	32
+step.04-settings.raw_n	60
+step.04-settings.projection_sha256	9fd77950ac75af9a1fbc6cbd0e553d862e79d48fc92784b9d16224a85a36939d
+step.05-settings-toggle.app	Settings
+step.05-settings-toggle.n	32
+step.05-settings-toggle.raw_n	60
+step.05-settings-toggle.projection_sha256	453f7821c099ee22d4117ca942598f2789c384b419c6bf000dc178412f9301f9
+step.06-settings-scrolled.app	Settings
+step.06-settings-scrolled.n	32
+step.06-settings-scrolled.raw_n	60
+step.06-settings-scrolled.projection_sha256	453f7821c099ee22d4117ca942598f2789c384b419c6bf000dc178412f9301f9
+hilog.count	6
+router.pushUrl	2
+router.back	1
+scroll.built	25
+scroll.offset	13

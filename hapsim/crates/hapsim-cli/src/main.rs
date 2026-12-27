@@ -274,6 +274,15 @@ RUN OPTIONS
                         same VM before the entry record (requires --entry-ohm;
                         build it with arkts/p8/build.sh).  A missing/invalid or
                         throwing preload fails the run, never continues
+  --entry-mocks-abc F   P8-E kit mocks: abc with the @ohos:hilog/@ohos:router
+                        mock records (build it with arkts/mocks/build.sh).
+                        The engine registers SetBundleName + SetMockModuleList
+                        for the bundle/module and pre-executes the records on
+                        the same VM.  Requires --entry-ohm; no HAP change
+  --entry-chain         P8-E interaction chain: after the entry record call
+                        the preload's globalThis.__hapsimP8Step until done and
+                        execute sibling records for nav:push replies on the
+                        same VM.  Requires --entry-mocks-abc
   --via-emulator        install/launch the HAP on a running HarmonyOS
                         emulator over hdc and collect screenshot, UITree and
                         hilog.  Default off; no engine is launched.  Cannot be
@@ -1169,6 +1178,10 @@ struct ParsedRun {
     /// executed on the same VM first.  `None` keeps the bootstrap path.
     entry_ohm: Option<String>,
     entry_preload_abc: Option<PathBuf>,
+    /// P8-E kit mocks abc and interaction-chain switch.  Both off by default;
+    /// `entry_chain` requires `entry_mocks_abc`.
+    entry_mocks_abc: Option<PathBuf>,
+    entry_chain: bool,
     // --via-emulator (default off): a separate execution path over hdc.
     via_emulator: bool,
     emulator_dir: Option<PathBuf>,
@@ -1327,6 +1340,8 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
         with_wm: false,
         entry_ohm: None,
         entry_preload_abc: None,
+        entry_mocks_abc: None,
+        entry_chain: false,
         via_emulator: false,
         emulator_dir: None,
         device_id: None,
@@ -1417,6 +1432,15 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
                     inline,
                 )?))
             }
+            "--entry-mocks-abc" => {
+                parsed.entry_mocks_abc = Some(PathBuf::from(take_value(
+                    head,
+                    &mut i,
+                    "--entry-mocks-abc",
+                    inline,
+                )?))
+            }
+            "--entry-chain" => parsed.entry_chain = true,
             "--via-emulator" => parsed.via_emulator = true,
             "--emulator-dir" => {
                 parsed.emulator_dir = Some(PathBuf::from(take_value(
@@ -1512,6 +1536,21 @@ fn parse_run(args: &[String]) -> Result<ParsedRun> {
             ))
         }
     }
+    if parsed.entry_mocks_abc.is_some() && parsed.entry_ohm.is_none() {
+        return Err(Error::usage(
+            "run: --entry-mocks-abc requires --entry-ohm (the record the mocks serve)",
+        ));
+    }
+    if parsed.entry_chain && parsed.entry_ohm.is_none() {
+        return Err(Error::usage(
+            "run: --entry-chain requires --entry-ohm (the chain starts at the entry record)",
+        ));
+    }
+    if parsed.entry_chain && parsed.entry_mocks_abc.is_none() {
+        return Err(Error::usage(
+            "run: --entry-chain requires --entry-mocks-abc (handler kit imports must resolve)",
+        ));
+    }
     validate_emulator_flags(&parsed)?;
     parsed.want = hapsim_plan::parse_want(&want_tokens)?;
     Ok(parsed)
@@ -1554,6 +1593,10 @@ fn validate_emulator_flags(parsed: &ParsedRun) -> Result<()> {
         (
             "--entry-ohm",
             parsed.entry_ohm.is_some() || parsed.entry_preload_abc.is_some(),
+        ),
+        (
+            "--entry-mocks-abc",
+            parsed.entry_mocks_abc.is_some() || parsed.entry_chain,
         ),
         ("--frame-out", parsed.frame_out.is_some()),
         ("--frame-size", parsed.frame_size.is_some()),
@@ -1718,6 +1761,8 @@ fn run_cmd(args: &[String]) -> Result<u8> {
             (Some(ohm), Some(preload_abc)) => Some(hapsim_plan::EntryInput {
                 ohm,
                 preload_abc,
+                mocks_abc: parsed.entry_mocks_abc,
+                chain: parsed.entry_chain,
             }),
             _ => None,
         },

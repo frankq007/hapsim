@@ -255,6 +255,14 @@ pub struct EntryInput {
     pub ohm: String,
     /// Facade script abc executed with JSNApi::Execute before the record.
     pub preload_abc: PathBuf,
+    /// P8-E kit mocks abc.  `Some` writes `entry_mocks_abc` plus
+    /// `entry_bundle`/`entry_module`; the engine registers the runtime's own
+    /// SetBundleName + SetMockModuleList and pre-executes the mock records.
+    /// `None` keeps the P8-C conf byte-identical.
+    pub mocks_abc: Option<PathBuf>,
+    /// P8-E interaction chain.  `true` writes `entry_chain=1`; the engine
+    /// calls the preload's __hapsimP8Step until done.  Requires mocks_abc.
+    pub chain: bool,
 }
 
 /// Resolved entry request.  `abc` is where `hapsim-run` extracts the HAP's
@@ -264,6 +272,8 @@ pub struct EntryRequest {
     pub ohm: String,
     pub preload_abc: PathBuf,
     pub abc: PathBuf,
+    pub mocks_abc: Option<PathBuf>,
+    pub chain: bool,
 }
 
 /// Raw, validated-by-`plan` run options.
@@ -481,10 +491,34 @@ impl Options {
                         "--entry-preload-abc: path contains a reserved sequence or surrounding whitespace",
                     ));
                 }
+                if input.chain && input.mocks_abc.is_none() {
+                    return Err(Error::usage(
+                        "--entry-chain requires --entry-mocks-abc (the taps run real handlers whose @ohos:hilog/router imports must resolve)",
+                    ));
+                }
+                let mocks_abc = match &input.mocks_abc {
+                    Some(path) => {
+                        let abs = absolutize(path.clone());
+                        let text = abs.to_string_lossy();
+                        if text.contains("${")
+                            || text.contains('\n')
+                            || text.contains('\r')
+                            || text.trim() != text.as_ref()
+                        {
+                            return Err(Error::usage(
+                                "--entry-mocks-abc: path contains a reserved sequence or surrounding whitespace",
+                            ));
+                        }
+                        Some(abs)
+                    }
+                    None => None,
+                };
                 Some(EntryRequest {
                     ohm: input.ohm.clone(),
                     preload_abc,
                     abc: instance_dir.join("entry").join("modules.abc"),
+                    mocks_abc,
+                    chain: input.chain,
                 })
             }
             None => None,
@@ -879,6 +913,8 @@ mod tests {
         o.entry = Some(EntryInput {
             ohm: ohm.into(),
             preload_abc: root.join("preload.abc"),
+            mocks_abc: None,
+            chain: false,
         });
         let err = o.plan().expect_err("entry without --hap must be rejected");
         assert_eq!(err.code(), "usage", "{err}");
@@ -900,6 +936,8 @@ mod tests {
         o.entry = Some(EntryInput {
             ohm: "@bundle:&entry/src/main/ets/pages/Index&".into(),
             preload_abc: root.join("preload.abc"),
+            mocks_abc: None,
+            chain: false,
         });
         o.with_arkui = true;
         assert_eq!(o.plan().expect_err("arkui mix").code(), "usage");
@@ -910,6 +948,8 @@ mod tests {
         o.entry = Some(EntryInput {
             ohm: "entry.src.main.ets.pages.Index".into(),
             preload_abc: root.join("preload.abc"),
+            mocks_abc: None,
+            chain: false,
         });
         assert_eq!(o.plan().expect_err("bare module name").code(), "usage");
     }

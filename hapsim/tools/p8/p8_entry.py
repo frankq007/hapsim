@@ -219,7 +219,9 @@ def host_pack(sysroot: Path, scratch: Path) -> Path:
 
 
 def build_artifacts(prereq: dict, scratch: Path,
-                    shell: Path | None = None) -> tuple[Path, Path, Path]:
+                    shell: Path | None = None,
+                    with_mocks: bool = True
+                    ) -> tuple[Path, Path, Path, Path | None]:
     cargo, cargo_env = prereq["cargo"], prereq["cargo_env"]
     proc = run_checked(cargo + ["build", "-q", "-p", "hapsim-cli"],
                        env=cargo_env)
@@ -242,13 +244,28 @@ def build_artifacts(prereq: dict, scratch: Path,
     proc = run_checked(build_cmd, env=env)
     if proc.returncode != 0 or not preload.is_file():
         raise GateRed("HAPSIM-P8-ENTRY-ASSERT-FAIL reason=preload-build")
-    return cli, engine, preload
+    # P8-E: the entry gate runs with the runtime's kit-mock registration
+    # active, so the first frame is proven under the product registration
+    # shape.  The mock abc is rebuilt from the committed arkts/mocks sources
+    # and its committed sha256 sidecar is verified by build.sh.
+    if not with_mocks:
+        # A caller supplying its own abc (the pushUrl mutation drill) must not
+        # trigger the canonical build: the mutated source would fail the
+        # committed sha256 sidecar check, which is the point of the drill.
+        return cli, engine, preload, None
+    mocks = scratch / "hapsim-p8-mocks.abc"
+    proc = run_checked([str(REPO / "arkts" / "mocks" / "build.sh"),
+                        str(mocks)], env=env)
+    if proc.returncode != 0 or not mocks.is_file():
+        raise GateRed("HAPSIM-P8-ENTRY-ASSERT-FAIL reason=mocks-build")
+    return cli, engine, preload, mocks
 
 
 def run_entry(prereq: dict, cli: Path, engine: Path, preload: Path,
               scratch: Path, host: Path, *, hap: Path | None = None,
               bundle: str | None = None, ohm: str | None = None,
-              instance: str = "p8-entry") -> tuple[int, str]:
+              instance: str = "p8-entry",
+              mocks: Path | None = None) -> tuple[int, str]:
     sysroot = prereq["sysroot"]
     data_root = scratch / "data"
     env = os.environ.copy()
@@ -264,6 +281,10 @@ def run_entry(prereq: dict, cli: Path, engine: Path, preload: Path,
         "--sysroot", str(sysroot),
         "--engine", str(engine),
     ]
+    if mocks is not None:
+        # Insert right after the preload so the conf keeps its key order.
+        pos = cmd.index("--instance")
+        cmd[pos:pos] = ["--entry-mocks-abc", str(mocks)]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, env=env,
                               timeout=ENTRY_TIMEOUT)
@@ -275,7 +296,13 @@ def run_entry(prereq: dict, cli: Path, engine: Path, preload: Path,
 def parse_observation(rc: int, log: str) -> dict:
     lines = log.splitlines()
     obs = {"state": "unknown", "missing": "", "stage": "",
-           "n": None, "texts": [], "text_field": "", "rc": rc}
+           "n": None, "texts": [], "text_field": "", "rc": rc,
+           "mocks": False}
+
+    # P8-E: the entry gate runs with the kit-mock registration active, so the
+    # first frame is observed under the product registration shape.  A missing
+    # MOCKS-OK is a gate failure of its own, never a silently different run.
+    obs["mocks"] = any(l.startswith("HAPSIM-P8-MOCKS-OK") for l in lines)
 
     # The shared facade runs first; its own roster check is the outer guard.
     if any(l.startswith("HAPSIM-P8-FACADE-FAIL") for l in lines):
@@ -421,8 +448,9 @@ def main() -> int:
         verify_hap()
         host = host_pack(prereq["sysroot"], scratch)
         print("HAPSIM-P8-ENTRY-START record=%s ohm=%s" % (RECORD, OHM))
-        cli, engine, preload = build_artifacts(prereq, scratch)
-        rc, log = run_entry(prereq, cli, engine, preload, scratch, host)
+        cli, engine, preload, mocks = build_artifacts(prereq, scratch)
+        rc, log = run_entry(prereq, cli, engine, preload, scratch, host,
+                            mocks=mocks)
         # Echo the facade's own event lines (FACADE-OK/TREE/FRAME/FAIL), as the
         # P8-B host did: the mutation drill and a reviewer both need to see
         # which layer failed, not only the gate's synthesized verdict.
@@ -453,7 +481,13 @@ def main() -> int:
             print("HAPSIM-P8-ENTRY-STRICT-RED reason=%s"
                   % describe(obs).replace(":", "-"))
             return 1
-        failures = tree_assert_failures(obs)
+        failures = []
+        # Acceptance A: the gate must prove the first frame is unchanged with
+        # the kit-mock registration active, not merely that the flags were
+        # accepted.
+        if not obs["mocks"]:
+            failures.append("mocks-inactive")
+        failures.extend(tree_assert_failures(obs))
         if failures:
             print("HAPSIM-P8-ENTRY-ASSERT-FAIL reason=%s"
                   % ",".join(failures))

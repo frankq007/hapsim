@@ -43,6 +43,16 @@ typedef bool (*ArraySetFn)(const void *vm, uintptr_t array,
                            unsigned int index, uintptr_t value);
 typedef uintptr_t (*CallFn)(void *self, const void *vm, uintptr_t this_obj,
                             const uintptr_t *argv, int argc, bool is_new);
+/* P8-E: ExecuteModuleBuffer(vm, buf, size, filename, needUpdate) executes one
+ * module record from an already-loaded abc buffer.  The shim uses it for the
+ * pre-executed kit mocks and for the chain's sibling page records.  It is the
+ * 5-argument overload, distinct from the 7-argument script Execute above. */
+typedef bool (*ExecModuleBufferFn)(void *vm, const unsigned char *buf, int size,
+                                   const void *filename, bool needUpdate);
+/* P8-E kit registration: only resolved when entry_mocks_abc is set. */
+typedef void (*SetStringFn)(void *vm, const void *value);
+typedef void (*SetMockListFn)(void *vm, const void *value);
+typedef uintptr_t (*GetGlobalFn)(const void *vm);
 typedef bool (*HasPendingFn)(const void *vm);
 typedef void (*EnableUncaughtFn)(void *vm);
 typedef void (*PrintExceptionFn)(const void *vm);
@@ -86,6 +96,34 @@ typedef int (*StrWriteUtf8Fn)(void *self, const void *vm, char *buf,
     "_ZN5panda9StringRef10Utf8LengthEPKNS_10ecmascript6EcmaVMEb"
 #define SYM_WRITEUTF8                                                              \
     "_ZN5panda9StringRef9WriteUtf8EPKNS_10ecmascript6EcmaVMEPcjb"
+/* P8-E symbols.  Resolved only when the mocks/chain keys are set so the
+ * default and P8-C paths keep exactly their old symbol contract. */
+#define SYM_EXECMOD                                                                  \
+    "_ZN5panda6JSNApi19ExecuteModuleBufferEPNS_10ecmascript6EcmaVMEPKhiRKNSt3__h12basic_stringIcNS6_11char_traitsIcEENS6_9allocatorIcEEEEb"
+#define SYM_SETBUNDLE                                                                \
+    "_ZN5panda6JSNApi13SetBundleNameEPNS_10ecmascript6EcmaVMERKNSt3__h12basic_stringIcNS4_11char_traitsIcEENS4_9allocatorIcEEEE"
+#define SYM_SETMOCK                                                                  \
+    "_ZN5panda6JSNApi17SetMockModuleListEPNS_10ecmascript6EcmaVMERKNSt3__h3mapINS4_12basic_stringIcNS4_11char_traitsIcEENS4_9allocatorIcEEEESB_NS4_4lessISB_EENS9_INS4_4pairIKSB_SB_EEEEEE"
+#define SYM_GETGLOBAL "_ZN5panda6JSNApi15GetGlobalObjectEPKNS_10ecmascript6EcmaVME"
+
+/* native/runtime-shim/kit_mocks.cpp.  Weak so the host selftest build (which
+ * compiles this file with cc and never links the C++ helper) still links; the
+ * mocks path fails closed when the symbol is absent. */
+extern int hapsim_kit_register(void *vm,
+                               void (*set_bundle_name)(void *, const void *),
+                               void (*set_mock_list)(void *, const void *),
+                               const char *bundle, const char *module,
+                               char *hilog_ohm, size_t hilog_cap,
+                               char *router_ohm, size_t router_cap)
+    __attribute__((weak));
+
+/* The chain's ohm URLs travel through the driver's reply string.  Bound them
+ * so a hostile/garbled reply cannot drive an unbounded string into the
+ * runtime, and cap the number of sibling records one run may execute. */
+#define HAPSIM_CHAIN_MAX_STEPS 64
+#define HAPSIM_CHAIN_MAX_NAV 8
+#define HAPSIM_CHAIN_MAX_OHM 512
+#define HAPSIM_P8_MOCK_OHM_CAP 640
 
 /* 24-byte std::__h::basic_string, classic libc++ layout. */
 typedef struct {
@@ -657,14 +695,276 @@ static HapsimRuntimeResult run_entry_preload(void *vm, ExecBuffer exec,
     return HAPSIM_RUNTIME_OK;
 }
 
+/* P8-E: copy one JS value's string form into `out`, neutralising control
+ * characters and quotes so a reply cannot split or forge an event line.
+ * Returns 1 when a value was written. */
+static int chain_read_reply(void *vm, uintptr_t value, const DrawSymbols *sym,
+                            char *out, size_t cap)
+{
+    if (cap == 0)
+        return 0;
+    out[0] = '\0';
+    if (sym->to_string == NULL || sym->utf8_len == NULL ||
+        sym->write_utf8 == NULL)
+        return 0;
+    uintptr_t str = sym->to_string((void *)value, vm);
+    if (str == 0)
+        return 0;
+    int n = sym->utf8_len((void *)str, vm, true);
+    if (n < 0)
+        return 0;
+    if (n > (int)cap - 1)
+        n = (int)cap - 1;
+    memset(out, 0, (size_t)n + 2);
+    (void)sym->write_utf8((void *)str, vm, out, (unsigned int)n + 1, false);
+    out[n] = '\0';
+    for (int i = 0; out[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)out[i];
+        if (c == '\n' || c == '\r' || c == '\t')
+            out[i] = ' ';
+        else if (c < 0x20 || c == 0x7f)
+            out[i] = '?';
+        else if (c == '"')
+            out[i] = '\'';
+    }
+    return 1;
+}
+
+static int chain_ohm_ok(const char *ohm)
+{
+    size_t n = strlen(ohm);
+    if (n == 0 || n > HAPSIM_CHAIN_MAX_OHM)
+        return 0;
+    if (strncmp(ohm, "@bundle:", 8) != 0)
+        return 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)ohm[i];
+        if (c <= 0x20 || c == 0x7f || c == '"' || c == '\'' || c == '\\')
+            return 0;
+    }
+    return 1;
+}
+
+static int chain_token_ok(const char *token)
+{
+    size_t n = strlen(token);
+    if (n == 0 || n > 64)
+        return 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = token[i];
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                 (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ok)
+            return 0;
+    }
+    return 1;
+}
+
+/* P8-E kit mocks: register SetBundleName + SetMockModuleList through the
+ * runtime's own API, then execute the two mock records on this VM so the
+ * app's imports resolve from the module cache.  No filesystem lookup, no
+ * /data path, no symbol interposition. */
+static HapsimRuntimeResult run_entry_mocks(
+    void *vm, ExecModuleBufferFn exec_buffer, HasPendingFn pending,
+    PrintExceptionFn print_ex, GetAndClearFn clear_ex,
+    SetStringFn set_bundle_name, SetMockListFn set_mock_list,
+    const HapsimRuntimeConfig *config)
+{
+    if (config->entry_bundle == NULL || config->entry_bundle[0] == '\0' ||
+        config->entry_module == NULL || config->entry_module[0] == '\0') {
+        fprintf(stderr, "engine: entry mocks require entry_bundle and entry_module\n");
+        return HAPSIM_RUNTIME_ENTRY_MOCKS_FAILED;
+    }
+    if (hapsim_kit_register == NULL || set_bundle_name == NULL ||
+        set_mock_list == NULL || exec_buffer == NULL) {
+        printf("HAPSIM-P8-MOCKS-FAIL reason=symbols appStarted=false\n");
+        fprintf(stderr,
+                "engine: entry mocks need hapsim_kit_register and the JSNApi "
+                "SetBundleName/SetMockModuleList/ExecuteModuleBuffer symbols\n");
+        return HAPSIM_RUNTIME_ENTRY_MOCKS_FAILED;
+    }
+    long size = 0;
+    unsigned char *abc = read_file(config->entry_mocks_abc, &size);
+    if (abc == NULL) {
+        fprintf(stderr, "engine: entry mocks abc not found: %s\n",
+                config->entry_mocks_abc);
+        return HAPSIM_RUNTIME_ENTRY_MOCKS_MISSING;
+    }
+    if (size < 16 || memcmp(abc, "PANDA", 5) != 0) {
+        fprintf(stderr, "engine: entry mocks is not a panda abc: %s\n",
+                config->entry_mocks_abc);
+        free(abc);
+        return HAPSIM_RUNTIME_ENTRY_MOCKS_INVALID;
+    }
+    char hilog_ohm[HAPSIM_P8_MOCK_OHM_CAP];
+    char router_ohm[HAPSIM_P8_MOCK_OHM_CAP];
+    int count = hapsim_kit_register(vm, (void (*)(void *, const void *))set_bundle_name,
+                                    (void (*)(void *, const void *))set_mock_list,
+                                    config->entry_bundle, config->entry_module,
+                                    hilog_ohm, sizeof(hilog_ohm), router_ohm,
+                                    sizeof(router_ohm));
+    if (count != 2) {
+        printf("HAPSIM-P8-MOCKS-FAIL reason=register appStarted=false\n");
+        fprintf(stderr, "engine: kit mock registration failed\n");
+        free(abc);
+        return HAPSIM_RUNTIME_ENTRY_MOCKS_FAILED;
+    }
+    const char *ohms[2] = {hilog_ohm, router_ohm};
+    const char *names[2] = {"mockhilog", "mockrouter"};
+    for (int i = 0; i < 2; i++) {
+        hstr record;
+        hstr_init(&record, ohms[i]);
+        bool ok = exec_buffer(vm, abc, (int)size, &record, false);
+        int has_pending = pending != NULL ? (pending(vm) ? 1 : 0) : 0;
+        if (!ok || has_pending) {
+            printf("HAPSIM-P8-MOCKS-FAIL reason=preexec record=%s"
+                   " appStarted=false\n",
+                   names[i]);
+            fprintf(stderr, "engine: mock record %s failed to execute\n",
+                    names[i]);
+            if (has_pending) {
+                if (print_ex)
+                    print_ex(vm);
+                if (clear_ex)
+                    clear_ex(vm);
+            }
+            free(abc);
+            return HAPSIM_RUNTIME_ENTRY_MOCKS_FAILED;
+        }
+    }
+    free(abc);
+    printf("HAPSIM-P8-MOCKS-OK bundle=%s module=%s hilog=%s router=%s"
+           " preexec=2 appStarted=false\n",
+           config->entry_bundle, config->entry_module, hilog_ohm, router_ohm);
+    return HAPSIM_RUNTIME_OK;
+}
+
+/* P8-E chain: call the driver's step function until it says done.  The only
+ * thing the native side does for the driver is execute a sibling app record
+ * (`nav:push:<ohm>`) on the same VM and abc buffer; everything else (taps,
+ * snapshots, page stack, scroll offset) is facade/driver JS. */
+static HapsimRuntimeResult run_entry_chain(
+    void *vm, ExecModuleBufferFn exec_buffer, IsFunctionFn is_function,
+    CallFn call, HasPendingFn pending, PrintExceptionFn print_ex,
+    GetAndClearFn clear_ex, GetGlobalFn get_global, const DrawSymbols *sym,
+    unsigned char *abc, long size)
+{
+    if (get_global == NULL || is_function == NULL || call == NULL ||
+        exec_buffer == NULL ||
+        sym->obj_get == NULL || sym->to_string == NULL ||
+        sym->utf8_len == NULL || sym->write_utf8 == NULL) {
+        printf("HAPSIM-P8-CHAIN-FAIL reason=symbols appStarted=false\n");
+        fprintf(stderr, "engine: chain mode needs GetGlobalObject and the "
+                        "string symbols\n");
+        return HAPSIM_RUNTIME_ENTRY_CHAIN_FAILED;
+    }
+    uintptr_t global = get_global(vm);
+    uintptr_t fn = global != 0
+                       ? sym->obj_get((void *)global, vm, "__hapsimP8Step")
+                       : 0;
+    if (fn == 0 || !is_function((void *)fn, vm)) {
+        printf("HAPSIM-P8-CHAIN-FAIL reason=step-missing appStarted=false\n");
+        fprintf(stderr,
+                "engine: chain mode needs globalThis.__hapsimP8Step from the "
+                "preload\n");
+        return HAPSIM_RUNTIME_ENTRY_CHAIN_FAILED;
+    }
+    int nav_count = 0;
+    char reply[1024];
+    for (int step = 1; step <= HAPSIM_CHAIN_MAX_STEPS; step++) {
+        /* Call the function with no arguments and the function itself as
+         * receiver; the driver closes over its own state. */
+        uintptr_t out = call((void *)fn, vm, fn, NULL, 0, false);
+        int has_pending = pending != NULL ? (pending(vm) ? 1 : 0) : 0;
+        if (has_pending) {
+            printf("HAPSIM-P8-CHAIN-FAIL reason=step-threw step=%d"
+                   " appStarted=false\n", step);
+            if (print_ex)
+                print_ex(vm);
+            if (clear_ex)
+                clear_ex(vm);
+            return HAPSIM_RUNTIME_ENTRY_CHAIN_FAILED;
+        }
+        if (!chain_read_reply(vm, out, sym, reply, sizeof(reply))) {
+            printf("HAPSIM-P8-CHAIN-FAIL reason=step-reply step=%d"
+                   " appStarted=false\n", step);
+            return HAPSIM_RUNTIME_ENTRY_CHAIN_FAILED;
+        }
+        if (strcmp(reply, "done") == 0) {
+            printf("HAPSIM-P8-CHAIN-OK steps=%d nav=%d appStarted=false\n",
+                   step, nav_count);
+            return HAPSIM_RUNTIME_ENTRY_OK;
+        }
+        if (strcmp(reply, "ok") == 0)
+            continue;
+        if (strncmp(reply, "nav:push:", 9) == 0) {
+            const char *ohm = reply + 9;
+            if (!chain_ohm_ok(ohm)) {
+                printf("HAPSIM-P8-CHAIN-FAIL reason=nav-ohm step=%d"
+                       " appStarted=false\n", step);
+                return HAPSIM_RUNTIME_ENTRY_CHAIN_FAILED;
+            }
+            if (nav_count >= HAPSIM_CHAIN_MAX_NAV) {
+                printf("HAPSIM-P8-CHAIN-FAIL reason=nav-limit step=%d"
+                       " appStarted=false\n", step);
+                return HAPSIM_RUNTIME_ENTRY_CHAIN_FAILED;
+            }
+            nav_count += 1;
+            hstr record;
+            hstr_init(&record, ohm);
+            bool ok = exec_buffer(vm, abc, (int)size, &record, false);
+            int nav_pending = pending != NULL ? (pending(vm) ? 1 : 0) : 0;
+            if (!ok || nav_pending) {
+                printf("HAPSIM-P8-CHAIN-FAIL reason=nav-record-failed step=%d"
+                       " ohm=%s appStarted=false\n", step, ohm);
+                if (nav_pending) {
+                    if (print_ex)
+                        print_ex(vm);
+                    if (clear_ex)
+                        clear_ex(vm);
+                }
+                return HAPSIM_RUNTIME_ENTRY_CHAIN_FAILED;
+            }
+            continue;
+        }
+        if (strncmp(reply, "error:", 6) == 0) {
+            const char *token = reply + 6;
+            if (!chain_token_ok(token)) {
+                printf("HAPSIM-P8-CHAIN-FAIL reason=error-token step=%d"
+                       " appStarted=false\n", step);
+                return HAPSIM_RUNTIME_ENTRY_CHAIN_FAILED;
+            }
+            if (strcmp(token, "event-missing") == 0) {
+                printf("HAPSIM-P8-CHAIN-EVENT-MISSING step=%d"
+                       " appStarted=false\n", step);
+            } else if (strcmp(token, "event-import-missing") == 0) {
+                printf("HAPSIM-P8-CHAIN-EVENT-IMPORT-MISSING step=%d"
+                       " appStarted=false\n", step);
+            } else {
+                printf("HAPSIM-P8-CHAIN-FAIL reason=%s step=%d"
+                       " appStarted=false\n", token, step);
+            }
+            return HAPSIM_RUNTIME_ENTRY_CHAIN_FAILED;
+        }
+        printf("HAPSIM-P8-CHAIN-FAIL reason=step-reply-invalid reply=%s"
+               " step=%d appStarted=false\n", reply, step);
+        return HAPSIM_RUNTIME_ENTRY_CHAIN_FAILED;
+    }
+    printf("HAPSIM-P8-CHAIN-FAIL reason=step-limit appStarted=false\n");
+    return HAPSIM_RUNTIME_ENTRY_CHAIN_FAILED;
+}
+
 /* P8-C entry mode: preload script -> ExecuteModuleBufferSecure(exact ohm).
  * There is no main_module dot-to-slash rewrite and no main_function export
  * lookup: success is "the record executed and no exception is pending". */
 static HapsimRuntimeResult run_entry_mode(
     void *vm, ExecBuffer exec, ExecModuleSecure exec_module,
+    ExecModuleBufferFn exec_buffer, IsFunctionFn is_function, CallFn call,
     HasPendingFn pending, PrintExceptionFn print_ex, GetAndClearFn clear_ex,
-    const DrawSymbols *sym, const HapsimRuntimeConfig *config,
-    unsigned char *abc, long size, hstr *url_string)
+    GetGlobalFn get_global, SetStringFn set_bundle_name,
+    SetMockListFn set_mock_list, const DrawSymbols *sym,
+    const HapsimRuntimeConfig *config, unsigned char *abc, long size,
+    hstr *url_string)
 {
     const char *preload = config->entry_preload_abc;
     if (preload == NULL || preload[0] == '\0') {
@@ -675,6 +975,16 @@ static HapsimRuntimeResult run_entry_mode(
         fprintf(stderr,
                 "engine: JSNApi::Execute missing; the entry preload cannot run\n");
         return HAPSIM_RUNTIME_ENTRY_PRELOAD_FAILED;
+    }
+    /* P8-E: registration and mock pre-execution happen before the preload and
+     * the entry record.  The order is what makes the app's imports resolve:
+     * the mock modules are already in the module cache when Index evaluates. */
+    if (config->entry_mocks_abc != NULL && config->entry_mocks_abc[0] != '\0') {
+        HapsimRuntimeResult mocks = run_entry_mocks(
+            vm, exec_buffer, pending, print_ex, clear_ex, set_bundle_name,
+            set_mock_list, config);
+        if (mocks != HAPSIM_RUNTIME_OK)
+            return mocks;
     }
     HapsimRuntimeResult pre =
         run_entry_preload(vm, exec, pending, clear_ex, print_ex, preload);
@@ -710,6 +1020,12 @@ static HapsimRuntimeResult run_entry_mode(
                 "engine: entry module ran but HasPendingException is missing;"
                 " success is unprovable\n");
         return HAPSIM_RUNTIME_ENTRY_MODULE_FAILED;
+    }
+    /* P8-E chain: the entry record is the home page; the driver now drives
+     * the rest of the interaction chain on this same VM/abc. */
+    if (config->entry_chain) {
+        return run_entry_chain(vm, exec_buffer, is_function, call, pending,
+                               print_ex, clear_ex, get_global, sym, abc, size);
     }
     return HAPSIM_RUNTIME_ENTRY_OK;
 }
@@ -771,6 +1087,13 @@ HapsimRuntimeResult hapsim_runtime_start(const HapsimRuntimeConfig *config)
     sym.to_string = (ValueToStringFn)dlsym(h, SYM_TOSTRING);
     sym.utf8_len = (StrUtf8LenFn)dlsym(h, SYM_UTF8LEN);
     sym.write_utf8 = (StrWriteUtf8Fn)dlsym(h, SYM_WRITEUTF8);
+    /* P8-E only.  Optional here: a missing one is a typed failure on the
+     * mocks/chain paths and irrelevant everywhere else. */
+    ExecModuleBufferFn exec_buffer =
+        (ExecModuleBufferFn)dlsym(h, SYM_EXECMOD);
+    SetStringFn set_bundle_name = (SetStringFn)dlsym(h, SYM_SETBUNDLE);
+    SetMockListFn set_mock_list = (SetMockListFn)dlsym(h, SYM_SETMOCK);
+    GetGlobalFn get_global = (GetGlobalFn)dlsym(h, SYM_GETGLOBAL);
     if (create == NULL || exec_module == NULL || get_export == NULL ||
         is_function == NULL || string_new == NULL || array_new == NULL ||
         array_set == NULL || call == NULL) {
@@ -871,9 +1194,10 @@ HapsimRuntimeResult hapsim_runtime_start(const HapsimRuntimeConfig *config)
     /* P8-C entry mode stops here: no bootstrap export lookup, no main(args).
      * run_entry_mode owns the preload and the record execution. */
     if (entry_mode) {
-        HapsimRuntimeResult entry_result =
-            run_entry_mode(vm, exec, exec_module, pending, print_ex, clear_ex,
-                           &sym, config, abc, size, &url_string);
+        HapsimRuntimeResult entry_result = run_entry_mode(
+            vm, exec, exec_module, exec_buffer, is_function, call, pending,
+            print_ex, clear_ex, get_global, set_bundle_name, set_mock_list,
+            &sym, config, abc, size, &url_string);
         free(ohm_url);
         free(abc);
         if (destroy)

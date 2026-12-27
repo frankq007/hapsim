@@ -578,6 +578,21 @@ pub fn render(plan: &Plan, paths: &LaunchPaths) -> String {
             "entry_preload_abc",
             &entry.preload_abc.display().to_string(),
         );
+        /* P8-E kit mocks / chain.  Emitted only when requested, so the P8-C
+         * entry conf stays byte-for-byte unchanged.  The bundle/module are
+         * the ones the runtime uses to build the mock ohm URLs. */
+        if let Some(mocks_abc) = &entry.mocks_abc {
+            line(
+                &mut out,
+                "entry_mocks_abc",
+                &mocks_abc.display().to_string(),
+            );
+            line(&mut out, "entry_bundle", &plan.bundle);
+            line(&mut out, "entry_module", &plan.module);
+        }
+        if entry.chain {
+            line(&mut out, "entry_chain", "1");
+        }
     } else {
         line(
             &mut out,

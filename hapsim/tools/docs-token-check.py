@@ -471,6 +471,8 @@ def code_event_tokens(root: Path) -> set[str]:
         "native/**/*.[ch]",
         "native/**/*.cpp",
         "arkts/bootstrap/*.js",
+        "arkts/mocks/*.ts",
+        "arkts/p8/*.js",
         "arkts/page/*.js",
         "tests/integration/*.sh",
         "tools/**/*.sh",

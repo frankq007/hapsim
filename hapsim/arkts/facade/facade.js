@@ -91,6 +91,14 @@ function hapsimFacadeInstall(mode, options) {
     var registry = {};
     var renderStack = [];
     var recording = [];
+    /* P8-E chain support.  handlers maps an elmtId to the compiled onClick /
+     * onChange it registered, so a gate can inject a tap by elmtId and run the
+     * real handler.  pageStack saves the tree of the page below when a real
+     * router.pushUrl starts a sibling record; pageBack restores it.  Nothing
+     * is recorded or switched unless the chain driver calls these helpers. */
+    var handlers = {};
+    var pageStack = [];
+    var pageLifecycle = false;
 
     function fail(reason, detail) {
         failFn(reason, detail);
@@ -204,8 +212,24 @@ function hapsimFacadeInstall(mode, options) {
      * being built; they deliberately do not measure or lay out.  Every
      * component object gets real methods, never {} fallback. */
     var MODIFIERS = ["id", "width", "height", "fontSize", "fontColor",
-        "fontWeight", "backgroundColor", "onClick", "padding", "objectFit",
-        "alignItems"];
+        "fontWeight", "backgroundColor", "onClick", "onChange", "padding",
+        "objectFit", "alignItems", "layoutWeight"];
+    /* Apply an attribute to the node currently being built and, for P8, keep
+     * the compiled event handler addressable by elmtId.  The handler itself is
+     * never wrapped: tapping calls the compiled function unchanged. */
+    function applyModifier(obj, name) {
+        obj[name] = function (value) {
+            var node = top();
+            node[name] = value;
+            if (isP8 && (name === "onClick" || name === "onChange") &&
+                    node.elmtId !== undefined) {
+                if (handlers[node.elmtId] === undefined) {
+                    handlers[node.elmtId] = {};
+                }
+                handlers[node.elmtId][name] = value;
+            }
+        };
+    }
     function component(type, flags) {
         var withLabel = !!(flags && flags.label);
         var textAlways = !!(flags && flags.textAlways);
@@ -226,11 +250,7 @@ function hapsimFacadeInstall(mode, options) {
         };
         obj.pop = function () { pop(type); };
         for (var i = 0; i < MODIFIERS.length; i++) {
-            (function (name) {
-                obj[name] = function (value) {
-                    top()[name] = value;
-                };
-            })(MODIFIERS[i]);
+            applyModifier(obj, MODIFIERS[i]);
         }
         return obj;
     }
@@ -245,6 +265,27 @@ function hapsimFacadeInstall(mode, options) {
         imageCreate(a, b);
         top().autoClose = true;
     };
+    /* Toggle: the committed Settings page calls Toggle.create({type,
+     * isOn}) then .id()/.onChange() and emits no Toggle.pop(), so the node is
+     * auto-closed like Image.  onChange is recorded through the shared
+     * modifier path; a tap on this node feeds the opposite value, exactly as
+     * the real switch does before the app's handler runs. */
+    var ToggleType = { Switch: 0, Checkbox: 1, Button: 2 };
+    var Toggle = component("Toggle", null);
+    var toggleCreate = Toggle.create;
+    Toggle.create = function (a, b) {
+        toggleCreate(a, b);
+        var node = top();
+        if (a !== null && typeof a === "object") {
+            if (a.isOn !== undefined) { node.isOn = a.isOn === true; }
+            if (a.type !== undefined) { node.toggleType = a.type; }
+        }
+        node.autoClose = true;
+    };
+    /* The compiled Settings builder emits Toggle.pop() after the modifiers,
+     * unlike Image.  The node is already closed by the same auto-close rule;
+     * a type-checked pop would see the parent Row and fail. */
+    Toggle.pop = function () { closeAuto(); };
     var List = component("List", null);
     var ForEach = component("ForEach", null);
     /* if/else: the compiled code opens an If node, calls
@@ -289,9 +330,7 @@ function hapsimFacadeInstall(mode, options) {
         }
     };
     for (var mi = 0; mi < MODIFIERS.length; mi++) {
-        (function (name) {
-            ListItem[name] = function (value) { top()[name] = value; };
-        })(MODIFIERS[mi]);
+        applyModifier(ListItem, MODIFIERS[mi]);
     }
 
     /* ---- dependency tracking -------------------------------------------
@@ -559,7 +598,8 @@ function hapsimFacadeInstall(mode, options) {
         if (view.parent_ && view.elmtId_ !== undefined && view.elmtId_ >= 0) {
             view.parent_.childrenByElmtId_[view.elmtId_] = view;
         }
-        if (lifecycleEnabled && typeof view.aboutToAppear === "function") {
+        if ((lifecycleEnabled || pageLifecycle) &&
+                typeof view.aboutToAppear === "function") {
             view.aboutToAppear();
         }
         if (typeof view.initialRender === "function") {
@@ -800,6 +840,106 @@ function hapsimFacadeInstall(mode, options) {
             " text=" + (texts.length === 0 ? "-" : texts.join(",")) +
             " appStarted=false");
         print("HAPSIM-P8-ENTRY-FRAME frame=" + frames + " n=" + nodes.length);
+        return nodes;
+    }
+
+    /* ---- P8-E page / event helpers (chain driver only) -----------------
+     * These are ordinary facade helpers with no effect on the entry path:
+     * the production preload never calls them.  pageBegin saves the current
+     * page's tree before a sibling record is executed into a fresh root;
+     * pageBack restores it, so the page below keeps its @State-derived text
+     * (for example the home count).  A tap resolves the elmtId the driver
+     * found through the node's own `id` attribute and calls the compiled
+     * handler unchanged. */
+    function walkTree(fn) {
+        function walk(node) {
+            for (var i = 0; i < node.children.length; i++) {
+                fn(node.children[i]);
+                walk(node.children[i]);
+            }
+        }
+        walk(root);
+    }
+    function findNodeByAppId(appId) {
+        var found;
+        walkTree(function (node) {
+            if (found === undefined && node.id === appId) {
+                found = node;
+            }
+        });
+        return found;
+    }
+    function pageNewRoot() {
+        root = { type: "root", children: [] };
+        stack = [root];
+    }
+    function pageBegin() {
+        pageStack.push({ root: root, stack: stack });
+        pageNewRoot();
+    }
+    function pageReplace() {
+        pageNewRoot();
+    }
+    function pageBack() {
+        if (pageStack.length === 0) {
+            fail("page-back", "empty");
+        }
+        var prev = pageStack.pop();
+        root = prev.root;
+        stack = prev.stack;
+    }
+    function tapElmtId(elmtId) {
+        var rec = registry[elmtId];
+        var h = handlers[elmtId];
+        if (h === undefined ||
+                (typeof h.onClick !== "function" &&
+                 typeof h.onChange !== "function")) {
+            return "missing";
+        }
+        var node = rec !== undefined ? rec.node : undefined;
+        try {
+            if (node !== undefined && node.type === "Toggle" &&
+                    typeof h.onChange === "function") {
+                h.onChange(!node.isOn);
+            } else if (typeof h.onClick === "function") {
+                h.onClick({});
+            } else {
+                return "missing";
+            }
+        } catch (e) {
+            var errorName = e && e.name ? String(e.name) : "Error";
+            var message = e && e.message ? String(e.message) : String(e);
+            if (globalThis.__hapsimKitMocks === undefined) {
+                return "import-missing:" + errorName + ":" + message;
+            }
+            return "threw:" + errorName + ":" + message;
+        }
+        return "ok";
+    }
+    function listOffset(appId, offset) {
+        var node = findNodeByAppId(appId);
+        if (node === undefined || node.type !== "List") {
+            return -1;
+        }
+        /* Honest P8-E scope: every row stays built; only the offset recorded
+         * on the List node changes.  This is not virtualization and the gate
+         * labels it as such.  The returned count is the ListItem descendants
+         * actually in the tree, so the gate can prove the full build survived
+         * the scroll. */
+        node.scrollOffset = offset;
+        var built = 0;
+        (function walk(listNode) {
+            for (var i = 0; i < listNode.children.length; i++) {
+                if (listNode.children[i].type === "ListItem") {
+                    built += 1;
+                }
+                walk(listNode.children[i]);
+            }
+        })(node);
+        return built;
+    }
+    function frameNodes() {
+        return collect();
     }
 
     function makeTeardown(instance) {
@@ -815,7 +955,7 @@ function hapsimFacadeInstall(mode, options) {
 
     function registerNamedRoute(builder, name, routeOptions) {
         var instance = builder();
-        if (lifecycleEnabled && instance &&
+        if ((lifecycleEnabled || pageLifecycle) && instance &&
                 typeof instance.aboutToAppear === "function") {
             /* Only the fixture/gate driver opts in: the committed complex
              * Index's aboutToAppear imports hilog and calls setTimeout, which
@@ -838,6 +978,8 @@ function hapsimFacadeInstall(mode, options) {
         globalThis.Row = Row;
         globalThis.Button = Button;
         globalThis.Image = Image;
+        globalThis.Toggle = Toggle;
+        globalThis.ToggleType = ToggleType;
         globalThis.List = List;
         globalThis.ForEach = ForEach;
         globalThis.If = If;
@@ -863,7 +1005,8 @@ function hapsimFacadeInstall(mode, options) {
          * If and the two SynchedProperty*PU classes the fixture's compiled
          * if/else and @Prop/@Link require. */
         var REQUIRED = ["ViewPU", "Column", "Text", "Row", "Button", "Image",
-            "List", "ForEach", "If", "ListItem", "ObservedPropertySimplePU",
+            "Toggle", "ToggleType", "List", "ForEach", "If", "ListItem",
+            "ObservedPropertySimplePU",
             "ObservedPropertyObjectPU", "SynchedPropertySimpleOneWayPU",
             "SynchedPropertySimpleTwoWayPU", "SubscriberManager",
             "ViewStackProcessor", "FontWeight", "HorizontalAlign", "ImageFit",
@@ -898,6 +1041,19 @@ function hapsimFacadeInstall(mode, options) {
         ViewPU: ViewPU,
         /* Empty unless options.updates was set; exposed so a gate driver can
          * read the same facts the typed line prints, without a second facade. */
-        updateFacts: function () { return updateHistory; }
+        updateFacts: function () { return updateHistory; },
+        /* P8-E chain-driver surface (unused by the production preload). */
+        flush: flush,
+        pageBegin: pageBegin,
+        pageBack: pageBack,
+        pageReplace: pageReplace,
+        tap: tapElmtId,
+        elmtIdForAppId: function (appId) {
+            var node = findNodeByAppId(appId);
+            return node !== undefined && node.elmtId !== undefined
+                ? node.elmtId : -1;
+        },
+        scrollList: listOffset,
+        setPageLifecycle: function (on) { pageLifecycle = on === true; }
     };
 }

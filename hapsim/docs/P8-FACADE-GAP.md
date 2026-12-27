@@ -907,8 +907,9 @@ complex 4 帧（首帧 → `count=1` → `items+foxtrot` → `slice(0,4)`），f
 - **结构语义以真实编译产物为准**：`If`/`ForEach`/`@Prop`/`@Link` 的行为按
   complex 与 fixture 的实际 record 对齐；若以后发现的真实 record 行为与
   当前实现不同，以真实 record 为准改 facade，并把差异补进本节。
-- 仍不在范围：Detail/Settings 页、List 虚拟化/滚动、事件派发、真实布局与
-  渲染、`setTimeout`/定时器语义。
+- P8-D 时仍不在范围的内容由 P8-E 接手：Detail/Settings 页、点击派发、
+  router 页面栈与 List 滚动（见 §12）。**仍不在范围**：List 虚拟化、真实
+  布局/渲染、`setTimeout`/定时器语义、真实 hilog 服务。
 
 ### 11.5 复现命令（P8-D）
 
@@ -919,3 +920,120 @@ tests/integration/p8-facade-viewpu-mutation.sh
 tests/integration/p8-facade-viewpu-baseline-negative.sh
 # 上述 P8-C 命令仍须全绿；新门禁与突变也进了 run-all
 ```
+
+
+## 12. P8-E：运行时 kit 注册、六步交互链与语义边界
+
+### 12.1 机制（无符号拦截、无文件系统映射）
+
+调查结论与完整映射规则写在 [DESIGN.md](../DESIGN.md) §20.1。产品只走
+运行时自己的面：`JSNApi::SetBundleName(bundle)` +
+`SetMockModuleList({@ohos:hilog→@bundle:<bundle>/<module>/ets/mocks/mockhilog,
+@ohos:router→…mockrouter})`，再在同一個 VM 上用 `ExecuteModuleBuffer` 预执行
+这两个 mock 记录。app 的 import 命中模块缓存，**不会**打开 `/data`；strace
+无 `/data` open，`/data` 不存在的宿主上也成功。尖刺里的 `-rdynamic` +
+`open/fopen/access/stat` 重定向是探针，**没有**进入 runtime-shim。
+
+`SetAssetPath`（需要 `/data/storage/el1/bundle/` 前缀 + `.abc`，
+非法输入 abort）、`SetHostResolveBufferTracker`（这条 entry 路径从不
+回调）、`JSPandaFileManager` 的 buffer 注册（2 参数构造跳过
+`TranslateClasses`，执行时 `GetSpanFromId` abort）都被否掉；P8-E 的
+`entry_mocks_abc` 只由上述三件套消费。
+
+### 12.2 mock 语义边界（逐 API）
+
+`@ohos:router` 只有 `pushUrl` / `back` / `getParams`：
+
+| API | 语义 | 其他 |
+|---|---|---|
+| `pushUrl({url, params})` | 入栈 + 记录 nav，返回已 resolve 的 `Promise<void>`；页面记录由引擎在同一 VM/abc 执行 | 目标是真实 sibling record；参数经 `getParams()` 到达 Detail 的 `aboutToAppear` |
+| `back()` | 栈非空弹栈；空栈**显式 no-op**，仍记录 `nav=back` | 返回 `void` |
+| `getParams()` | 栈顶 params，空栈 `{}` | |
+| `replaceUrl` / `clear` / `push` / `pop` / `getLength` / `getState` | **不存在**：调用得到运行时 `TypeError`（类型化红） | 原 P8-E C 条目里的 `replaceUrl` 按最新 owner 约束收窄为类型化红 |
+
+`@ohos:hilog` **只是可观测 sink**：每次调用打印
+`HAPSIM-P8-CHAIN-HILOG <level> <tag> <message>`，支持
+`%{public}s/d/i/f/j` 和裸 `%s/%d`；不碰文件/socket/hilog 服务；
+`isLoggable/setMinLogLevel/...` 是文档化的 no-op。
+
+两个 mock 在每次调用复查模块求值设置的注册标记；标记缺失即抛错，由
+facade 归类为 `EVENT-IMPORT-MISSING`，绝不返回一个“看起来能用”的空对象。
+
+### 12.3 可复现构建
+
+`arkts/mocks/build.sh` 由 `mockhilog.ts`/`mockrouter.ts` 经 filesInfo +
+`es2abc --merge-abc @filesInfo` 生成双记录 abc；输出与 checkout 路径无关。
+规范构建的 sha256 提交在 `arkts/mocks/mockkits.sha256`，**每次构建都重算
+并比对**（`mock-abc-drift` 红）；abc 不入库。`--no-verify` 只给突变演练
+用，演练后用规范构建重新验证。
+
+### 12.4 六步链与 P6 canonical 映射
+
+步骤取自 [P7-B-NOTES.md](P7-B-NOTES.md) §1.1：
+
+| 链步骤 | 动作 | 映射的 P6 canonical | canonical 差异（全部带 reason） |
+|---|---|---|---|
+| `01-home-initial` | 首帧快照 | `01-home-initial` | 2：`p6_home_locale` 资源字符串未解析；`p6_home_async` pending（见 §12.5） |
+| `02-detail` | tap `p6_item_0` → 执行 Detail 记录 → 快照 | `03-detail` | 0 |
+| `03-home-back` | tap `p6_detail_back` → `router.back()` → 恢复首页树 | `04-home-return` | 4：资源字符串、async、`P6-COUNT`/`TAP` 0 vs canonical 1（P6 先点了 TAP，本链不点） |
+| `04-settings` | tap `p6_home_settings` → 执行 Settings 记录 → 快照 | `05-settings` | 14：资源字符串 + 12 个视口外行 + tail（全量构建） |
+| `05-settings-toggle` | tap `p6_settings_toggle`（`onChange(!isOn)`）→ 快照 | `06-settings-toggle` | 同上 |
+| `06-settings-scrolled` | `scrollList('p6_settings_rows', 13)` → 快照 | `07-settings-scrolled` | 14：资源字符串 + 13 个视口上方行 |
+
+`02-home-tap` 没有链对应步，门禁打印
+`HAPSIM-P8-CHAIN-CANON-UNMAPPED canonical=02-home-tap reason=p6-short-script-tapped-TAP`。
+结构比较用快照的 id-bearing 投影（`id|type|text`，无 inspector id 的
+容器/ForEach/ListItem 不进入 canonical），逐节点按 id 顺序比对；每个
+canonical 节点必须在观察序列中按序出现。差异只允许上面列出的 reason，
+其它任何差异都是 `CANON-FAIL`。
+
+### 12.5 生命周期与文档化差异
+
+- **Index 的 `aboutToAppear` 仍然不跑**：真实实现调用 `setTimeout`，宿主
+  facade 没有事件循环。因此链里 `P6-ASYNC: pending`，canonical 录到的是
+  `done`（reason `async-timer-not-modeled`）。P8-E 不注入假定时器。
+- **Detail/Settings 的 `aboutToAppear` 跑**：driver 在 entry 记录执行后
+  （step 1）才打开 `pageLifecycle`，所以 sibling 记录的
+  `registerNamedRoute` 会调用 `aboutToAppear`；Detail 正是从这里用
+  `router.getParams()` 取到 `item=alpha`，HILOG 行
+  `HAPSIM_P6_DETAIL_APPEAR item=alpha` 是证据。
+- `$r('app.string.*')` 返回对象而非字符串，宿主 facade 没有资源管理器，
+  两个 locale 节点的 text 为空（reason `resource-string-not-resolved`）。
+- P6 canonical 的 `04-home-return` 记录 `P6-COUNT: 1`（short 脚本先点了
+  TAP）；本链不点 TAP，观察到 0（reason `p6-tapped-tap-first`）。
+
+### 12.6 List 滚动：全量构建 + offset，不是虚拟化
+
+`facade.scrollList(appId, offset)` 只把 List 节点的 `scrollOffset` 设为
+offset；25 个 ListItem（24 行 + tail）始终全部在树里。驱动打印
+
+```
+HAPSIM-P8-CHAIN-SCROLL app=p6_settings_rows offset=13 built=25     mode=full-build-offset virtualization=none appStarted=false
+```
+
+门禁断言 `built=25`、第 05/06 步 raw node 数相同、两步投影相同（offset 不
+进入投影），并且第 06 步按可见窗口（行 13..23 + tail）对 canonical 07 比较。
+**没有**虚拟化、行回收或真实滚动布局；这是已知边界，不是假装。
+
+### 12.7 门禁、负例与突变
+
+```bash
+tests/integration/p8-facade-chain.sh                       # strict + 基线 + 负例 + 突变
+tests/integration/p8-facade-chain.sh --baseline tools/p8/chain-baseline.tsv
+python3 tools/p8/p8_chain.py --emit-baseline               # 人工刷新基线（审查后提交）
+python3 tools/p8/p8_chain.py --negative event-missing     --expect-red HAPSIM-P8-CHAIN-EVENT-MISSING
+python3 tools/p8/p8_chain.py --negative event-import-missing     --expect-red HAPSIM-P8-CHAIN-EVENT-IMPORT-MISSING
+```
+
+- strict 另断言：真实 handler 的 6 条 HILOG 行、3 个 router 事件
+  （`pushUrl pages/Detail`、`back`、`pushUrl pages/Settings`）、Detail
+  文本 `P6-DETAIL-ITEM: alpha`、两次点击导致的变化
+  （`CLICK-CHANGE proof=nav-item`、`proof=toggle`）、SCROLL 一致性。
+- 突变：(1) `h.onClick({})` 改成 `void 0`（派发 no-op）→ tap 返回 ok 但
+  没有 nav → `CHAIN-FAIL reason=nav-missing`；(2) mock `pushUrl` 不再入栈
+  也不再记录 nav → 同样 `nav-missing`。两者都用 `/tmp` 备份 + `cp` 还原，
+  还原后 strict+基线必须重新绿；mock 还原后用**规范构建**（sha 校验）
+  再跑一遍。门禁输出 `HAPSIM-P8-CHAIN-MUTATION-OK mutation=…`。
+- P8-C entry 门禁现在带 `--entry-mocks-abc` 运行：严格模式要求
+  `HAPSIM-P8-MOCKS-OK`，基线仍比对原 `tree_text_sha256`，因此“注册开启时
+  首帧字节不变（n=22、同 text sha）”是被断言的，不是口头声明。

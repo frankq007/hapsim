@@ -585,6 +585,32 @@ fi
 rm -f "$viewpu_log"
 timeout 300 "$root/tests/integration/p8-facade-viewpu-mutation.sh" | tail -1
 
+# P8-E interaction-chain hard gate: the committed complex HAP's own
+# pages/Index/Detail/Settings records run through the product CLI with the
+# runtime's kit-mock registration (SetBundleName + SetMockModuleList, no
+# symbol interception).  Strict and baseline cover six snapshots against the
+# P6 canonical UITrees (documented diffs only), the real handler hilog lines,
+# router push/back events, two click-induced changes and the honest
+# "full build + offset" List.  Negative drills must be typed reds
+# (EVENT-MISSING / EVENT-IMPORT-MISSING) and both mutation drills (onClick
+# no-op, pushUrl no-op) must be red, then restored from /tmp via cp and green.
+# The mock abc is rebuilt from committed sources and sha-verified every run.
+echo "== P8-E interaction chain (kit mocks / router stack / clicks / List scroll)"
+chain_log=$(mktemp "${TMPDIR:-/tmp}/hapsim-p8-chain-runall.XXXXXX")
+set +e
+timeout 300 "$root/tests/integration/p8-facade-chain.sh" \
+    --baseline "$root/tools/p8/chain-baseline.tsv" >"$chain_log" 2>&1
+chain_rc=$?
+set -e
+tail -1 "$chain_log"
+if [ "$chain_rc" -ne 0 ]; then
+    sed -n '1,80p' "$chain_log" >&2
+    rm -f "$chain_log"
+    echo "run-all: P8-E chain gate failed rc=$chain_rc" >&2
+    exit "$chain_rc"
+fi
+rm -f "$chain_log"
+
 echo "== P5-D2 local libwm window facade over the D1 sink"
 "$root/tests/integration/p5d2.sh" | tail -1
 
