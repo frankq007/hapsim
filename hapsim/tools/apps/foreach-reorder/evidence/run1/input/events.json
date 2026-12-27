@@ -1,0 +1,16 @@
+{
+  "events": [
+    {
+      "canonSha256": "a259972aa44d0efa3d75c63787e23e8ae5e3d552fca741c6ebfe73ce5108516c",
+      "durationMs": 0,
+      "id": "fr_reorder",
+      "kind": "click",
+      "seq": 1,
+      "step": "01-before-reorder",
+      "x": 628,
+      "y": 1151
+    }
+  ],
+  "kind": "hapsim-o5-input",
+  "schemaVersion": 1
+}

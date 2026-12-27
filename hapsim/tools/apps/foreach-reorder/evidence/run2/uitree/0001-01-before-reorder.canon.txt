@@ -1,0 +1,5 @@
+fr_list|List|
+fr_row_one|Text|ROW one
+fr_row_two|Text|ROW two
+fr_row_three|Text|ROW three
+fr_reorder|Button|REORDER

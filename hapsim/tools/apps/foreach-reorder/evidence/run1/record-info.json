@@ -1,0 +1,33 @@
+{
+  "bundle": "com.hapsim.foreachreorder",
+  "deviceIdSha256": "6460677a198b1872315bae7231fb6131092f3569882742677a6ee620177b668b",
+  "durationMs": 55348,
+  "events": [
+    {
+      "seq": 1,
+      "tMs": 39786
+    }
+  ],
+  "hapPath": "tools/apps/foreach-reorder/dist/entry-default-signed.hap",
+  "hostname": "DESKTOP-OOFTJVN",
+  "kind": "hapsim-o5-record-info",
+  "profilePath": "config/profiles/phone.json",
+  "recordedAt": "2026-12-27T13:01:47Z",
+  "schemaVersion": 1,
+  "steps": [
+    {
+      "captureMs": 11675,
+      "id": "01-before-reorder",
+      "logLines": 3,
+      "seq": 1,
+      "treePolls": 2
+    },
+    {
+      "captureMs": 13557,
+      "id": "02-after-reorder",
+      "logLines": 3,
+      "seq": 2,
+      "treePolls": 2
+    }
+  ]
+}

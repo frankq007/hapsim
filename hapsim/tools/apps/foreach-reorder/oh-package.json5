@@ -1,0 +1,6 @@
+{
+  "modelVersion": "26.0.0",
+  "description": "ForEach reorder observation app: a minimal keyed ForEach in a List whose rows print one hilog line per builder execution and whose button reorders the same three keys.",
+  "dependencies": {},
+  "devDependencies": {}
+}

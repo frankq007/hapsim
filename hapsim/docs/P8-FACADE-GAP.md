@@ -1084,7 +1084,7 @@ python3 tools/p8/p8_chain.py --mocks-abc <gutted.abc> \
   Grid/GridItem/Swiper/FlexAlign/TextAlign 与真实 `pushUrl`/`back`；见
   §13。complex 的七个快照、基线、负例与突变不受影响。
 
-### 12.8 动态 ForEach：keyed diff（本 facade 的文档化模型，非设备验证）
+### 12.8 动态 ForEach：keyed diff（reorder 已设备验证）
 
 P8-D 的 `ViewPU.forEachUpdateFunction` 已从“清空子节点再全量重建”改为
 **按 key 的 diff**：
@@ -1103,15 +1103,33 @@ P8-D 的 `ViewPU.forEachUpdateFunction` 已从“清空子节点再全量重建�
 `isInitialRender=true` 的 `created`，不是 partial-update 的 `run`。survivor
 的 updateFn 一次都不跑（`dirty` 只落在 ForEach elmtId 本身）。
 
-**这不是设备观测。** P6 的 canonical UITree 只录了 complex app 的静态
-ForEach 行，没有运行期 reorder；真实 ArkUI 对 keyed reorder 的存活子节点
-是“移动”还是“销毁重建”无法从已提交证据读出。本 facade 采用上表的“复用
-并移动”作为**自己的文档化模型**。能在设备上定论的可观测事实是：在一个
-运行期重排 keyed 数组的 app 上，比较重排前后存活行的 UITree
-`accessibilityId`/`hashcode`（inspector id）——若同一 key 在新位置仍是同一
-id，则是移动；若是新 id，则是重建。另外在 item builder 里打一条 hilog，
-看重排后存活行的 builder 是否再次执行，可区分“复用不重渲染”与“重建”。
-这两项都需要一次新的真机录制，不在本批证据内。
+**已设备观测（2026-12-27，phone7 模拟器）。** 为定论这一点新增了
+`tools/apps/foreach-reorder`：keyed ForEach（key = item）三行
+`['one','two','three']`，item builder 每次执行打一条 `HAPSIM_FR_BUILDER
+key=<item>`，按钮的真实 onClick 设为 `['three','one','two']`。用产品
+`record` 路径在同一 boot 内录了两遍（第二遍前 `aa force-stop` + `hilog -r`），
+每遍 capture 首帧 → dump UITree → 点 `fr_reorder` → 再 capture；证据见
+[tools/apps/foreach-reorder/evidence/](../tools/apps/foreach-reorder/evidence/)
+（NOTES.md、两次 run 的 per-step UITree/canon/hilog、首帧与重排后设备截图、
+SHA256SUMS）。
+
+观测结果是 **移动（MOVE）**：
+
+- 存活行的 inspector hashcode 不变：`fr_row_one=27:15`、`fr_row_two=27:16`、
+  `fr_row_three=27:17` 在重排前后是同一批节点 id（第二遍窗口前缀 27→28
+  不同，节点本地编号仍为 15/16/17）；只有 `List` 内顺序与 bounds 变了
+  （`three` 从第 3 行到第 1 行，`one`/`two` 各下移一行）。
+- item builder 不重跑：每个 run 的两次 capture 的 hilog 切片逐字节相同，
+  都恰好是首帧那 3 行、时间戳相同；点击后没有任何新的
+  `HAPSIM_FR_BUILDER` 行。三个 key 全部存活，没有新增 key 的 builder
+  调用可看。
+- 两遍录制的 manifest sha256 相同（`ca7adf5f…`），per-step canonical UITree
+  与 frame sha 相同；raw UITree 仅 hostWindowId/hashcode 前缀不同。
+
+因此上表的“复用并移动”现在有设备证据支持，本 facade 的 keyed 模型与真机
+在该行为上一致；门禁与基线无需改动。设备只观测了 reorder（三个 key 全部
+存活、数组长度不变）；add/remove/delete 的“新建/删除”语义仍属本 facade
+的文档化模型，没有设备观测。
 
 门禁（`p8_viewpu.py`）现在断言：fixture 的 add/remove/reorder 三个 flush
 的 ids/counts/dirty/dependents/seq 精确等于 `{ForEach elmtId: 1}`；驱动用

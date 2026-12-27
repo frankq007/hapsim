@@ -1,0 +1,131 @@
+{
+  "ability": "EntryAbility",
+  "bundle": "com.hapsim.foreachreorder",
+  "deviceSize": [
+    1256,
+    2760
+  ],
+  "environment": {
+    "emulator": "unknown",
+    "hdc": "Ver: 3.2.0e",
+    "profilePath": "config/profiles/phone.json",
+    "profileSha256": "8cba92a900c48300b583b7728a8454e2c73e8563763b46f96f2a691e34993938",
+    "signTool": "unknown",
+    "systemImage": {
+      "abi": "x86_64",
+      "apiVersion": "26",
+      "sha256": "",
+      "version": "emulator 7.0.0.130(SP8DEVC00E999R4P11)"
+    },
+    "uitest": "unknown"
+  },
+  "finalState": {
+    "canonSha256": "9f534a49ab222fd54f15b0b32b5ea21aef68afd1204310318c13eb654600ed42",
+    "frameSha256": "ad23d5a71bb88f2f4364f654f26cbc3dc3b9ea93beada04a8119e456adc5ebc8"
+  },
+  "hap": {
+    "sha256": "d57b80bdedb638bd37f83da42f51e0290c5a9173c349277ab865947d3e4e1dbf",
+    "size": 63973
+  },
+  "inputs": {
+    "path": "input/events.json",
+    "sha256": "ce2bdce5827f2b887d96d0da6068915330c80e249c82cf16be8d0a37f8976629"
+  },
+  "kind": "hapsim-o5-recording",
+  "limits": {
+    "assetMaxBytes": 16777216,
+    "frameMaxDim": 4096,
+    "frameMaxPixels": 2097152,
+    "frameMaxPngBytes": 2097152,
+    "jsonDepth": 128,
+    "jsonStringBytes": 262144,
+    "jsonValues": 262144,
+    "manifestBytes": 1048576,
+    "maxDecodedBytes": 268435456,
+    "maxEvents": 4096,
+    "maxSteps": 4096,
+    "sha256sumsAggregateBytes": 67108864,
+    "sha256sumsBytes": 1048576,
+    "sha256sumsLines": 4096
+  },
+  "maskRects": [
+    [
+      0,
+      0,
+      1256,
+      136
+    ]
+  ],
+  "module": "entry",
+  "recordScript": {
+    "path": "tools/apps/foreach-reorder/dist/o5-steps.txt",
+    "sha256": "0bc470f9c8c620dae7f0f244e81a5cd4032af93fd76a4a26f971cc1b76d60292"
+  },
+  "schemaVersion": 1,
+  "steps": [
+    {
+      "frame": {
+        "crop": [
+          0,
+          0,
+          1256,
+          2760
+        ],
+        "h": 920,
+        "maskRects": [
+          [
+            0,
+            0,
+            1256,
+            136
+          ]
+        ],
+        "path": "frames/0001-01-before-reorder.png",
+        "sha256": "118e2104c490ecf31ed1a157cf09ba60707e6e0ea77e8ffef042ab39ed8ad872",
+        "w": 418
+      },
+      "id": "01-before-reorder",
+      "inputs": [
+        1
+      ],
+      "log": null,
+      "seq": 1,
+      "uitree": {
+        "canon": "uitree/0001-01-before-reorder.canon.txt",
+        "canonSha256": "a259972aa44d0efa3d75c63787e23e8ae5e3d552fca741c6ebfe73ce5108516c",
+        "raw": "uitree/0001-01-before-reorder.json"
+      }
+    },
+    {
+      "frame": {
+        "crop": [
+          0,
+          0,
+          1256,
+          2760
+        ],
+        "h": 920,
+        "maskRects": [
+          [
+            0,
+            0,
+            1256,
+            136
+          ]
+        ],
+        "path": "frames/0002-02-after-reorder.png",
+        "sha256": "ad23d5a71bb88f2f4364f654f26cbc3dc3b9ea93beada04a8119e456adc5ebc8",
+        "w": 418
+      },
+      "id": "02-after-reorder",
+      "inputs": [],
+      "log": null,
+      "seq": 2,
+      "uitree": {
+        "canon": "uitree/0002-02-after-reorder.canon.txt",
+        "canonSha256": "9f534a49ab222fd54f15b0b32b5ea21aef68afd1204310318c13eb654600ed42",
+        "raw": "uitree/0002-02-after-reorder.json"
+      }
+    }
+  ]
+}

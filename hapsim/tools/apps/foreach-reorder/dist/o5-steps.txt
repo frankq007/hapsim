@@ -1,0 +1,9 @@
+capture 01-before-reorder
+expect 01-before-reorder fr_row_one|Text|ROW one
+expect 01-before-reorder fr_row_two|Text|ROW two
+expect 01-before-reorder fr_row_three|Text|ROW three
+click fr_reorder
+capture 02-after-reorder
+expect 02-after-reorder fr_row_one|Text|ROW one
+expect 02-after-reorder fr_row_two|Text|ROW two
+expect 02-after-reorder fr_row_three|Text|ROW three
